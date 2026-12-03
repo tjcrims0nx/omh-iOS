@@ -120,7 +120,15 @@ private struct ChatPayload: Encodable {
     let messages: [Entry]
 }
 @MainActor private final class DashboardModel: ObservableObject {
-    @Published var providers: [Provider] = []
+    private static func localProviders() -> [Provider] {
+        CustomProviderStore.ids.map { id in
+            Provider(id: id, label: CustomProviderStore.label(for: id),
+                     model: CustomProviderStore.model(for: id) ?? "Not configured",
+                     available: CustomProviderStore.isConfigured(id: id))
+        }
+    }
+
+    @Published var providers: [Provider] = DashboardModel.localProviders()
     @Published var selected = UserDefaults.standard.string(forKey: "omh.chat.selectedProvider.v1") ?? ""
     @Published var conversations: [Conversation] = []
     @Published var active = UUID()
@@ -177,15 +185,13 @@ private struct ChatPayload: Encodable {
         return data
     }
     func refresh() async {
+        // Native endpoints can be selected as soon as the menu opens, even
+        // while the guest is still answering its first provider-list request.
+        let builtIns = providers.filter { !CustomProviderStore.ids.contains($0.id) }
+        providers = builtIns + Self.localProviders()
         do {
-            providers = try JSONDecoder().decode(ProviderResponse.self, from: await request("/api/chat")).providers
-            // The harness backend lists only the 10 built-in providers.
-            // Custom providers are configured natively in the app, so they
-            // are merged in here. They are available only when a base URL,
-            // model ID and API key are all saved.
-            providers += CustomProviderStore.ids.map { id in
-                Provider(id: id, label: CustomProviderStore.label(for: id), model: CustomProviderStore.model(for: id) ?? "Not configured", available: CustomProviderStore.isConfigured(id: id))
-            }
+            let remote = try JSONDecoder().decode(ProviderResponse.self, from: await request("/api/chat")).providers
+            providers = remote.filter { !CustomProviderStore.ids.contains($0.id) } + Self.localProviders()
             status = providers.contains(where: { $0.available }) ? "" : "Configure a provider in Settings to start."
         } catch { status = error.localizedDescription }
     }
