@@ -479,6 +479,40 @@ private struct PurpleWave: View {
     }
 }
 
+@MainActor private struct RuntimeDiscoveryView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var address = ""
+    @State private var token = ""
+    @State private var result = ""
+    @State private var running: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("HTTPS runtime address", text: $address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Discovery token", text: $token)
+                Button("Check runtime") {
+                    result = "Checking…"
+                    running = Task {
+                        defer { running = nil }
+                        do {
+                            let service = try await OMHRuntimeDiscovery.check(address: address, token: token)
+                            result = "Connected to \(service). Readiness and capabilities verified."
+                        } catch {
+                            result = (error as? OMHRuntimeDiscovery.Failure)?.rawValue ?? "Could not reach the runtime."
+                        }
+                    }
+                }.disabled(running != nil || address.isEmpty || token.isEmpty)
+                if !result.isEmpty { Text(result) }
+            }
+            .navigationTitle("Check runtime")
+            .toolbar { Button("Done") { dismiss() } }
+            .onDisappear { running?.cancel(); token = "" }
+        }
+    }
+}
+
 @MainActor private struct ReferenceDashboard: View {
     @StateObject var model: DashboardModel
     let settings: () -> Void
@@ -488,6 +522,7 @@ private struct PurpleWave: View {
     @State private var importing = false
     @State private var showFileError = false
     @State private var showCustomProviders = false
+    @State private var showDiscovery = false
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 700
@@ -528,6 +563,7 @@ private struct PurpleWave: View {
             } catch { showFileError = true }
         }
         .alert("Could not import text", isPresented: $showFileError) { Button("OK", role: .cancel) {} }
+        .sheet(isPresented: $showDiscovery) { RuntimeDiscoveryView() }
         .sheet(isPresented: $showCustomProviders) { CustomProviderSettingsView(model: model) }
     }
     private var brand: some View {
@@ -595,6 +631,7 @@ private struct PurpleWave: View {
             Menu {
                 ForEach(model.providers) { p in Button(p.label + " — " + p.model) { model.select(p) }.disabled(!p.available || model.busy) }
                 Button("Configure custom providers…") { showCustomProviders = true }.accessibilityIdentifier("omh.custom.configure")
+                Button("Check runtime…") { showDiscovery = true }
                 Button("Refresh providers") { Task { await model.refresh() } }
             } label: {
                 HStack { Image(systemName: "cube").foregroundStyle(purple); Text(model.provider?.model ?? "Choose provider").lineLimit(1); Image(systemName: "chevron.down").font(.caption) }
