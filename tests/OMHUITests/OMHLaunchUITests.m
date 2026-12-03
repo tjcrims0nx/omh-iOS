@@ -170,7 +170,9 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     XCTAssertTrue(CGRectContainsRect(web.frame, web.buttons[@"Send ↑"].frame));
     XCTAssertTrue(suggestion.hittable);
     [suggestion tap];
-    XCTAssertTrue([web.textViews matchingPredicate:[NSPredicate predicateWithFormat:@"value == %@", @"Review some code"]].firstMatch.exists);
+    NSPredicate *draftValue = [NSPredicate predicateWithFormat:@"value == %@", @"Review some code"];
+    XCUIElement *draft = [web.textViews matchingPredicate:draftValue].firstMatch;
+    XCTAssertTrue([draft waitForExistenceWithTimeout:10], @"The tapped suggestion should populate the composer");
     // Accessibility can expose DOM nodes before the WebKit surface has painted.
     // Attach the same screen image on which Vision actually read the dashboard.
     XCUIScreenshot *shot;
