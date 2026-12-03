@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: tjcrims0nx/openmind-harness
-          ref: 96673eafac347891e743e938a1286702803f1a58
+          ref: 9af5460788b14540511540aa6364afa9037caa52
           path: harness
       - name: Static OMH iPadOS port tests
         run: |
@@ -68,7 +68,7 @@ jobs:
           repository: tjcrims0nx/openmind-harness
           # Pin the verified OMH Linux release so both Xcode jobs package
           # identical models, assets, MCP modules, and sandbox policy.
-          ref: 96673eafac347891e743e938a1286702803f1a58
+          ref: 9af5460788b14540511540aa6364afa9037caa52
           path: harness
 
       - name: Select Xcode 27
@@ -96,7 +96,7 @@ jobs:
           path: |
             ish-arm64/build-arm64-release
             build/root.tar.gz
-          key: omh-v1-${{ hashFiles('ish-arm64/**', 'rootfs/overlay/**', 'scripts/build-rootfs.sh', 'Makefile', 'harness/opencode.json', 'harness/dashboard/**', 'harness/modules/**', 'harness/lib/**', 'harness/scripts/omh-*.mjs', 'harness/plugins/**', 'harness/skills/**', 'harness/scripts/delete-env.sh', 'harness/commands/**') }}
+          key: omh-v1-${{ hashFiles('ish-arm64/**', 'rootfs/overlay/**', 'scripts/build-rootfs.sh', 'Makefile', 'harness/opencode.json', 'harness/dashboard/**', 'harness/modules/**', 'harness/lib/**', 'harness/frontend-next/**', 'harness/scripts/omh-*.mjs', 'harness/plugins/**', 'harness/skills/**', 'harness/scripts/delete-env.sh', 'harness/commands/**') }}
 
       - name: Build emulator
         if: steps.build-cache.outputs.cache-hit != 'true'
@@ -187,7 +187,7 @@ jobs:
           repository: tjcrims0nx/openmind-harness
           # Pin the verified OMH Linux release so both Xcode jobs package
           # identical models, assets, MCP modules, and sandbox policy.
-          ref: 96673eafac347891e743e938a1286702803f1a58
+          ref: 9af5460788b14540511540aa6364afa9037caa52
           path: harness
 
       - name: Select Xcode 27
@@ -216,7 +216,7 @@ jobs:
           path: |
             ish-arm64/build-arm64-release
             build/root.tar.gz
-          key: omh-v1-${{ hashFiles('ish-arm64/**', 'rootfs/overlay/**', 'scripts/build-rootfs.sh', 'Makefile', 'harness/opencode.json', 'harness/dashboard/**', 'harness/modules/**', 'harness/lib/**', 'harness/scripts/omh-*.mjs', 'harness/plugins/**', 'harness/skills/**', 'harness/scripts/delete-env.sh', 'harness/commands/**') }}
+          key: omh-v1-${{ hashFiles('ish-arm64/**', 'rootfs/overlay/**', 'scripts/build-rootfs.sh', 'Makefile', 'harness/opencode.json', 'harness/dashboard/**', 'harness/modules/**', 'harness/lib/**', 'harness/frontend-next/**', 'harness/scripts/omh-*.mjs', 'harness/plugins/**', 'harness/skills/**', 'harness/scripts/delete-env.sh', 'harness/commands/**') }}
 
       - name: Build emulator
         if: steps.build-cache.outputs.cache-hit != 'true'
@@ -278,6 +278,7 @@ jobs:
           xcodebuild -project OMH.xcodeproj -scheme OMH -configuration Release \
             -destination "platform=iOS Simulator,name=$SIM" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ipad.xcresult" \
+            -only-testing:OMHUITests/OMHLaunchUITests/testLiveDashboardServesOpenUI \
             -only-testing:OMHUITests/OMHLaunchUITests/testHarnessBootsAndShowsNativeUI \
             -only-testing:OMHUITests/OMHLaunchUITests/testProviderCredentialSurvivesHarnessRestart \
             -only-testing:OMHUITests/OMHLaunchUITests/testCustomProviderConfigurationAppearsInSelector \
@@ -333,7 +334,7 @@ jobs:
           repository: tjcrims0nx/openmind-harness
           # Pin the verified OMH Linux release so both Xcode jobs package
           # identical models, assets, MCP modules, and sandbox policy.
-          ref: 96673eafac347891e743e938a1286702803f1a58
+          ref: 9af5460788b14540511540aa6364afa9037caa52
           path: harness
 
       - name: Select Xcode 27
@@ -357,7 +358,7 @@ jobs:
           path: |
             ish-arm64/build-arm64-release
             build/root.tar.gz
-          key: omh-v1-${{ hashFiles('ish-arm64/**', 'rootfs/overlay/**', 'scripts/build-rootfs.sh', 'Makefile', 'harness/opencode.json', 'harness/dashboard/**', 'harness/modules/**', 'harness/lib/**', 'harness/scripts/omh-*.mjs', 'harness/plugins/**', 'harness/skills/**', 'harness/scripts/delete-env.sh', 'harness/commands/**') }}
+          key: omh-v1-${{ hashFiles('ish-arm64/**', 'rootfs/overlay/**', 'scripts/build-rootfs.sh', 'Makefile', 'harness/opencode.json', 'harness/dashboard/**', 'harness/modules/**', 'harness/lib/**', 'harness/frontend-next/**', 'harness/scripts/omh-*.mjs', 'harness/plugins/**', 'harness/skills/**', 'harness/scripts/delete-env.sh', 'harness/commands/**') }}
 
       - name: Build emulator
         if: steps.build-cache.outputs.cache-hit != 'true'
@@ -404,6 +405,7 @@ jobs:
           xcodebuild -project OMH.xcodeproj -scheme OMH -configuration Release \
             -destination "platform=iOS Simulator,name=$SIM" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/iphone.xcresult" \
+            -only-testing:OMHUITests/OMHLaunchUITests/testLiveDashboardServesOpenUI \
             -only-testing:OMHUITests/OMHLaunchUITests/testIOSPhoneNativeDashboardAndEditor \
             -only-testing:OMHUITests/OMHLaunchUITests/testServerLogIsReachableFromMenu \
             test

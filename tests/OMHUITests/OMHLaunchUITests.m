@@ -152,6 +152,21 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
 
 /// iPhone-specific native shell smoke: the same OMH landing screen must
 /// remain touch-usable in portrait and landscape, not only on an iPad.
+- (void)testLiveDashboardServesOpenUI {
+    XCUIElement *live = self.app.buttons[@"omh.native.sidebar.live dashboard"];
+    if (!live.exists) {
+        [self.app.buttons[@"omh.sidebar.expand"] tap];
+        live = self.app.buttons[@"Live dashboard"];
+    }
+    XCTAssertTrue([live waitForExistenceWithTimeout:10]);
+    [live tap];
+    XCUIElement *web = self.app.webViews.firstMatch;
+    XCTAssertTrue([web.buttons[@"Send ↑"] waitForExistenceWithTimeout:kBootTimeout]);
+    [self attachScreenshot:@"live-openui-dashboard"];
+    [self.app.buttons[@"Done"] tap];
+    XCTAssertTrue([self.app.buttons[@"omh.native.settings"] waitForExistenceWithTimeout:10]);
+}
+
 - (void)testIOSPhoneNativeDashboardAndEditor {
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
     XCUIElement *settings = self.app.buttons[@"omh.native.settings"];

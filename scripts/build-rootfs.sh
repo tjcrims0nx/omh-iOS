@@ -125,6 +125,17 @@ runtime=payload/usr/local/share/omh-runtime
 mkdir -p "$runtime/scripts"
 cp -R "$HARNESS_DIR/modules" "$HARNESS_DIR/dashboard" "$runtime/"
 cp -R "$HARNESS_DIR/lib" "$runtime/"
+log "Build the shared streaming OpenUI dashboard"
+(
+    cd "$HARNESS_DIR/frontend-next"
+    npm install --no-audit --no-fund
+    npm run build
+)
+mkdir -p "$runtime/frontend-next"
+cp -R "$HARNESS_DIR/frontend-next/dist" "$runtime/frontend-next/"
+for asset in index.html component-prompt.txt OpenUI-LICENSE.txt; do
+    test -s "$runtime/frontend-next/dist/$asset" || die "OpenUI build missing $asset"
+done
 cp "$HARNESS_DIR"/scripts/omh-{dashboard,runtime,mcp,daemon,live}.mjs "$runtime/scripts/"
 # lib/ must ship too: omh-dashboard.mjs imports ../lib/omh-chat.mjs
 # (the chat API added after the old pin), and the guest fails to boot
@@ -278,7 +289,9 @@ for _ in $(seq 1 90); do
         break
     fi
 done
-if [ "$dashboard_up" = 1 ]; then
+if [ "$dashboard_up" = 1 ] &&
+   curl -fsS --max-time 15 "http://127.0.0.1:$DASH_PORT/" -o "$WORK/served-index.html" &&
+   cmp -s "$runtime/frontend-next/dist/index.html" "$WORK/served-index.html"; then
     if node - "$WORK/omh-dashboard-state.json" <<'NODE'
 const fs = require('fs');
 const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));

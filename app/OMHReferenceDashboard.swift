@@ -523,6 +523,7 @@ private struct PurpleWave: View {
     @State private var showFileError = false
     @State private var showCustomProviders = false
     @State private var showDiscovery = false
+    @State private var showLiveDashboard = false
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 700
@@ -563,6 +564,12 @@ private struct PurpleWave: View {
             } catch { showFileError = true }
         }
         .alert("Could not import text", isPresented: $showFileError) { Button("OK", role: .cancel) {} }
+        .sheet(isPresented: $showLiveDashboard) {
+            NavigationStack {
+                OMHLiveDashboard(url: model.base)
+                    .toolbar { Button("Done") { showLiveDashboard = false } }
+            }
+        }
         .sheet(isPresented: $showDiscovery) { RuntimeDiscoveryView() }
         .sheet(isPresented: $showCustomProviders) { CustomProviderSettingsView(model: model) }
     }
@@ -583,6 +590,7 @@ private struct PurpleWave: View {
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(purple, lineWidth: 1))
             }.disabled(model.busy)
             nav("Chat", "message", selected: true) {}
+            nav("Live dashboard", "waveform") { showLiveDashboard = true }
             nav("Runtime", "gauge.with.dots.needle.33percent", action: runtime)
             nav("Settings", "gearshape", action: settings)
             Divider().overlay(purple.opacity(0.25))
@@ -619,6 +627,7 @@ private struct PurpleWave: View {
             if !wide || !sidebar {
                 Menu {
                     Button("New chat") { model.newChat() }
+                    Button("Live dashboard") { showLiveDashboard = true }
                     Button("Runtime", action: runtime)
                     Button("Workspace", action: workspace)
                     if wide { Button("Expand sidebar") { sidebar = true } }
