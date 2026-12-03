@@ -525,6 +525,21 @@ private struct PurpleWave: View {
     @State private var showDiscovery = false
     @State private var showLiveDashboard = false
     var body: some View {
+        if showLiveDashboard {
+            VStack(alignment: .leading, spacing: 0) {
+                Button { showLiveDashboard = false } label: {
+                    Label("Back to chat", systemImage: "chevron.left").padding(.horizontal)
+                        .frame(minHeight: 44)
+                }
+                OMHLiveDashboard(url: model.base)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ink.ignoresSafeArea()).preferredColorScheme(.dark).tint(purple)
+        } else {
+            nativeChat
+        }
+    }
+    private var nativeChat: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 700
             HStack(spacing: 0) {
@@ -564,12 +579,6 @@ private struct PurpleWave: View {
             } catch { showFileError = true }
         }
         .alert("Could not import text", isPresented: $showFileError) { Button("OK", role: .cancel) {} }
-        .sheet(isPresented: $showLiveDashboard) {
-            NavigationStack {
-                OMHLiveDashboard(url: model.base)
-                    .toolbar { Button("Done") { showLiveDashboard = false } }
-            }
-        }
         .sheet(isPresented: $showDiscovery) { RuntimeDiscoveryView() }
         .sheet(isPresented: $showCustomProviders) { CustomProviderSettingsView(model: model) }
     }

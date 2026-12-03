@@ -23,6 +23,9 @@ struct OMHLiveDashboard: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
         view.navigationDelegate = context.coordinator
         view.accessibilityIdentifier = "omh.live.dashboard"
         view.load(URLRequest(url: url))

@@ -12,6 +12,7 @@
 //
 
 #import <XCTest/XCTest.h>
+@import Vision;
 
 static const NSTimeInterval kBootTimeout = 300;   // first launch imports the rootfs
 
@@ -162,8 +163,34 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     [live tap];
     XCUIElement *web = self.app.webViews.firstMatch;
     XCTAssertTrue([web.buttons[@"Send ↑"] waitForExistenceWithTimeout:kBootTimeout]);
-    [self attachScreenshot:@"live-openui-dashboard"];
-    [self.app.buttons[@"Done"] tap];
+    // Accessibility can expose DOM nodes before the WebKit surface has painted.
+    // Attach the same screen image on which Vision actually read the dashboard.
+    XCUIScreenshot *shot;
+    BOOL painted = NO;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:45];
+    do {
+        shot = XCUIScreen.mainScreen.screenshot;
+        UIImage *source = shot.image;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:source.size];
+        UIImage *upright = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [source drawInRect:(CGRect){CGPointZero, source.size}];
+        }];
+        VNRecognizeTextRequest *ocr = [VNRecognizeTextRequest new];
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:upright.CGImage options:@{}];
+        NSError *error = nil;
+        XCTAssertTrue([handler performRequests:@[ocr] error:&error], @"%@", error);
+        for (VNRecognizedTextObservation *row in ocr.results) {
+            NSString *text = [row topCandidates:1].firstObject.string;
+            if ([text localizedCaseInsensitiveContainsString:@"OpenMind Harness"]) { painted = YES; break; }
+        }
+        if (!painted) [NSThread sleepForTimeInterval:0.5];
+    } while (!painted && deadline.timeIntervalSinceNow > 0);
+    XCTAttachment *attachment = [XCTAttachment attachmentWithScreenshot:shot];
+    attachment.name = @"live-openui-dashboard";
+    attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:attachment];
+    XCTAssertTrue(painted, @"The captured dashboard must contain visibly rendered OpenMind Harness text");
+    [self.app.buttons[@"Back to chat"] tap];
     XCTAssertTrue([self.app.buttons[@"omh.native.settings"] waitForExistenceWithTimeout:10]);
 }
 

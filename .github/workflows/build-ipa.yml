@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: tjcrims0nx/openmind-harness
-          ref: 9af5460788b14540511540aa6364afa9037caa52
+          ref: 4e9e2aa2d518d4f40cf44af11f44cabff9517cb9
           path: harness
       - name: Static OMH iPadOS port tests
         run: |
@@ -68,7 +68,7 @@ jobs:
           repository: tjcrims0nx/openmind-harness
           # Pin the verified OMH Linux release so both Xcode jobs package
           # identical models, assets, MCP modules, and sandbox policy.
-          ref: 9af5460788b14540511540aa6364afa9037caa52
+          ref: 4e9e2aa2d518d4f40cf44af11f44cabff9517cb9
           path: harness
 
       - name: Select Xcode 27
@@ -187,7 +187,7 @@ jobs:
           repository: tjcrims0nx/openmind-harness
           # Pin the verified OMH Linux release so both Xcode jobs package
           # identical models, assets, MCP modules, and sandbox policy.
-          ref: 9af5460788b14540511540aa6364afa9037caa52
+          ref: 4e9e2aa2d518d4f40cf44af11f44cabff9517cb9
           path: harness
 
       - name: Select Xcode 27
@@ -334,7 +334,7 @@ jobs:
           repository: tjcrims0nx/openmind-harness
           # Pin the verified OMH Linux release so both Xcode jobs package
           # identical models, assets, MCP modules, and sandbox policy.
-          ref: 9af5460788b14540511540aa6364afa9037caa52
+          ref: 4e9e2aa2d518d4f40cf44af11f44cabff9517cb9
           path: harness
 
       - name: Select Xcode 27
