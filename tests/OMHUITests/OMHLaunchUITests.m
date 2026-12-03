@@ -154,6 +154,7 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
 /// iPhone-specific native shell smoke: the same OMH landing screen must
 /// remain touch-usable in portrait and landscape, not only on an iPad.
 - (void)testLiveDashboardServesOpenUI {
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
     XCUIElement *live = self.app.buttons[@"omh.native.sidebar.live dashboard"];
     if (!live.exists) {
         [self.app.buttons[@"omh.sidebar.expand"] tap];
@@ -163,6 +164,13 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     [live tap];
     XCUIElement *web = self.app.webViews.firstMatch;
     XCTAssertTrue([web.buttons[@"Send ↑"] waitForExistenceWithTimeout:kBootTimeout]);
+    XCUIElement *suggestion = web.buttons[@"Review some code"];
+    XCTAssertTrue([suggestion waitForExistenceWithTimeout:10]);
+    XCTAssertTrue(CGRectContainsRect(web.frame, suggestion.frame));
+    XCTAssertTrue(CGRectContainsRect(web.frame, web.buttons[@"Send ↑"].frame));
+    XCTAssertTrue(suggestion.hittable);
+    [suggestion tap];
+    XCTAssertTrue([web.textViews matchingPredicate:[NSPredicate predicateWithFormat:@"value == %@", @"Review some code"]].firstMatch.exists);
     // Accessibility can expose DOM nodes before the WebKit surface has painted.
     // Attach the same screen image on which Vision actually read the dashboard.
     XCUIScreenshot *shot;
