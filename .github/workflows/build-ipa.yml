@@ -10,6 +10,7 @@ on:
     paths:
       - 'app/**'
       - 'tests/OMHUITests/**'
+      - 'tests/runtime-discovery-contract.swift'
       - 'tests/omh-port-validation.test.mjs'
       - '.github/workflows/build-ipa.yml'
   push:
@@ -17,6 +18,7 @@ on:
     paths:
       - 'app/**'
       - 'tests/OMHUITests/**'
+      - 'tests/runtime-discovery-contract.swift'
       - 'tests/omh-port-validation.test.mjs'
       - 'branding/**'
       - 'rootfs/**'
@@ -195,6 +197,11 @@ jobs:
             sudo xcode-select -s "$XCODE27/Contents/Developer"
           fi
           xcodebuild -version
+
+      - name: Verify native runtime discovery against a mock gateway
+        run: |
+          xcrun swiftc app/OMHRuntimeDiscovery.swift tests/runtime-discovery-contract.swift -o "$RUNNER_TEMP/discovery-contract"
+          "$RUNNER_TEMP/discovery-contract"
 
       - name: Install build tools
         run: |
