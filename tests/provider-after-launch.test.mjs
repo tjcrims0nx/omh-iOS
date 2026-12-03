@@ -24,15 +24,12 @@ test('dashboard exposes optional universal provider configuration', () => {
   assert.match(dashboard, /secureTextEntry = YES/);
 });
 
-test('native brand header chooses a compact iPhone title without a navigation titleView', () => {
-  // The brand lives in a dedicated responsive header above the native
-  // content area, not in the navigation bar: the bar collapsed the
-  // titleView on a compact iPhone so the logo never appeared.
+test('native brand header keeps the logo beside a compact phone title', async () => {
+  const swift = await readFile(new URL('../app/OMHReferenceDashboard.swift', import.meta.url), 'utf8');
+  assert.match(dashboard, /OMHReferenceDashboardFactory makeWithBaseURL:/);
+  const header = swift.slice(swift.indexOf('private func header(wide: Bool)'));
+  assert.match(header, /brand\.frame\([^)]*\)\.accessibilityIdentifier\("omh.native.brand.logo"\)/);
+  assert.match(header, /Text\(wide \? "OpenMind Harness" : "OMH"\)/);
+  assert.match(swift, /Image\("OMHBrandMark"\)/);
   assert.doesNotMatch(dashboard, /self\.navigationItem\.titleView = identity;/);
-  assert.match(dashboard, /self\.headerView = \[UIView new\]/);
-  assert.match(dashboard, /\[self\.headerView addSubview:identity\]/);
-  assert.match(dashboard, /self\.contentView\.topAnchor constraintEqualToAnchor:self\.headerView\.bottomAnchor/);
-  assert.match(dashboard, /brand\.accessibilityIdentifier = @"omh\.native\.brand\.logo"/);
-  assert.match(dashboard, /available < 620 \? @"OMH" : @"OpenMind Harness"/);
-  assert.match(dashboard, /if \(!\[self\.nativeTitle\.text isEqualToString:title\]\)/);
 });

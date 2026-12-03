@@ -11,7 +11,7 @@ on:
       - 'app/**'
       - 'tests/OMHUITests/**'
       - 'tests/runtime-discovery-contract.swift'
-      - 'tests/omh-port-validation.test.mjs'
+      - 'tests/*.test.mjs'
       - '.github/workflows/build-ipa.yml'
   push:
     branches: [main, rebrand/omh, feat/provider-connectors-20261122]
@@ -19,7 +19,7 @@ on:
       - 'app/**'
       - 'tests/OMHUITests/**'
       - 'tests/runtime-discovery-contract.swift'
-      - 'tests/omh-port-validation.test.mjs'
+      - 'tests/*.test.mjs'
       - 'branding/**'
       - 'rootfs/**'
       - 'scripts/**'
@@ -47,7 +47,7 @@ jobs:
       - name: Static OMH iPadOS port tests
         run: |
           node --version
-          node --test tests/omh-port-validation.test.mjs
+          node --test tests/*.test.mjs
           bash -n scripts/build-rootfs.sh
           bash -n scripts/sync-omh-branding.sh
           bash -n scripts/verify-omh-ipa.sh
