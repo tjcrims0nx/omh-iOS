@@ -66,7 +66,7 @@ static NSString * const OMHRuntimeCellIdentifier = @"OMHRuntimeCell";
     if (self = [super initWithNibName:nil bundle:nil]) {
         _apiClient = client;
         _evidenceOnly = evidenceOnly;
-        self.title = evidenceOnly ? @"MCP access" : @"Runtime";
+        self.title = evidenceOnly ? @"Evidence MCP" : @"Runtime";
     }
     return self;
 }

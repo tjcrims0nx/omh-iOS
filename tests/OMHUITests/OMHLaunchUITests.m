@@ -155,6 +155,11 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     [self openSettingsMenu];
     [self.app.buttons[@"MCP access"] tap];
     XCTAssertTrue([self.app.navigationBars[@"MCP access"] waitForExistenceWithTimeout:10]);
+    XCUIElement *toggle = self.app.buttons[@"omh.mcp.toggle.omh-runtime"];
+    XCTAssertTrue([toggle waitForExistenceWithTimeout:kBootTimeout], @"Configured runtime bridge must be visible");
+    [self.app.buttons[@"Refresh servers"] tap];
+    XCTAssertTrue([toggle waitForExistenceWithTimeout:kBootTimeout]);
+    [self.app.buttons[@"Evidence MCP controls"] tap];
     XCUIElement *list = self.app.tables[@"omh.native.runtime.list"];
     XCUIElement *connected = list.staticTexts[@"Connected"];
     XCTAssertTrue([connected waitForExistenceWithTimeout:kBootTimeout]);

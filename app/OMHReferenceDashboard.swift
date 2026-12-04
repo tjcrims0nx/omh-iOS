@@ -716,6 +716,92 @@ private struct PurpleWave: View {
     }
 }
 
+private struct MCPAccessView: View {
+    struct Server: Decodable {
+        let status: String
+    }
+
+    let runtimeURL: () -> URL?
+    let evidence: () -> Void
+    @State private var servers: [String: Server] = [:]
+    @State private var busy = false
+    @State private var message: String?
+    @State private var loaded = false
+
+    private func request(_ url: URL, method: String) async throws -> Data {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        request.httpMethod = method
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+
+    @MainActor private func update(server: String? = nil, connect: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        defer { busy = false }
+        do {
+            guard let base = runtimeURL() else { throw URLError(.cannotConnectToHost) }
+            let mcp = base.appendingPathComponent("mcp")
+            if let name = server {
+                // Encode the server identifier as one path segment.
+                var allowed = CharacterSet.alphanumerics
+                allowed.insert(charactersIn: "-._~")
+                guard name != ".", name != "..", !name.isEmpty,
+                      let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed),
+                      var parts = URLComponents(url: mcp, resolvingAgainstBaseURL: false) else {
+                    throw URLError(.badURL)
+                }
+                parts.percentEncodedPath += "/" + encoded + (connect ? "/connect" : "/disconnect")
+                guard let endpoint = parts.url else { throw URLError(.badURL) }
+                _ = try await request(endpoint, method: "POST")
+            }
+            let data = try await request(mcp, method: "GET")
+            servers = try JSONDecoder().decode([String: Server].self, from: data)
+            loaded = true
+        } catch {
+            servers = [:]
+            loaded = false
+            message = "Could not read the current MCP server state. Refresh to try again."
+        }
+    }
+
+    var body: some View {
+        List {
+            Section("OpenCode MCP servers") {
+                ForEach(servers.keys.sorted(), id: \.self) { name in
+                    if let server = servers[name] {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(name).font(.headline)
+                            Text(server.status.replacingOccurrences(of: "_", with: " ").capitalized)
+                            let connected = server.status == "connected"
+                            Button(connected ? "Disconnect" : "Connect") {
+                                Task { await update(server: name, connect: !connected) }
+                            }
+                            .accessibilityIdentifier("omh.mcp.toggle." + name)
+                            .buttonStyle(.bordered)
+                            .disabled(busy)
+                        }
+                    }
+                }
+                if busy { ProgressView() }
+                if let message { Text(message) }
+                if loaded && servers.isEmpty { Text("No MCP servers configured.") }
+                Button("Refresh servers") { Task { await update() } }.disabled(busy)
+            }
+            Section {
+                Button("Evidence MCP controls", action: evidence)
+            }
+        }
+        .task { await update() }
+    }
+}
+
 // The factory is an Objective-C-compatible wrapper: neither the class nor
 // the make method carries actor isolation, so both appear in the
 // generated OMH-Swift.h. A @MainActor annotation on either hides it from
@@ -724,6 +810,15 @@ private struct PurpleWave: View {
 // SceneDelegate calls this from UIKit lifecycle code, which is
 // main-thread, so the assumption holds.
 @objc(OMHReferenceDashboardFactory) public final class OMHReferenceDashboardFactory: NSObject {
+    @objc(makeMCPAccessWithRuntimeURL:evidence:)
+    public static func makeMCPAccess(runtimeURL: @escaping () -> URL?, evidence: @escaping () -> Void) -> UIViewController {
+        MainActor.assumeIsolated {
+            let controller = UIHostingController(rootView: MCPAccessView(runtimeURL: runtimeURL, evidence: evidence))
+            controller.title = "MCP access"
+            return controller
+        }
+    }
+
     @objc(makeWithBaseURL:settings:workspace:runtime:)
     public static func make(baseURL: URL, settings: @escaping () -> Void, workspace: @escaping () -> Void, runtime: @escaping () -> Void) -> UIViewController {
         MainActor.assumeIsolated {

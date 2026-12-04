@@ -438,7 +438,13 @@
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)openMCPAccess {
-    [self openRuntimeWithEvidenceOnly:YES];
+    __weak typeof(self) weakSelf = self;
+    UIViewController *access = [OMHReferenceDashboardFactory makeMCPAccessWithRuntimeURL:^NSURL *{
+        return OMHHarness.shared.baseURL;
+    } evidence:^{
+        [weakSelf openRuntimeWithEvidenceOnly:YES];
+    }];
+    [self.navigationController pushViewController:access animated:YES];
 }
 - (void)openSwiftRuntime {
     [self openRuntimeWithEvidenceOnly:NO];
