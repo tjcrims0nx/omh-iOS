@@ -16,6 +16,8 @@
 
 - (instancetype)initWithApiClient:(OMHApiClient *)client;
 
+- (instancetype)initWithApiClient:(OMHApiClient *)client evidenceOnly:(BOOL)evidenceOnly;
+
 /// Re-fetch GET /api/state (and GET /api/plugins/omjb) and refresh the
 /// table. Safe to call repeatedly; ignored while a fetch is in flight.
 - (void)reload;

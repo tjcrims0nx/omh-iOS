@@ -113,7 +113,10 @@
     self.refreshAction = [UIAction actionWithTitle:@"Refresh dashboard" image:nil identifier:nil handler:^(__kindof UIAction *action) {
         [weakSelf retryDashboard];
     }];
-    UIMenu *settingsMenu = [UIMenu menuWithTitle:@"" children:@[self.providersAction, self.editorAction, self.refreshAction]];
+    UIAction *mcpAction = [UIAction actionWithTitle:@"MCP access" image:nil identifier:nil handler:^(__kindof UIAction *action) {
+        [weakSelf openMCPAccess];
+    }];
+    UIMenu *settingsMenu = [UIMenu menuWithTitle:@"" children:@[self.providersAction, mcpAction, self.editorAction, self.refreshAction]];
     UIButton *settingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [settingsButton setImage:[UIImage systemImageNamed:@"gearshape"] forState:UIControlStateNormal];
     settingsButton.tintColor = [OMHTheme accentColor];
@@ -428,14 +431,21 @@
     __weak typeof(self) weakSelf = self;
     [menu addAction:[UIAlertAction actionWithTitle:@"Providers" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf configureProvider]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Workspace" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf openEditor]; }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"MCP access" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf openMCPAccess]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Runtime" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf openSwiftRuntime]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Refresh dashboard" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf retryDashboard]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
+- (void)openMCPAccess {
+    [self openRuntimeWithEvidenceOnly:YES];
+}
 - (void)openSwiftRuntime {
+    [self openRuntimeWithEvidenceOnly:NO];
+}
+- (void)openRuntimeWithEvidenceOnly:(BOOL)evidenceOnly {
     if (!self.apiClient) return;
-    OMHRuntimeViewController *runtime = [[OMHRuntimeViewController alloc] initWithApiClient:self.apiClient];
+    OMHRuntimeViewController *runtime = [[OMHRuntimeViewController alloc] initWithApiClient:self.apiClient evidenceOnly:evidenceOnly];
     [self.navigationController pushViewController:runtime animated:YES];
 }
 - (void)configureProvider {

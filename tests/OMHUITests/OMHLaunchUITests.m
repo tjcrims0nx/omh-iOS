@@ -58,9 +58,7 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
                   @"Provider setup belongs in the dashboard settings, not first-run startup");
 }
 
-/// Opens the dashboard Settings gear menu and asserts its three actions
-/// are present: Providers, Workspace and Refresh. Dismisses the menu by
-/// tapping the gear again when called only to verify the menu contents.
+/// Open the dashboard Settings gear and check the common actions.
 - (void)openSettingsMenu {
     // If a previous menu is still open, the gear is unhittable while its
     // popover is up (XCTest computes hit point {-1,-1}), so a fresh tap
@@ -153,6 +151,18 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
 
 /// iPhone-specific native shell smoke: the same OMH landing screen must
 /// remain touch-usable in portrait and landscape, not only on an iPad.
+- (void)testSettingsOpensMCPAccess {
+    [self openSettingsMenu];
+    [self.app.buttons[@"MCP access"] tap];
+    XCTAssertTrue([self.app.navigationBars[@"MCP access"] waitForExistenceWithTimeout:10]);
+    XCUIElement *list = self.app.tables[@"omh.native.runtime.list"];
+    XCUIElement *connected = list.staticTexts[@"Connected"];
+    XCTAssertTrue([connected waitForExistenceWithTimeout:kBootTimeout]);
+    [list.buttons[@"omh.native.runtime.refresh"] tap];
+    XCTAssertTrue([list.staticTexts[@"Tools"] waitForExistenceWithTimeout:kBootTimeout]);
+    XCTAssertFalse(list.staticTexts[@"Providers"].exists);
+}
+
 - (void)testLiveDashboardServesOpenUI {
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
     XCUIElement *live = self.app.buttons[@"omh.native.sidebar.live dashboard"];
