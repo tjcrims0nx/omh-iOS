@@ -1,0 +1,23 @@
+name: Publish verified mobile preview
+on:
+  push:
+    branches: [release/mobile-mcp-8acfc96]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify artifacts and publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p bundle
+          gh run download 47266204679 -R "$GITHUB_REPOSITORY" -n openmind-harness-unsigned-ipa -D input
+          cp input/OpenMind-Harness-unsigned.ipa bundle/OpenMind-Harness-unsigned.ipa
+          cd bundle
+          echo '25eefa7d6db4a3ca2030bd289217375e17cfdf5baa06f5ce9600e9c79e336390  OpenMind-Harness-unsigned.ipa' | sha256sum --check
+          sha256sum * > SHA256SUMS
+          gh release create mobile-preview-2026-12-04.2 * -R "$GITHUB_REPOSITORY" --target 8acfc96edef50822e447614e9d4059a6ff6f44a4 --prerelease --title 'OMH mobile dashboard preview · December 4, 2026' --notes 'Settings → MCP access is now available on iPhone and iPad. Simulator tests passed (4/4 iPhone, 6/6 iPad). Unsigned iPhone and iPad IPA. Sign and provision it before installing on a device.'
