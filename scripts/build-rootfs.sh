@@ -293,8 +293,13 @@ if ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp
     die "guest OpenCode did not report a connected omh-runtime on /mcp"
 fi
 for action in disconnect connect; do
-    if ! curl -fsS --max-time 90 -X POST "http://127.0.0.1:$PORT/mcp/omh-runtime/$action" -o /dev/null ||
-       ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp.json" ||
+    log "Guest MCP: request $action"
+    if ! curl -fsS --max-time 90 -X POST "http://127.0.0.1:$PORT/mcp/omh-runtime/$action" -o /dev/null; then
+        stop_server
+        die "guest OpenCode did not acknowledge MCP $action"
+    fi
+    log "Guest MCP: verify state after $action"
+    if ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp.json" ||
        ! node -e 'const status=require(process.argv[1])["omh-runtime"]?.status;
          process.exit(status===(process.argv[2]==="connect"?"connected":"disabled") ? 0 : 1)' "$WORK/opencode-mcp.json" "$action"; then
         stop_server

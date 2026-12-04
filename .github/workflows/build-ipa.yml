@@ -48,6 +48,8 @@ jobs:
         run: |
           node --version
           node --test tests/*.test.mjs
+          cc -std=gnu11 -DGUEST_ARM64=1 -Iish-arm64 tests/guest-pidfd.c ish-arm64/kernel/pidfd.c -pthread -o "$RUNNER_TEMP/test-guest-pidfd"
+          "$RUNNER_TEMP/test-guest-pidfd"
           bash -n scripts/build-rootfs.sh
           bash -n scripts/sync-omh-branding.sh
           bash -n scripts/verify-omh-ipa.sh

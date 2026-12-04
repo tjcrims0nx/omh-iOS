@@ -24,28 +24,32 @@ int_t sys_pidfd_open(pid_t_ pid, uint_t flags) {
     if (flags & ~(O_NONBLOCK_))
         return _EINVAL;
 
-    lock(&pids_lock);
-    struct task *task = pid_get_task(pid);
-    if (task == NULL) {
-        unlock(&pids_lock);
-        return _ESRCH;
-    }
-    // Linux restricts pidfd_open to thread-group leaders.
-    bool is_leader = (task->group != NULL && task->group->leader == task);
-    unlock(&pids_lock);
-    if (!is_leader)
-        return _EINVAL;
-
     struct fd *fd = adhoc_fd_create(&pidfd_ops);
     if (fd == NULL)
         return _ENOMEM;
-    fd->pidfd.pid = pid;
-    atomic_store_explicit(&fd->pidfd.exited, false, memory_order_relaxed);
-    fd->flags = flags;
 
-    lock(&pidfd_lock);
-    list_add(&pidfd_list, &fd->pidfd_links);
-    unlock(&pidfd_lock);
+    // Hold the process table lock from lookup through registration. Otherwise
+    // an exit between the two leaves the newly opened pidfd unreadable.
+    lock(&pids_lock);
+    struct task *task = pid_get_task_zombie(pid);
+    int error = 0;
+    if (task == NULL)
+        error = _ESRCH;
+    else if (task->group == NULL || task->group->leader != task)
+        error = _EINVAL;
+    else {
+        fd->pidfd.pid = pid;
+        fd->flags = flags;
+        atomic_init(&fd->pidfd.exited, task->zombie);
+        lock(&pidfd_lock);
+        list_add(&pidfd_list, &fd->pidfd_links);
+        unlock(&pidfd_lock);
+    }
+    unlock(&pids_lock);
+    if (error) {
+        fd_close(fd);
+        return error;
+    }
 
     // Linux always creates pidfds with O_CLOEXEC (there is no way to get a
     // non-cloexec pidfd from pidfd_open). PIDFD_NONBLOCK does not change that.
