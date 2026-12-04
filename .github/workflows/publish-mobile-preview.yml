@@ -1,0 +1,23 @@
+name: Publish verified mobile preview
+on:
+  push:
+    branches: [release/mobile-preview-20261204]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify artifacts and publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p bundle
+          gh run download 47230102809 -R "$GITHUB_REPOSITORY" -n openmind-harness-unsigned-ipa -D input
+          cp input/OpenMind-Harness-unsigned.ipa bundle/OpenMind-Harness-unsigned.ipa
+          cd bundle
+          echo '37ab20766868380e6746c86f46aa037561ba57b9694ca3cf663f1a121ce706fd  OpenMind-Harness-unsigned.ipa' | sha256sum --check
+          sha256sum * > SHA256SUMS
+          gh release create mobile-preview-2026-12-04 * -R "$GITHUB_REPOSITORY" --target 2ad1307f22e6aa9d03e7c2c9475b1a4bd1d172fd --prerelease --title 'OMH mobile dashboard preview · December 4, 2026' --notes 'Unsigned iPhone and iPad IPA. Sign and provision it before installing on a device.'
