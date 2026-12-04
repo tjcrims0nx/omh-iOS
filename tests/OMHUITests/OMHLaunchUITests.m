@@ -169,6 +169,17 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
     [self.app.buttons[@"Refresh servers"] tap];
     [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
+    [self.app.buttons[@"Browse MCP tools"] tap];
+    XCUIElement *web = self.app.webViews.firstMatch;
+    XCUIElement *listTools = web.buttons[@"List MCP tools"];
+    XCTAssertTrue([listTools waitForExistenceWithTimeout:30]);
+    [listTools tap];
+    XCUIElement *runTool = web.buttons[@"Run tool"];
+    XCTAssertTrue([runTool waitForExistenceWithTimeout:30]);
+    [runTool tap];
+    NSPredicate *statusResult = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"taskCount"];
+    XCTAssertTrue([[web.staticTexts matchingPredicate:statusResult].firstMatch waitForExistenceWithTimeout:30]);
+    [self.app.buttons[@"Back to MCP access"] tap];
     [self.app.buttons[@"Evidence MCP controls"] tap];
     XCUIElement *list = self.app.tables[@"omh.native.runtime.list"];
     XCUIElement *connected = list.staticTexts[@"Connected"];

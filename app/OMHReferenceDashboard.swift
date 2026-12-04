@@ -722,6 +722,8 @@ private struct MCPAccessView: View {
     }
 
     let runtimeURL: () -> URL?
+    let dashboardURL: URL
+    @State private var showingTools = false
     let evidence: () -> Void
     @State private var servers: [String: Server] = [:]
     @State private var busy = false
@@ -795,10 +797,19 @@ private struct MCPAccessView: View {
                 Button("Refresh servers") { Task { await update() } }.disabled(busy)
             }
             Section {
+                Button("Browse MCP tools") { showingTools = true }
                 Button("Evidence MCP controls", action: evidence)
             }
         }
         .task { await update() }
+        .sheet(isPresented: $showingTools) {
+            NavigationStack {
+                OMHLiveDashboard(url: URL(string: "#mcp", relativeTo: dashboardURL)!.absoluteURL)
+                    .navigationTitle("MCP tools")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Back to MCP access") { showingTools = false } }
+            }
+        }
     }
 }
 
@@ -810,10 +821,10 @@ private struct MCPAccessView: View {
 // SceneDelegate calls this from UIKit lifecycle code, which is
 // main-thread, so the assumption holds.
 @objc(OMHReferenceDashboardFactory) public final class OMHReferenceDashboardFactory: NSObject {
-    @objc(makeMCPAccessWithRuntimeURL:evidence:)
-    public static func makeMCPAccess(runtimeURL: @escaping () -> URL?, evidence: @escaping () -> Void) -> UIViewController {
+    @objc(makeMCPAccessWithRuntimeURL:dashboardURL:evidence:)
+    public static func makeMCPAccess(runtimeURL: @escaping () -> URL?, dashboardURL: URL, evidence: @escaping () -> Void) -> UIViewController {
         MainActor.assumeIsolated {
-            let controller = UIHostingController(rootView: MCPAccessView(runtimeURL: runtimeURL, evidence: evidence))
+            let controller = UIHostingController(rootView: MCPAccessView(runtimeURL: runtimeURL, dashboardURL: dashboardURL, evidence: evidence))
             controller.title = "MCP access"
             return controller
         }

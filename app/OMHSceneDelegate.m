@@ -441,7 +441,7 @@
     __weak typeof(self) weakSelf = self;
     UIViewController *access = [OMHReferenceDashboardFactory makeMCPAccessWithRuntimeURL:^NSURL *{
         return OMHHarness.shared.baseURL;
-    } evidence:^{
+    } dashboardURL:self.apiBaseURL evidence:^{
         [weakSelf openRuntimeWithEvidenceOnly:YES];
     }];
     [self.navigationController pushViewController:access animated:YES];
