@@ -833,7 +833,9 @@ private struct MCPAccessView: View {
     @State private var loaded = false
 
     private func request(_ url: URL, method: String) async throws -> Data {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        // The first workspace read starts the MCP process inside the emulated guest.
+        let timeout: TimeInterval = method == "GET" ? 180 : 30
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
