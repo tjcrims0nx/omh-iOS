@@ -119,6 +119,25 @@ private struct ChatPayload: Encodable {
     let provider: String
     let messages: [Entry]
 }
+private func runtimeRequest(base: URL, path: String, body: Data? = nil, csrf: String? = nil, method: String = "POST") async throws -> Data {
+    guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
+    var request = URLRequest(url: url, timeoutInterval: body == nil ? 15 : 30)
+    if let body {
+        request.httpMethod = method; request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(csrf, forHTTPHeaderField: "x-omh-csrf")
+        var origin = "\(base.scheme ?? "http")://\(base.host ?? "127.0.0.1")"
+        if let port = base.port { origin += ":\(port)" }
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+    }
+    let (data, response) = try await URLSession.shared.data(for: request)
+    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        throw NSError(domain: "OMH", code: code, userInfo: [NSLocalizedDescriptionKey: "Runtime request failed (HTTP \(code))."])
+    }
+    return data
+}
+
 @MainActor private final class DashboardModel: ObservableObject {
     private static func localProviders() -> [Provider] {
         CustomProviderStore.ids.map { id in
@@ -167,22 +186,7 @@ private struct ChatPayload: Encodable {
         conversations.insert(c, at: 0); active = c.id; draft = ""; save()
     }
     func request(_ path: String, body: Data? = nil, csrf: String? = nil) async throws -> Data {
-        guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, timeoutInterval: body == nil ? 15 : 30)
-        if let body {
-            request.httpMethod = "POST"; request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(csrf, forHTTPHeaderField: "x-omh-csrf")
-            var origin = "\(base.scheme ?? "http")://\(base.host ?? "127.0.0.1")"
-            if let port = base.port { origin += ":\(port)" }
-            request.setValue(origin, forHTTPHeaderField: "Origin")
-        }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw NSError(domain: "OMH", code: code, userInfo: [NSLocalizedDescriptionKey: "Runtime request failed (HTTP \(code))."])
-        }
-        return data
+        try await runtimeRequest(base: base, path: path, body: body, csrf: csrf)
     }
     func refresh() async {
         // Native endpoints can be selected as soon as the menu opens, even
@@ -716,6 +720,104 @@ private struct PurpleWave: View {
     }
 }
 
+private struct NativeMCPTools: View {
+    let base: URL
+    @State private var tools: [[String: Any]] = []
+    @State private var selected = ""
+    @State private var arguments = "{}"
+    @State private var result = ""
+    @State private var credential = ""
+    @State private var busy = false
+
+    private func post(_ path: String, json: [String: Any], method: String = "POST") async throws -> [String: Any] {
+        let session = try await runtimeRequest(base: base, path: "/api/session")
+        let csrf = try JSONDecoder().decode(SessionResponse.self, from: session).csrf
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let reply = try await runtimeRequest(base: base, path: path, body: data, csrf: csrf, method: method)
+        guard let object = try JSONSerialization.jsonObject(with: reply) as? [String: Any] else {
+            throw URLError(.cannotParseResponse)
+        }
+        return object
+    }
+
+    @MainActor private func act(_ method: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            var params: [String: Any] = [:]
+            if method == "tools/call" {
+                guard let input = try JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any] else {
+                    throw URLError(.cannotParseResponse)
+                }
+                params = ["name": selected, "arguments": input]
+            }
+            let response = try await post("/mcp", json: ["jsonrpc":"2.0", "id":1, "method":method, "params":params])
+            guard let payload = response["result"] as? [String: Any] else { throw URLError(.badServerResponse) }
+            if method == "tools/list" {
+                guard let entries = payload["tools"] as? [[String: Any]] else { throw URLError(.cannotParseResponse) }
+                tools = entries
+                selected = entries.first?["name"] as? String ?? ""
+                arguments = "{}"
+                result = entries.isEmpty ? "No tools available." : ""
+            } else {
+                guard let items = payload["content"] as? [[String: Any]] else { throw URLError(.cannotParseResponse) }
+                result = items.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
+        } catch { result = error.localizedDescription }
+    }
+
+    @MainActor private func clientToken(create: Bool) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        credential = ""
+        do {
+            let reply = try await post("/api/mcp/client-token", json: [:], method: create ? "POST" : "DELETE")
+            credential = reply["token"] as? String ?? ""
+            result = create ? "Token active until revoked or the runtime exits." : "Session token revoked."
+        } catch { result = error.localizedDescription }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Button("List MCP tools") { Task { await act("tools/list") } }
+                if !selected.isEmpty {
+                    Picker("Tool", selection: $selected) {
+                        ForEach(tools.compactMap { $0["name"] as? String }, id: \.self) { name in Text(name).tag(name) }
+                    }
+                    if let tool = tools.first(where: { $0["name"] as? String == selected }) {
+                        Text(tool["description"] as? String ?? "")
+                        if let schema = tool["inputSchema"] as? [String: Any],
+                           let properties = schema["properties"] as? [String: Any], !properties.isEmpty {
+                            if let data = try? JSONSerialization.data(withJSONObject: schema, options: [.prettyPrinted, .sortedKeys]) {
+                                Text(String(decoding: data, as: UTF8.self)).font(.caption.monospaced())
+                            }
+                            TextField("Arguments (JSON)", text: $arguments, axis: .vertical)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        }
+                    }
+                    Button("Run tool") { Task { await act("tools/call") } }
+                }
+            }
+            if !result.isEmpty { Text(result).textSelection(.enabled).accessibilityIdentifier("omh.mcp.result") }
+            DisclosureGroup("Plugin client credentials") {
+                Text(base.appendingPathComponent("mcp").absoluteString).textSelection(.enabled)
+                Button("Create client token") { Task { await clientToken(create: true) } }
+                Button("Revoke client token") { Task { await clientToken(create: false) } }
+                if !credential.isEmpty {
+                    Button("Copy session token") {
+                        UIPasteboard.general.setItems([[UTType.plainText.identifier:credential]], options: [.localOnly:true,.expirationDate:Date().addingTimeInterval(60)])
+                    }
+                }
+            }
+        }
+        .disabled(busy)
+        .onChange(of: selected) { _ in arguments = "{}"; result = "" }
+    }
+}
+
 private struct MCPAccessView: View {
     struct Server: Decodable {
         let status: String
@@ -821,7 +923,7 @@ private struct MCPAccessView: View {
         .task { await update() }
         .sheet(isPresented: $showingTools) {
             NavigationStack {
-                OMHLiveDashboard(url: URL(string: "#mcp", relativeTo: dashboardURL)!.absoluteURL)
+                NativeMCPTools(base: dashboardURL)
                     .navigationTitle("MCP tools")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Back to MCP access") { showingTools = false } }
