@@ -846,16 +846,26 @@ private struct MCPAccessView: View {
         return data
     }
 
+    // Opening Settings during boot must not spend the HTTP retry budget
+    // before the supervisor has observed a listening server.
+    @MainActor private func readyRuntimeURL() async throws -> URL {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(240))
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            if let base = runtimeURL() { return base }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw URLError(.timedOut)
+    }
+
     // The guest can answer its boot probe before the workspace MCP route is ready.
     // Re-resolve its loopback port on each read in case the supervisor restarted it.
     @MainActor private func readServers() async throws -> [String: Server] {
         for attempt in 1...4 {
-            try Task.checkCancellation()
+            let base = try await readyRuntimeURL()
             do {
-                guard let url = runtimeURL()?.appendingPathComponent("mcp") else {
-                    throw URLError(.cannotConnectToHost)
-                }
-                let data = try await request(url, method: "GET")
+                let data = try await request(base.appendingPathComponent("mcp"), method: "GET")
                 return try JSONDecoder().decode([String: Server].self, from: data)
             } catch {
                 if attempt == 4 { throw error }

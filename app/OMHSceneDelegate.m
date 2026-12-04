@@ -440,7 +440,8 @@
 - (void)openMCPAccess {
     __weak typeof(self) weakSelf = self;
     UIViewController *access = [OMHReferenceDashboardFactory makeMCPAccessWithRuntimeURL:^NSURL *{
-        return OMHHarness.shared.baseURL;
+        OMHHarness *harness = OMHHarness.shared;
+        return harness.state == OMHHarnessStateReady ? harness.baseURL : nil;
     } dashboardURL:self.apiBaseURL evidence:^{
         [weakSelf openRuntimeWithEvidenceOnly:YES];
     }];
