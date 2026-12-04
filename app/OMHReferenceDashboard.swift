@@ -742,15 +742,33 @@ private struct MCPAccessView: View {
         return data
     }
 
+    // The guest can answer its boot probe before the workspace MCP route is ready.
+    // Re-resolve its loopback port on each read in case the supervisor restarted it.
+    @MainActor private func readServers() async throws -> [String: Server] {
+        for attempt in 1...4 {
+            try Task.checkCancellation()
+            do {
+                guard let url = runtimeURL()?.appendingPathComponent("mcp") else {
+                    throw URLError(.cannotConnectToHost)
+                }
+                let data = try await request(url, method: "GET")
+                return try JSONDecoder().decode([String: Server].self, from: data)
+            } catch {
+                if attempt == 4 { throw error }
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+            }
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
     @MainActor private func update(server: String? = nil, connect: Bool = false) async {
         guard !busy else { return }
         busy = true
         message = nil
         defer { busy = false }
         do {
-            guard let base = runtimeURL() else { throw URLError(.cannotConnectToHost) }
-            let mcp = base.appendingPathComponent("mcp")
             if let name = server {
+                guard let mcp = runtimeURL()?.appendingPathComponent("mcp") else { throw URLError(.cannotConnectToHost) }
                 // Encode the server identifier as one path segment.
                 var allowed = CharacterSet.alphanumerics
                 allowed.insert(charactersIn: "-._~")
@@ -763,8 +781,7 @@ private struct MCPAccessView: View {
                 guard let endpoint = parts.url else { throw URLError(.badURL) }
                 _ = try await request(endpoint, method: "POST")
             }
-            let data = try await request(mcp, method: "GET")
-            servers = try JSONDecoder().decode([String: Server].self, from: data)
+            servers = try await readServers()
             loaded = true
         } catch {
             servers = [:]
