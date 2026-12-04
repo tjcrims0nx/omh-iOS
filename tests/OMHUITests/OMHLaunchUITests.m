@@ -157,8 +157,18 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     XCTAssertTrue([self.app.navigationBars[@"MCP access"] waitForExistenceWithTimeout:10]);
     XCUIElement *toggle = self.app.buttons[@"omh.mcp.toggle.omh-runtime"];
     XCTAssertTrue([toggle waitForExistenceWithTimeout:kBootTimeout], @"Configured runtime bridge must be visible");
+    // Exercise both POSTs against the configured guest server, then verify
+    // a fresh status read sees the connection again.
+    NSPredicate *canDisconnect = [NSPredicate predicateWithFormat:@"label == 'Disconnect' AND enabled == YES"];
+    NSPredicate *canConnect = [NSPredicate predicateWithFormat:@"label == 'Connect' AND enabled == YES"];
+    if ([toggle.label isEqualToString:@"Connect"]) [toggle tap];
+    [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
+    [toggle tap];
+    [self waitForExpectations:@[[self expectationForPredicate:canConnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
+    [toggle tap];
+    [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
     [self.app.buttons[@"Refresh servers"] tap];
-    XCTAssertTrue([toggle waitForExistenceWithTimeout:kBootTimeout]);
+    [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
     [self.app.buttons[@"Evidence MCP controls"] tap];
     XCUIElement *list = self.app.tables[@"omh.native.runtime.list"];
     XCUIElement *connected = list.staticTexts[@"Connected"];
