@@ -203,6 +203,12 @@ chmod +x /usr/local/bin/opencode /usr/local/bin/opencode-serve /usr/local/bin/op
 mkdir -p /root/workspace
 opencode --version
 node --version
+node -e 'const fs=require("node:fs"), assert=require("node:assert/strict");
+  const lock=fs.mkdtempSync("/tmp/omh-lock-");
+  assert.throws(()=>fs.unlinkSync(lock), {code:"EISDIR"});
+  fs.writeFileSync(lock+"/heartbeat","");
+  fs.rmSync(lock,{recursive:true});
+  assert.ok(!fs.existsSync(lock));'
 bwrap --version
 test -f /usr/local/share/omh-runtime/scripts/omh-live.mjs
 node -e 'const c=require("/usr/local/share/omh-runtime/ipad-opencode.json"); if(c.model!=="google/gemini-3.5-flash-lite"||c.mcp?.["omh-runtime"]?.enabled!==true||!c.provider?.google)process.exit(1)'
@@ -286,6 +292,15 @@ if ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp
     stop_server
     die "guest OpenCode did not report a connected omh-runtime on /mcp"
 fi
+for action in disconnect connect; do
+    if ! curl -fsS --max-time 90 -X POST "http://127.0.0.1:$PORT/mcp/omh-runtime/$action" -o /dev/null ||
+       ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp.json" ||
+       ! node -e 'const status=require(process.argv[1])["omh-runtime"]?.status;
+         process.exit(status===(process.argv[2]==="connect"?"connected":"disabled") ? 0 : 1)' "$WORK/opencode-mcp.json" "$action"; then
+        stop_server
+        die "guest MCP state did not reflect $action"
+    fi
+done
 stop_server
 echo "guest opencode serves its web UI on 127.0.0.1:$PORT"
 
@@ -332,6 +347,13 @@ if [ "$dashboard_valid" != 0 ]; then
     tail -100 "$WORK/omh-dashboard.log" || true
     die "packaged Linux guest dashboard did not serve a valid /api/state response on port 4177"
 fi
+
+# Launch probes above run in the build image. Their locks, SQLite state,
+# and logs belong to those processes and must not be restored on a device.
+ish <<'EOF'
+set -e
+rm -rf /root/.local/state/opencode/locks /root/.local/share/opencode
+EOF
 
 log "Export root.tar.gz"
 rm -f "$OUT"
