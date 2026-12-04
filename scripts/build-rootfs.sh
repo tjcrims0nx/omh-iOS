@@ -161,6 +161,14 @@ NODE
 # it must remain effective after app restarts instead of being masked by a
 # separate OPENCODE_CONFIG override.
 cp "$runtime/ipad-opencode.json" payload/root/.config/opencode/opencode.json
+# OpenCode checks this directory for the plugin SDK on the first workspace
+# request. Resolve its JS dependencies at build time so opening Settings
+# doesn't require a package-registry connection from the emulated guest.
+(
+    cd payload/root/.config/opencode
+    printf '%s\n' '{"private":true}' > package.json
+    npm install --save-exact --omit=optional --ignore-scripts --no-audit --no-fund "@opencode-ai/plugin@$OPENCODE_VERSION"
+)
 # Same for the starter skill (OpenCode's global skills source).
 mkdir -p payload/root/.config/opencode/skills
 cp -R "$HARNESS_DIR/skills/." payload/root/.config/opencode/skills/
@@ -271,6 +279,13 @@ if [ "$up" != 1 ]; then
     die "guest opencode web UI did not answer on 127.0.0.1:$PORT within 180s"
 fi
 grep -o '<title>[^<]*</title>' "$WORK/opencode-index.html" | head -1
+# The web shell can answer while workspace initialization is still stuck.
+# Require the bundled stdio bridge to finish its handshake in the real guest.
+if ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp.json" ||
+   ! node -e 'const state=require(process.argv[1]); process.exit(state["omh-runtime"]?.status==="connected" ? 0 : 1)' "$WORK/opencode-mcp.json"; then
+    stop_server
+    die "guest OpenCode did not report a connected omh-runtime on /mcp"
+fi
 stop_server
 echo "guest opencode serves its web UI on 127.0.0.1:$PORT"
 
