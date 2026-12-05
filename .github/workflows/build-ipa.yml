@@ -302,6 +302,9 @@ jobs:
           result="$RUNNER_TEMP/ipad.xcresult"
           if [ -d "$result" ]; then
             mkdir -p "$RUNNER_TEMP/ipad-evidence"
+            xcrun simctl spawn booted log show --last 60m --info --style compact \
+              --predicate 'subsystem == "app.openmind-harness.mcp-access"' \
+              > "$RUNNER_TEMP/ipad-evidence/mcp-transport.log" 2>&1 || true
             container=$(xcrun simctl get_app_container booted app.jackfruit686.openmind-harness data 2>/dev/null || true)
             if [ -n "$container" ] && [ -d "$container/Library/Application Support/Diagnostics" ]; then
               cp -R "$container/Library/Application Support/Diagnostics" "$RUNNER_TEMP/ipad-evidence/runtime-logs"
@@ -424,6 +427,9 @@ jobs:
           result="$RUNNER_TEMP/iphone.xcresult"
           if [ -d "$result" ]; then
             mkdir -p "$RUNNER_TEMP/iphone-evidence"
+            xcrun simctl spawn booted log show --last 60m --info --style compact \
+              --predicate 'subsystem == "app.openmind-harness.mcp-access"' \
+              > "$RUNNER_TEMP/iphone-evidence/mcp-transport.log" 2>&1 || true
             container=$(xcrun simctl get_app_container booted app.jackfruit686.openmind-harness data 2>/dev/null || true)
             if [ -n "$container" ] && [ -d "$container/Library/Application Support/Diagnostics" ]; then
               cp -R "$container/Library/Application Support/Diagnostics" "$RUNNER_TEMP/iphone-evidence/runtime-logs"

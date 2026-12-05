@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Security
 import UniformTypeIdentifiers
+import OSLog
 
 private let ink = Color(red: 0.035, green: 0.026, blue: 0.045)
 private let panel = Color(red: 0.075, green: 0.055, blue: 0.095)
@@ -909,18 +910,31 @@ private struct MCPAccessView: View {
     @State private var message: String?
     @State private var loaded = false
 
+    private static let log = Logger(subsystem: "app.openmind-harness.mcp-access", category: "transport")
+
     private func request(_ url: URL, method: String) async throws -> Data {
-        // The first workspace read starts the MCP process inside the emulated guest.
-        let timeout: TimeInterval = method == "GET" ? 180 : 30
+        // Match the packaged guest smoke test's mutation allowance. The
+        // resource limit also bounds responses that never finish.
+        let timeout: TimeInterval = method == "GET" ? 180 : 90
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        let started = Date()
+        Self.log.info("MCP \(method, privacy: .public) started")
+        do {
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            Self.log.info("MCP \(method, privacy: .public) status=\(status, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
+            return data
+        } catch {
+            let code = (error as NSError).code
+            Self.log.error("MCP \(method, privacy: .public) error=\(code, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            throw error
         }
-        return data
     }
 
     // Opening Settings during boot must not spend the HTTP retry budget
@@ -970,12 +984,24 @@ private struct MCPAccessView: View {
                 }
                 parts.percentEncodedPath += "/" + encoded + (connect ? "/connect" : "/disconnect")
                 guard let endpoint = parts.url else { throw URLError(.badURL) }
-                _ = try await request(endpoint, method: "POST")
+                do {
+                    _ = try await request(endpoint, method: "POST")
+                } catch let error as URLError where [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains(error.code) {
+                    // A locally supervised process can restart while a change
+                    // is in flight. Never repeat the POST or assume it worked.
+                    let current = try await readServers()
+                    servers = current
+                    loaded = true
+                    let expected = connect ? "connected" : "disabled"
+                    if current[name]?.status != expected {
+                        message = "Could not confirm the MCP change. The current state is shown."
+                    }
+                    return
+                }
             }
             servers = try await readServers()
             loaded = true
         } catch {
-            servers = [:]
             loaded = false
             message = "Could not read the current MCP server state. Refresh to try again."
         }
@@ -995,7 +1021,7 @@ private struct MCPAccessView: View {
                             }
                             .accessibilityIdentifier("omh.mcp.toggle." + name)
                             .buttonStyle(.bordered)
-                            .disabled(busy)
+                            .disabled(busy || !loaded)
                         }
                     }
                 }
