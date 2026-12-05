@@ -940,6 +940,7 @@ private struct MCPAccessView: View {
     let runtimeURL: () -> URL?
     let dashboardURL: () -> URL?
     let runtimeGeneration: () -> UInt
+    let dashboardGeneration: () -> UInt
     let recoverRuntime: (UInt) -> Bool
     @State private var showingTools = false
     let evidence: () -> Void
@@ -997,14 +998,48 @@ private struct MCPAccessView: View {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let healthy = (try? JSONDecoder().decode(GlobalHealth.self, from: data))?.healthy ?? false
             let runtimeChanged = runtimeURL() != base || runtimeGeneration() != generation
-            Self.log.notice("MCP health phase=\(phase, privacy: .public) status=\(status, privacy: .public) healthy=\(healthy, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            Self.log.notice("MCP health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) status=\(status, privacy: .public) healthy=\(healthy, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
             return false
         } catch {
             if Task.isCancelled { return false }
             let code = (error as NSError).code
             let runtimeChanged = runtimeURL() != base || runtimeGeneration() != generation
-            Self.log.error("MCP health phase=\(phase, privacy: .public) error=\(code, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            Self.log.error("MCP health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) error=\(code, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
             return !runtimeChanged && (error as? URLError)?.code == .timedOut
+        }
+    }
+
+    // The dashboard is a separate guest process. Sample it in parallel so a
+    // stalled OpenCode listener does not skew the comparison. This result
+    // is diagnostic only and never triggers recovery.
+    @MainActor private func sampleDashboardHealth(runtimeBase: URL, phase: String, generation: UInt) async {
+        guard !Task.isCancelled, let base = dashboardURL(), base.scheme == "http",
+              base.host == "127.0.0.1", base.port != nil, base != runtimeBase else {
+            if !Task.isCancelled {
+                Self.log.notice("MCP dashboard health phase=\(phase, privacy: .public) skipped: separate loopback unavailable")
+            }
+            return
+        }
+        let dashboardLaunch = dashboardGeneration()
+        let url = base.appendingPathComponent("api").appendingPathComponent("state")
+        let timeout: TimeInterval = 10
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = timeout
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let started = Date()
+        do {
+            let (_, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let changed = runtimeGeneration() != generation || runtimeURL() != runtimeBase || dashboardURL() != base || dashboardGeneration() != dashboardLaunch
+            Self.log.notice("MCP dashboard health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) status=\(status, privacy: .public) endpointChanged=\(changed, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+        } catch {
+            if Task.isCancelled { return }
+            let code = (error as NSError).code
+            let changed = runtimeGeneration() != generation || runtimeURL() != runtimeBase || dashboardURL() != base || dashboardGeneration() != dashboardLaunch
+            Self.log.error("MCP dashboard health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) error=\(code, privacy: .public) endpointChanged=\(changed, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
         }
     }
 
@@ -1020,7 +1055,9 @@ private struct MCPAccessView: View {
                     Self.log.notice("MCP health phase=\(phase, privacy: .public) skipped: runtime unavailable or changed")
                     return
                 }
+                async let dashboardSample: Void = sampleDashboardHealth(runtimeBase: base, phase: phase, generation: generation)
                 let timedOut = await sampleGlobalHealth(base, phase: phase, generation: generation)
+                await dashboardSample
                 consecutiveTimeouts = timedOut ? consecutiveTimeouts + 1 : 0
                 if recoverInitialLoad, consecutiveTimeouts == 2, !Task.isCancelled,
                    runtimeURL() == base, runtimeGeneration() == generation {
@@ -1173,13 +1210,15 @@ private struct MCPAccessView: View {
 // SceneDelegate calls this from UIKit lifecycle code, which is
 // main-thread, so the assumption holds.
 @objc(OMHReferenceDashboardFactory) public final class OMHReferenceDashboardFactory: NSObject {
-    @objc(makeMCPAccessWithRuntimeURL:dashboardURL:runtimeGeneration:recoverRuntime:evidence:)
+    @objc(makeMCPAccessWithRuntimeURL:dashboardURL:runtimeGeneration:dashboardGeneration:recoverRuntime:evidence:)
     public static func makeMCPAccess(runtimeURL: @escaping () -> URL?, dashboardURL: @escaping () -> URL?,
-                                     runtimeGeneration: @escaping () -> UInt, recoverRuntime: @escaping (UInt) -> Bool,
+                                     runtimeGeneration: @escaping () -> UInt, dashboardGeneration: @escaping () -> UInt,
+                                     recoverRuntime: @escaping (UInt) -> Bool,
                                      evidence: @escaping () -> Void) -> UIViewController {
         MainActor.assumeIsolated {
             let controller = UIHostingController(rootView: MCPAccessView(runtimeURL: runtimeURL, dashboardURL: dashboardURL,
-                                                                        runtimeGeneration: runtimeGeneration, recoverRuntime: recoverRuntime,
+                                                                        runtimeGeneration: runtimeGeneration, dashboardGeneration: dashboardGeneration,
+                                                                        recoverRuntime: recoverRuntime,
                                                                         evidence: evidence))
             controller.title = "MCP access"
             return controller

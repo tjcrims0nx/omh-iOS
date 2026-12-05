@@ -398,3 +398,16 @@ test('MCP recovery cancels the retired HTTP read and rejects stale data',async()
  assert.match(swift,/guard runtimeGeneration\(\) == generation else \{ throw URLError\(\.networkConnectionLost\) \}/);
  assert.equal(swift.match(/request\(endpoint, method: "POST"\)/g)?.length,1);
 });
+
+test('MCP health comparison samples the independent loopback dashboard without affecting recovery',async()=>{
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ const sample=swift.split('private func sampleDashboardHealth')[1].split('private func healthDiagnostic')[0];
+ assert.match(sample,/base\.scheme == "http",[\s\S]*base\.host == "127\.0\.0\.1", base\.port != nil, base != runtimeBase/);
+ assert.match(sample,/appendingPathComponent\("api"\)\.appendingPathComponent\("state"\)/);
+ assert.match(sample,/NoRedirectDelegate\(\)/);
+ assert.match(sample,/runtimeGeneration\(\) != generation[\s\S]*dashboardURL\(\) != base \|\| dashboardGeneration\(\) != dashboardLaunch/);
+ assert.match(await read("app/OMHSceneDelegate.m"),/dashboardGeneration:\^NSUInteger\{\s*return OMHHarness\.dashboard\.launchGeneration/);
+ assert.match(sample,/let \(_, response\) = try await session\.data/);
+ assert.doesNotMatch(sample,/recoverRuntime\(|request\.httpMethod|httpBody/);
+ assert.match(swift,/async let dashboardSample: Void = sampleDashboardHealth[\s\S]*let timedOut = await sampleGlobalHealth[\s\S]*await dashboardSample[\s\S]*consecutiveTimeouts = timedOut/);
+});

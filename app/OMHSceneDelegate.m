@@ -456,6 +456,8 @@
         return dashboard.state == OMHHarnessStateReady ? dashboard.baseURL : nil;
     } runtimeGeneration:^NSUInteger{
         return OMHHarness.shared.launchGeneration;
+    } dashboardGeneration:^NSUInteger{
+        return OMHHarness.dashboard.launchGeneration;
     } recoverRuntime:^BOOL(NSUInteger generation) {
         return [OMHHarness.shared recoverMCPRuntimeForGeneration:generation];
     } evidence:^{
