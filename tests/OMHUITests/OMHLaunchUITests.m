@@ -179,7 +179,17 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     NSPredicate *statusResult = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"taskCount"];
     XCTAssertTrue([[self.app.staticTexts matchingPredicate:statusResult].firstMatch waitForExistenceWithTimeout:30], @"Tool output: %@", self.app.staticTexts[@"omh.mcp.result"].label);
     [self.app.buttons[@"Back to MCP access"] tap];
-    [self.app.buttons[@"Evidence MCP controls"] tap];
+    XCUIElement *evidence = self.app.buttons[@"Evidence MCP controls"];
+    XCTAssertTrue([evidence waitForExistenceWithTimeout:10]);
+    // In iPhone landscape the row can exist in the accessibility tree
+    // while its center is below the collection view's visible edge.
+    if (!evidence.hittable || !CGRectContainsRect(self.app.frame, evidence.frame)) {
+        [self.app.collectionViews.firstMatch swipeUp];
+    }
+    XCTAssertTrue(evidence.hittable, @"Scroll Evidence MCP into view before tapping");
+    [evidence tap];
+    XCTAssertTrue([self.app.navigationBars[@"Evidence MCP"] waitForExistenceWithTimeout:10],
+                  @"Evidence MCP controls must actually open");
     XCUIElement *list = self.app.tables[@"omh.native.runtime.list"];
     XCUIElement *connected = list.staticTexts[@"Connected"];
     XCTAssertTrue([connected waitForExistenceWithTimeout:kBootTimeout]);
@@ -193,6 +203,10 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     XCUIElement *composer = [[self.app descendantsMatchingType:XCUIElementTypeAny]
                              matchingIdentifier:@"omh.native.chat.composer"].firstMatch;
     XCTAssertTrue([composer waitForExistenceWithTimeout:15]);
+    NSPredicate *visibleComposer = [NSPredicate predicateWithFormat:@"hittable == YES"];
+    [self waitForExpectations:@[[self expectationForPredicate:visibleComposer evaluatedWithObject:composer handler:nil]] timeout:15];
+    XCTAssertTrue(CGRectContainsRect(self.app.frame, composer.frame),
+                  @"The entire landscape composer must be on screen");
     [composer tap];
     [composer typeText:@"Keep this draft"];
     XCUIElement *tools = self.app.buttons[@"omh.native.sidebar.tools"];

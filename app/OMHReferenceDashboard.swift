@@ -569,7 +569,9 @@ private struct PurpleWave: View {
     @State private var showingTools = false
     var body: some View {
         GeometryReader { geometry in
-            let wide = geometry.size.width >= 700
+            // A landscape iPhone can exceed 700 points but is too short for
+            // the full sidebar, which can push the composer offscreen.
+            let wide = UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 700
             HStack(spacing: 0) {
                 if wide && sidebar {
                     sidebarView.frame(width: geometry.size.width * 0.26)
