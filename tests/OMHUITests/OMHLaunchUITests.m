@@ -12,9 +12,45 @@
 //
 
 #import <XCTest/XCTest.h>
+#include <stdlib.h>
 @import Vision;
 
 static const NSTimeInterval kBootTimeout = 300;   // first launch imports the rootfs
+
+// Compare only colored pixels away from the system bars on a stationary
+// Tools screen. It has no hero animation and no live status controls.
+static NSUInteger OMHPurpleFrameChanges(UIImage *first, UIImage *second) {
+    enum { width = 200, height = 200, stride = width * 4 };
+    unsigned char frames[2][height * stride] = {{0}};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(width, height) format:format];
+    UIImage *inputs[] = { first, second };
+    for (int frame = 0; frame < 2; frame++) {
+        UIImage *upright = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [inputs[frame] drawInRect:CGRectMake(0, 0, width, height)];
+        }];
+        CGContextRef context = CGBitmapContextCreate(frames[frame], width, height, 8, stride, space,
+            kCGImageAlphaPremultipliedLast);
+        if (!context) { CGColorSpaceRelease(space); return 0; }
+        CGContextDrawImage(context, CGRectMake(0, 0, width, height), upright.CGImage);
+        CGContextRelease(context);
+    }
+    CGColorSpaceRelease(space);
+    NSUInteger changed = 0;
+    for (int y = height * 22 / 100; y < height * 82 / 100; y++) {
+        for (int x = width / 12; x < width * 11 / 12; x++) {
+            int i = y * stride + x * 4;
+            unsigned char *a = &frames[0][i], *b = &frames[1][i];
+            BOOL tinted = (a[0] - a[1] >= 8 && a[2] - a[1] >= 8) ||
+                (b[0] - b[1] >= 8 && b[2] - b[1] >= 8);
+            changed += tinted && (abs(a[0] - b[0]) >= 7 || abs(a[2] - b[2]) >= 7);
+        }
+    }
+    return changed;
+}
 
 @interface OMHLaunchUITests : XCTestCase
 @property (nonatomic) XCUIApplication *app;
@@ -258,6 +294,18 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
     [self addAttachment:attachment];
     XCTAssertTrue(painted, @"The captured screen must visibly show Workspace tools");
+    XCUIScreenshot *movingFrame = nil;
+    NSUInteger changed = 0;
+    for (int attempt = 0; attempt < 4 && changed < 35; attempt++) {
+        [NSThread sleepForTimeInterval:0.8];
+        movingFrame = XCUIScreen.mainScreen.screenshot;
+        changed = OMHPurpleFrameChanges(shot.image, movingFrame.image);
+    }
+    XCTAttachment *motion = [XCTAttachment attachmentWithScreenshot:movingFrame];
+    motion.name = @"unified-workspace-tools-motion";
+    motion.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:motion];
+    XCTAssertGreaterThanOrEqual(changed, 35u, @"The purple ribbons must move on the stationary Tools screen");
     [self.app.buttons[@"omh.native.tools.chat"] tap];
     XCTAssertTrue([composer waitForExistenceWithTimeout:10]);
     XCTAssertEqualObjects(composer.value, @"Keep this draft");

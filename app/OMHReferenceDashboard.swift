@@ -462,12 +462,14 @@ private struct CustomProviderSettingsView: View {
     }
 }
 
-private struct PurpleFlowBackground: View {
+@MainActor private struct PurpleFlowBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    // UIKit owns this hosting controller; observe application activation
+    // directly instead of relying on a SwiftUI App scene's phase.
+    @State private var active = UIApplication.shared.applicationState == .active
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !active)) { timeline in
             Canvas { context, size in
                 let elapsed = timeline.date.timeIntervalSinceReferenceDate
                 let phase = reduceMotion ? 0 : elapsed.truncatingRemainder(dividingBy: 18) / 18 * 2 * Double.pi
@@ -488,6 +490,9 @@ private struct PurpleFlowBackground: View {
                 }
             }
         }
+        .onAppear { active = UIApplication.shared.applicationState == .active }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in active = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in active = false }
         .background(ink)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
