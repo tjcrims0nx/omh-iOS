@@ -389,3 +389,12 @@ test('MCP first read recovers only the same unresponsive OpenCode launch',async(
  assert.match(swift,/readServers\(allowInitialRecovery: server == nil && !loaded && servers\.isEmpty\)/);
  assert.equal(swift.match(/request\(endpoint, method: "POST"\)/g)?.length,1);
 });
+
+test('MCP recovery cancels the retired HTTP read and rejects stale data',async()=>{
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ assert.match(swift,/if recoverRuntime\(generation\) \{ onRecovery\?\(\) \}/);
+ assert.match(swift,/onRecovery: \{ statusRead\.cancel\(\) \}/);
+ assert.match(swift,/withTaskCancellationHandler \{\s*try await statusRead\.value/);
+ assert.match(swift,/guard runtimeGeneration\(\) == generation else \{ throw URLError\(\.networkConnectionLost\) \}/);
+ assert.equal(swift.match(/request\(endpoint, method: "POST"\)/g)?.length,1);
+});

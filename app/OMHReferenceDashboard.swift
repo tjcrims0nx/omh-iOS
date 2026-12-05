@@ -1008,7 +1008,8 @@ private struct MCPAccessView: View {
         }
     }
 
-    @MainActor private func healthDiagnostic(base: URL, phase: String, delays: [UInt64], recoverInitialLoad: Bool = false) -> Task<Void, Never> {
+    @MainActor private func healthDiagnostic(base: URL, phase: String, delays: [UInt64], recoverInitialLoad: Bool = false,
+                                             onRecovery: (() -> Void)? = nil) -> Task<Void, Never> {
         let generation = runtimeGeneration()
         return Task { @MainActor in
             var consecutiveTimeouts = 0
@@ -1023,7 +1024,7 @@ private struct MCPAccessView: View {
                 consecutiveTimeouts = timedOut ? consecutiveTimeouts + 1 : 0
                 if recoverInitialLoad, consecutiveTimeouts == 2, !Task.isCancelled,
                    runtimeURL() == base, runtimeGeneration() == generation {
-                    _ = recoverRuntime(generation)
+                    if recoverRuntime(generation) { onRecovery?() }
                     return
                 }
             }
@@ -1048,15 +1049,29 @@ private struct MCPAccessView: View {
     @MainActor private func readServers(allowInitialRecovery: Bool = false) async throws -> [String: Server] {
         for attempt in 1...4 {
             let base = try await readyRuntimeURL()
+            let generation = runtimeGeneration()
             let recoverInitialLoad = allowInitialRecovery && attempt == 1
+            let statusRead = Task { @MainActor in
+                try await request(base.appendingPathComponent("mcp"), method: "GET")
+            }
+            // The old HTTP request can remain pending after the replacement
+            // guest is ready. Cancel it as soon as recovery retires its launch.
             let healthProbe = healthDiagnostic(base: base, phase: "status",
                                                delays: recoverInitialLoad ? [30, 45] : [30, 90],
-                                               recoverInitialLoad: recoverInitialLoad)
+                                               recoverInitialLoad: recoverInitialLoad,
+                                               onRecovery: { statusRead.cancel() })
             defer { healthProbe.cancel() }
             do {
-                let data = try await request(base.appendingPathComponent("mcp"), method: "GET")
+                let data = try await withTaskCancellationHandler {
+                    try await statusRead.value
+                } onCancel: {
+                    statusRead.cancel()
+                    healthProbe.cancel()
+                }
+                guard runtimeGeneration() == generation else { throw URLError(.networkConnectionLost) }
                 return try JSONDecoder().decode([String: Server].self, from: data)
             } catch {
+                try Task.checkCancellation()
                 if attempt == 4 { throw error }
                 try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
             }
