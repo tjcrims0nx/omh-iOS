@@ -113,7 +113,10 @@
     self.refreshAction = [UIAction actionWithTitle:@"Refresh dashboard" image:nil identifier:nil handler:^(__kindof UIAction *action) {
         [weakSelf retryDashboard];
     }];
-    UIMenu *settingsMenu = [UIMenu menuWithTitle:@"" children:@[self.providersAction, self.editorAction, self.refreshAction]];
+    UIAction *mcpAction = [UIAction actionWithTitle:@"MCP access" image:nil identifier:nil handler:^(__kindof UIAction *action) {
+        [weakSelf openMCPAccess];
+    }];
+    UIMenu *settingsMenu = [UIMenu menuWithTitle:@"" children:@[self.providersAction, mcpAction, self.editorAction, self.refreshAction]];
     UIButton *settingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [settingsButton setImage:[UIImage systemImageNamed:@"gearshape"] forState:UIControlStateNormal];
     settingsButton.tintColor = [OMHTheme accentColor];
@@ -245,6 +248,8 @@
         [weakSelf openEditor];
     } runtime:^{
         [weakSelf openSwiftRuntime];
+    } mcpAccess:^{
+        [weakSelf openMCPAccess];
     }];
     [self addChildViewController:self.swiftDashboard];
     UIView *dashboard = self.swiftDashboard.view;
@@ -416,6 +421,13 @@
             self.notice.hidden = YES;
             [self.loadingIndicator stopAnimating];
         }
+    } else if (self.swiftDashboard &&
+               (server.state == OMHHarnessStateRestarting || server.state == OMHHarnessStateStarting)) {
+        // A recoverable dashboard restart must not unload the mounted SwiftUI
+        // workspace: doing so dismisses a provider sheet and drops its edits.
+        // First launch still uses the full-screen gate, and terminal failures
+        // still use the notice below.
+        return;
     } else {
         [self teardownNativeContent];
         BOOL failed = server.state == OMHHarnessStateFailed || server.state == OMHHarnessStateStopped;
@@ -428,14 +440,28 @@
     __weak typeof(self) weakSelf = self;
     [menu addAction:[UIAlertAction actionWithTitle:@"Providers" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf configureProvider]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Workspace" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf openEditor]; }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"MCP access" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf openMCPAccess]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Runtime" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf openSwiftRuntime]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Refresh dashboard" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakSelf retryDashboard]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
+- (void)openMCPAccess {
+    __weak typeof(self) weakSelf = self;
+    UIViewController *access = [OMHReferenceDashboardFactory makeMCPAccessWithRuntimeURL:^NSURL *{
+        OMHHarness *harness = OMHHarness.shared;
+        return harness.state == OMHHarnessStateReady ? harness.baseURL : nil;
+    } dashboardURL:self.apiBaseURL evidence:^{
+        [weakSelf openRuntimeWithEvidenceOnly:YES];
+    }];
+    [self.navigationController pushViewController:access animated:YES];
+}
 - (void)openSwiftRuntime {
+    [self openRuntimeWithEvidenceOnly:NO];
+}
+- (void)openRuntimeWithEvidenceOnly:(BOOL)evidenceOnly {
     if (!self.apiClient) return;
-    OMHRuntimeViewController *runtime = [[OMHRuntimeViewController alloc] initWithApiClient:self.apiClient];
+    OMHRuntimeViewController *runtime = [[OMHRuntimeViewController alloc] initWithApiClient:self.apiClient evidenceOnly:evidenceOnly];
     [self.navigationController pushViewController:runtime animated:YES];
 }
 - (void)configureProvider {

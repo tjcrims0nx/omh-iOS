@@ -125,6 +125,17 @@ runtime=payload/usr/local/share/omh-runtime
 mkdir -p "$runtime/scripts"
 cp -R "$HARNESS_DIR/modules" "$HARNESS_DIR/dashboard" "$runtime/"
 cp -R "$HARNESS_DIR/lib" "$runtime/"
+log "Build the shared streaming OpenUI dashboard"
+(
+    cd "$HARNESS_DIR/frontend-next"
+    npm install --no-audit --no-fund
+    npm run build
+)
+mkdir -p "$runtime/frontend-next"
+cp -R "$HARNESS_DIR/frontend-next/dist" "$runtime/frontend-next/"
+for asset in index.html component-prompt.txt OpenUI-LICENSE.txt; do
+    test -s "$runtime/frontend-next/dist/$asset" || die "OpenUI build missing $asset"
+done
 cp "$HARNESS_DIR"/scripts/omh-{dashboard,runtime,mcp,daemon,live}.mjs "$runtime/scripts/"
 # lib/ must ship too: omh-dashboard.mjs imports ../lib/omh-chat.mjs
 # (the chat API added after the old pin), and the guest fails to boot
@@ -150,6 +161,14 @@ NODE
 # it must remain effective after app restarts instead of being masked by a
 # separate OPENCODE_CONFIG override.
 cp "$runtime/ipad-opencode.json" payload/root/.config/opencode/opencode.json
+# OpenCode checks this directory for the plugin SDK on the first workspace
+# request. Resolve its JS dependencies at build time so opening Settings
+# doesn't require a package-registry connection from the emulated guest.
+(
+    cd payload/root/.config/opencode
+    printf '%s\n' '{"private":true}' > package.json
+    npm install --save-exact --omit=optional --ignore-scripts --no-audit --no-fund "@opencode-ai/plugin@$OPENCODE_VERSION"
+)
 # Same for the starter skill (OpenCode's global skills source).
 mkdir -p payload/root/.config/opencode/skills
 cp -R "$HARNESS_DIR/skills/." payload/root/.config/opencode/skills/
@@ -184,6 +203,12 @@ chmod +x /usr/local/bin/opencode /usr/local/bin/opencode-serve /usr/local/bin/op
 mkdir -p /root/workspace
 opencode --version
 node --version
+node -e 'const fs=require("node:fs"), assert=require("node:assert/strict");
+  const lock=fs.mkdtempSync("/tmp/omh-lock-");
+  assert.throws(()=>fs.unlinkSync(lock), {code:"EISDIR"});
+  fs.writeFileSync(lock+"/heartbeat","");
+  fs.rmSync(lock,{recursive:true});
+  assert.ok(!fs.existsSync(lock));'
 bwrap --version
 test -f /usr/local/share/omh-runtime/scripts/omh-live.mjs
 node -e 'const c=require("/usr/local/share/omh-runtime/ipad-opencode.json"); if(c.model!=="google/gemini-3.5-flash-lite"||c.mcp?.["omh-runtime"]?.enabled!==true||!c.provider?.google)process.exit(1)'
@@ -260,6 +285,27 @@ if [ "$up" != 1 ]; then
     die "guest opencode web UI did not answer on 127.0.0.1:$PORT within 180s"
 fi
 grep -o '<title>[^<]*</title>' "$WORK/opencode-index.html" | head -1
+# The web shell can answer while workspace initialization is still stuck.
+# Require the bundled stdio bridge to finish its handshake in the real guest.
+if ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp.json" ||
+   ! node -e 'const state=require(process.argv[1]); process.exit(state["omh-runtime"]?.status==="connected" ? 0 : 1)' "$WORK/opencode-mcp.json"; then
+    stop_server
+    die "guest OpenCode did not report a connected omh-runtime on /mcp"
+fi
+for action in disconnect connect; do
+    log "Guest MCP: request $action"
+    if ! curl -fsS --max-time 90 -X POST "http://127.0.0.1:$PORT/mcp/omh-runtime/$action" -o /dev/null; then
+        stop_server
+        die "guest OpenCode did not acknowledge MCP $action"
+    fi
+    log "Guest MCP: verify state after $action"
+    if ! curl -fsS --max-time 90 "http://127.0.0.1:$PORT/mcp" -o "$WORK/opencode-mcp.json" ||
+       ! node -e 'const status=require(process.argv[1])["omh-runtime"]?.status;
+         process.exit(status===(process.argv[2]==="connect"?"connected":"disabled") ? 0 : 1)' "$WORK/opencode-mcp.json" "$action"; then
+        stop_server
+        die "guest MCP state did not reflect $action"
+    fi
+done
 stop_server
 echo "guest opencode serves its web UI on 127.0.0.1:$PORT"
 
@@ -278,7 +324,9 @@ for _ in $(seq 1 90); do
         break
     fi
 done
-if [ "$dashboard_up" = 1 ]; then
+if [ "$dashboard_up" = 1 ] &&
+   curl -fsS --max-time 15 "http://127.0.0.1:$DASH_PORT/" -o "$WORK/served-index.html" &&
+   cmp -s "$runtime/frontend-next/dist/index.html" "$WORK/served-index.html"; then
     if node - "$WORK/omh-dashboard-state.json" <<'NODE'
 const fs = require('fs');
 const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
@@ -304,6 +352,13 @@ if [ "$dashboard_valid" != 0 ]; then
     tail -100 "$WORK/omh-dashboard.log" || true
     die "packaged Linux guest dashboard did not serve a valid /api/state response on port 4177"
 fi
+
+# Launch probes above run in the build image. Their locks, SQLite state,
+# and logs belong to those processes and must not be restored on a device.
+ish <<'EOF'
+set -e
+rm -rf /root/.local/state/opencode/locks /root/.local/share/opencode
+EOF
 
 log "Export root.tar.gz"
 rm -f "$OUT"

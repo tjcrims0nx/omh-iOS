@@ -256,13 +256,13 @@ static dispatch_once_t _onceToken;
     // Get guest PID and start task
     ctx.guestPid = task->pid;
     ctx.result.pid = ctx.guestPid;
-    task_start(task);
-    current = saved_current;
-
-    // Register context
+    // Register before the task can exit and deliver its notification.
     @synchronized(_activeExecutions) {
         _activeExecutions[@(ctx.guestPid)] = ctx;
     }
+
+    task_start(task);
+    current = saved_current;
 
     // Start reader threads
     [self startReaderForPipe:[ctx stdoutPipe][0] context:ctx isStdErr:NO];

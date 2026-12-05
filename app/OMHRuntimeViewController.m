@@ -50,6 +50,7 @@ static NSString * const OMHRuntimeCellIdentifier = @"OMHRuntimeCell";
 @property (nonatomic, copy, nullable) NSDictionary *evidenceStatus;
 @property (nonatomic, assign) BOOL evidenceUnavailable; // /api/plugins/omjb 404: harness predates it
 @property (nonatomic, assign) BOOL loading;
+@property (nonatomic, assign) BOOL evidenceOnly;
 
 @end
 
@@ -58,9 +59,14 @@ static NSString * const OMHRuntimeCellIdentifier = @"OMHRuntimeCell";
 #pragma mark - Init / lifecycle
 
 - (instancetype)initWithApiClient:(OMHApiClient *)client {
+    return [self initWithApiClient:client evidenceOnly:NO];
+}
+
+- (instancetype)initWithApiClient:(OMHApiClient *)client evidenceOnly:(BOOL)evidenceOnly {
     if (self = [super initWithNibName:nil bundle:nil]) {
         _apiClient = client;
-        self.title = @"Runtime";
+        _evidenceOnly = evidenceOnly;
+        self.title = evidenceOnly ? @"Evidence MCP" : @"Runtime";
     }
     return self;
 }
@@ -307,6 +313,7 @@ static NSString * const OMHRuntimeCellIdentifier = @"OMHRuntimeCell";
 #pragma mark - Row models (defensive: every key optional, "—" for missing)
 
 - (NSArray<NSDictionary *> *)rowsForSection:(NSInteger)section {
+    if (self.evidenceOnly) return [self evidenceRows];
     if (section == OMHRuntimeSectionStatus) {
         return [self statusRows];
     }
@@ -658,7 +665,7 @@ static NSString * const OMHRuntimeCellIdentifier = @"OMHRuntimeCell";
 #pragma mark - UITableViewDataSource / Delegate
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return OMHRuntimeSectionCount;
+    return self.evidenceOnly ? 1 : OMHRuntimeSectionCount;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -666,6 +673,7 @@ static NSString * const OMHRuntimeCellIdentifier = @"OMHRuntimeCell";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (self.evidenceOnly) return @"Evidence MCP";
     switch (section) {
         case OMHRuntimeSectionStatus: return @"Status";
         case OMHRuntimeSectionProviders: return @"Providers";

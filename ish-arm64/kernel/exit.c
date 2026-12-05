@@ -188,8 +188,13 @@ noreturn void do_exit(int status) {
                 send_signal(parent, leader->exit_signal, info);
         }
 
-        if (exit_hook != NULL)
-            exit_hook(current, status);
+        // The host tracks the process it launched, not the last thread to
+        // leave the group. Report the same process and status as waitid.
+        if (exit_hook != NULL) {
+            int process_status = leader->group->doing_group_exit
+                ? leader->group->group_exit_code : leader->exit_code;
+            exit_hook(leader, process_status);
+        }
     skip_zombie_notify: ;
     }
 
@@ -569,7 +574,7 @@ retry:
         struct task *parent;
         list_for_each_entry(&current->group->threads, parent, group_links) {
             struct task *task;
-            list_for_each_entry(&current->children, task, siblings) {
+            list_for_each_entry(&parent->children, task, siblings) {
                 if (!task_is_leader(task))
                     continue;
                 if (idtype == P_PGID_ && task->group->pgid != id)

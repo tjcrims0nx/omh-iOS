@@ -12,8 +12,46 @@
 //
 
 #import <XCTest/XCTest.h>
+#include <stdlib.h>
+@import Vision;
 
 static const NSTimeInterval kBootTimeout = 300;   // first launch imports the rootfs
+
+// Compare only colored pixels away from the system bars on a stationary
+// Tools screen. It has no hero animation and no live status controls.
+static NSUInteger OMHPurpleFrameChanges(UIImage *first, UIImage *second) {
+    enum { width = 200, height = 200, stride = width * 4 };
+    unsigned char frames[2][height * stride] = {{0}};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(width, height) format:format];
+    UIImage *inputs[] = { first, second };
+    for (int frame = 0; frame < 2; frame++) {
+        UIImage *input = inputs[frame];
+        UIImage *upright = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [input drawInRect:CGRectMake(0, 0, width, height)];
+        }];
+        CGContextRef context = CGBitmapContextCreate(frames[frame], width, height, 8, stride, space,
+            kCGImageAlphaPremultipliedLast);
+        if (!context) { CGColorSpaceRelease(space); return 0; }
+        CGContextDrawImage(context, CGRectMake(0, 0, width, height), upright.CGImage);
+        CGContextRelease(context);
+    }
+    CGColorSpaceRelease(space);
+    NSUInteger changed = 0;
+    for (int y = height * 22 / 100; y < height * 82 / 100; y++) {
+        for (int x = width / 12; x < width * 11 / 12; x++) {
+            int i = y * stride + x * 4;
+            unsigned char *a = &frames[0][i], *b = &frames[1][i];
+            BOOL tinted = (a[0] - a[1] >= 8 && a[2] - a[1] >= 8) ||
+                (b[0] - b[1] >= 8 && b[2] - b[1] >= 8);
+            changed += tinted && (abs(a[0] - b[0]) >= 7 || abs(a[2] - b[2]) >= 7);
+        }
+    }
+    return changed;
+}
 
 @interface OMHLaunchUITests : XCTestCase
 @property (nonatomic) XCUIApplication *app;
@@ -57,9 +95,7 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
                   @"Provider setup belongs in the dashboard settings, not first-run startup");
 }
 
-/// Opens the dashboard Settings gear menu and asserts its three actions
-/// are present: Providers, Workspace and Refresh. Dismisses the menu by
-/// tapping the gear again when called only to verify the menu contents.
+/// Open the dashboard Settings gear and check the common actions.
 - (void)openSettingsMenu {
     // If a previous menu is still open, the gear is unhittable while its
     // popover is up (XCTest computes hit point {-1,-1}), so a fresh tap
@@ -152,6 +188,131 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
 
 /// iPhone-specific native shell smoke: the same OMH landing screen must
 /// remain touch-usable in portrait and landscape, not only on an iPad.
+- (void)testSettingsOpensMCPAccess {
+    [self openSettingsMenu];
+    [self.app.buttons[@"MCP access"] tap];
+    XCTAssertTrue([self.app.navigationBars[@"MCP access"] waitForExistenceWithTimeout:10]);
+    XCUIElement *toggle = self.app.buttons[@"omh.mcp.toggle.omh-runtime"];
+    XCTAssertTrue([toggle waitForExistenceWithTimeout:kBootTimeout], @"Configured runtime bridge must be visible");
+    // Exercise both POSTs against the configured guest server, then verify
+    // a fresh status read sees the connection again.
+    NSPredicate *canDisconnect = [NSPredicate predicateWithFormat:@"label == 'Disconnect' AND enabled == YES"];
+    NSPredicate *canConnect = [NSPredicate predicateWithFormat:@"label == 'Connect' AND enabled == YES"];
+    if ([toggle.label isEqualToString:@"Connect"]) [toggle tap];
+    [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
+    [toggle tap];
+    [self waitForExpectations:@[[self expectationForPredicate:canConnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
+    [toggle tap];
+    [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
+    [self.app.buttons[@"Refresh servers"] tap];
+    [self waitForExpectations:@[[self expectationForPredicate:canDisconnect evaluatedWithObject:toggle handler:nil]] timeout:kBootTimeout];
+    [self.app.buttons[@"Browse MCP tools"] tap];
+    XCUIElement *listTools = self.app.buttons[@"List MCP tools"];
+    XCTAssertTrue([listTools waitForExistenceWithTimeout:30]);
+    [listTools tap];
+    XCUIElement *runTool = self.app.buttons[@"Run tool"];
+    XCTAssertTrue([runTool waitForExistenceWithTimeout:60], @"Discovery output: %@", self.app.staticTexts[@"omh.mcp.result"].label);
+    [runTool tap];
+    NSPredicate *statusResult = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"taskCount"];
+    XCTAssertTrue([[self.app.staticTexts matchingPredicate:statusResult].firstMatch waitForExistenceWithTimeout:30], @"Tool output: %@", self.app.staticTexts[@"omh.mcp.result"].label);
+    [self.app.buttons[@"Back to MCP access"] tap];
+    XCUIElement *evidence = self.app.buttons[@"Evidence MCP controls"];
+    XCTAssertTrue([evidence waitForExistenceWithTimeout:10]);
+    // In iPhone landscape the row can exist in the accessibility tree
+    // while its center is below the collection view's visible edge.
+    if (!evidence.hittable || !CGRectContainsRect(self.app.frame, evidence.frame)) {
+        [self.app.collectionViews.firstMatch swipeUp];
+    }
+    XCTAssertTrue(evidence.hittable, @"Scroll Evidence MCP into view before tapping");
+    [evidence tap];
+    XCTAssertTrue([self.app.navigationBars[@"Evidence MCP"] waitForExistenceWithTimeout:10],
+                  @"Evidence MCP controls must actually open");
+    XCUIElement *list = self.app.tables[@"omh.native.runtime.list"];
+    XCUIElement *connected = list.staticTexts[@"Connected"];
+    XCTAssertTrue([connected waitForExistenceWithTimeout:kBootTimeout]);
+    [list.buttons[@"omh.native.runtime.refresh"] tap];
+    XCTAssertTrue([list.staticTexts[@"Tools"] waitForExistenceWithTimeout:kBootTimeout]);
+    XCTAssertFalse(list.staticTexts[@"Providers"].exists);
+}
+
+- (void)testUnifiedWorkspaceToolsReturnToSameChat {
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    XCUIElement *composer = [[self.app descendantsMatchingType:XCUIElementTypeAny]
+                             matchingIdentifier:@"omh.native.chat.composer"].firstMatch;
+    XCTAssertTrue([composer waitForExistenceWithTimeout:15]);
+    NSPredicate *visibleComposer = [NSPredicate predicateWithFormat:@"hittable == YES"];
+    [self waitForExpectations:@[[self expectationForPredicate:visibleComposer evaluatedWithObject:composer handler:nil]] timeout:15];
+    XCTAssertTrue(CGRectContainsRect(self.app.frame, composer.frame),
+                  @"The entire landscape composer must be on screen");
+    [composer tap];
+    [composer typeText:@"Keep this draft"];
+    XCUIElement *tools = self.app.buttons[@"omh.native.sidebar.tools"];
+    if (!tools.exists) {
+        [self.app.buttons[@"omh.sidebar.expand"] tap];
+        XCTAssertFalse(self.app.buttons[@"Live dashboard"].exists);
+        tools = self.app.buttons[@"Tools"];
+    }
+    XCTAssertTrue([tools waitForExistenceWithTimeout:10]);
+    [tools tap];
+    XCTAssertTrue([self.app.staticTexts[@"omh.native.tools.title"] waitForExistenceWithTimeout:10]);
+    XCTAssertTrue(self.app.buttons[@"omh.native.settings"].exists, @"Tools retain the native header");
+    XCTAssertFalse(self.app.webViews.firstMatch.exists, @"No second dashboard");
+    XCTAssertFalse(self.app.buttons[@"Classic dashboard"].exists);
+    XCTAssertTrue(self.app.buttons[@"omh.native.tools.editor"].exists);
+    XCTAssertTrue(self.app.buttons[@"omh.native.tools.mcp"].exists);
+    XCUIElement *runtime = self.app.buttons[@"omh.native.tools.runtime"];
+    XCTAssertTrue(runtime.hittable);
+    [runtime tap];
+    XCTAssertTrue([self.app.tables[@"omh.native.runtime.list"] waitForExistenceWithTimeout:kBootTimeout]);
+    XCUIElement *bar = self.app.navigationBars[@"Runtime"];
+    XCTAssertTrue([bar waitForExistenceWithTimeout:10]);
+    [bar.buttons.firstMatch tap];
+    XCTAssertTrue([self.app.staticTexts[@"omh.native.tools.title"] waitForExistenceWithTimeout:10]);
+    // Verify the unified tools panel is actually visible in the captured frame.
+    // Attach the same screen image on which Vision actually read the dashboard.
+    XCUIScreenshot *shot;
+    BOOL painted = NO;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:45];
+    do {
+        shot = XCUIScreen.mainScreen.screenshot;
+        UIImage *source = shot.image;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:source.size];
+        UIImage *upright = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [source drawInRect:(CGRect){CGPointZero, source.size}];
+        }];
+        VNRecognizeTextRequest *ocr = [VNRecognizeTextRequest new];
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:upright.CGImage options:@{}];
+        NSError *error = nil;
+        XCTAssertTrue([handler performRequests:@[ocr] error:&error], @"%@", error);
+        for (VNRecognizedTextObservation *row in ocr.results) {
+            NSString *text = [row topCandidates:1].firstObject.string;
+            if ([text localizedCaseInsensitiveContainsString:@"Workspace tools"]) { painted = YES; break; }
+        }
+        if (!painted) [NSThread sleepForTimeInterval:0.5];
+    } while (!painted && deadline.timeIntervalSinceNow > 0);
+    XCTAttachment *attachment = [XCTAttachment attachmentWithScreenshot:shot];
+    attachment.name = @"unified-workspace-tools";
+    attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:attachment];
+    XCTAssertTrue(painted, @"The captured screen must visibly show Workspace tools");
+    XCUIScreenshot *movingFrame = nil;
+    NSUInteger changed = 0;
+    for (int attempt = 0; attempt < 4 && changed < 35; attempt++) {
+        [NSThread sleepForTimeInterval:0.8];
+        movingFrame = XCUIScreen.mainScreen.screenshot;
+        changed = OMHPurpleFrameChanges(shot.image, movingFrame.image);
+    }
+    XCTAttachment *motion = [XCTAttachment attachmentWithScreenshot:movingFrame];
+    motion.name = @"unified-workspace-tools-motion";
+    motion.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:motion];
+    XCTAssertGreaterThanOrEqual(changed, 35u, @"The purple ribbons must move on the stationary Tools screen");
+    [self.app.buttons[@"omh.native.tools.chat"] tap];
+    XCTAssertTrue([composer waitForExistenceWithTimeout:10]);
+    XCTAssertEqualObjects(composer.value, @"Keep this draft");
+    [self attachScreenshot:@"unified-workspace-returned-to-chat"];
+}
+
 - (void)testIOSPhoneNativeDashboardAndEditor {
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
     XCUIElement *settings = self.app.buttons[@"omh.native.settings"];
@@ -219,7 +380,8 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
         XCTAssertTrue([composer waitForExistenceWithTimeout:10], @"Composer must exist after sidebar cycle");
         [composer tap];
         [composer typeText:@"Simulator composer check"];
-        XCTAssertTrue([((NSString *)composer.value) containsString:@"Simulator composer check"]);
+        NSPredicate *containsDraft = [NSPredicate predicateWithFormat:@"value CONTAINS[c] %@", @"Simulator composer check"];
+        [self waitForExpectations:@[[self expectationForPredicate:containsDraft evaluatedWithObject:composer handler:nil]] timeout:10];
         [self attachScreenshot:[NSString stringWithFormat:@"swiftui-composer-%@", orientation]];
         [self.app terminate];
         [self.app launch];
