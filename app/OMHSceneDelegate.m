@@ -451,7 +451,10 @@
     UIViewController *access = [OMHReferenceDashboardFactory makeMCPAccessWithRuntimeURL:^NSURL *{
         OMHHarness *harness = OMHHarness.shared;
         return harness.state == OMHHarnessStateReady ? harness.baseURL : nil;
-    } dashboardURL:self.apiBaseURL evidence:^{
+    } dashboardURL:^NSURL *{
+        OMHHarness *dashboard = OMHHarness.dashboard;
+        return dashboard.state == OMHHarnessStateReady ? dashboard.baseURL : nil;
+    } evidence:^{
         [weakSelf openRuntimeWithEvidenceOnly:YES];
     }];
     [self.navigationController pushViewController:access animated:YES];

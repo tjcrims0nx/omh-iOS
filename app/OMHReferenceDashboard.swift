@@ -804,7 +804,7 @@ private struct PurpleWave: View {
 }
 
 private struct NativeMCPTools: View {
-    let base: URL
+    let dashboardURL: () -> URL?
     @State private var tools: [[String: Any]] = []
     @State private var selected = ""
     @State private var arguments = "{}"
@@ -812,10 +812,26 @@ private struct NativeMCPTools: View {
     @State private var credential = ""
     @State private var busy = false
 
-    private func post(_ path: String, json: [String: Any], method: String = "POST") async throws -> [String: Any] {
+    private static let log = Logger(subsystem: "app.openmind-harness.mcp-access", category: "dashboard")
+
+    @MainActor private func readyDashboardURL() async throws -> URL {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(20))
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            if let base = dashboardURL() { return base }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    @MainActor private func post(_ path: String, json: [String: Any], method: String = "POST") async throws -> [String: Any] {
+        let base = try await readyDashboardURL()
         let session = try await runtimeRequest(base: base, path: "/api/session")
         let csrf = try JSONDecoder().decode(SessionResponse.self, from: session).csrf
         let data = try JSONSerialization.data(withJSONObject: json)
+        // Do not reuse a session token on a different dashboard instance.
+        guard dashboardURL() == base else { throw URLError(.networkConnectionLost) }
         let reply = try await runtimeRequest(base: base, path: path, body: data, csrf: csrf, method: method)
         guard let object = try JSONSerialization.jsonObject(with: reply) as? [String: Any] else {
             throw URLError(.cannotParseResponse)
@@ -835,7 +851,16 @@ private struct NativeMCPTools: View {
                 }
                 params = ["name": selected, "arguments": input]
             }
-            let response = try await post("/mcp", json: ["jsonrpc":"2.0", "id":1, "method":method, "params":params])
+            let request: [String: Any] = ["jsonrpc":"2.0", "id":1, "method":method, "params":params]
+            let response: [String: Any]
+            do {
+                response = try await post("/mcp", json: request)
+            } catch let error as URLError where method == "tools/list" &&
+                [.cannotConnectToHost, .networkConnectionLost].contains(error.code) {
+                // Discovery is read-only; retry it once with a fresh session.
+                // Tool execution and token operations are never replayed.
+                response = try await post("/mcp", json: request)
+            }
             guard let payload = response["result"] as? [String: Any] else { throw URLError(.badServerResponse) }
             if method == "tools/list" {
                 guard let entries = payload["tools"] as? [[String: Any]] else { throw URLError(.cannotParseResponse) }
@@ -847,7 +872,11 @@ private struct NativeMCPTools: View {
                 guard let items = payload["content"] as? [[String: Any]] else { throw URLError(.cannotParseResponse) }
                 result = items.compactMap { $0["text"] as? String }.joined(separator: "\n")
             }
-        } catch { result = error.localizedDescription }
+        } catch {
+            let code = (error as NSError).code
+            Self.log.error("MCP dashboard \(method, privacy: .public) error=\(code, privacy: .public)")
+            result = error.localizedDescription
+        }
     }
 
     @MainActor private func clientToken(create: Bool) async {
@@ -886,7 +915,9 @@ private struct NativeMCPTools: View {
             }
             if !result.isEmpty { Text(result).textSelection(.enabled).accessibilityIdentifier("omh.mcp.result") }
             DisclosureGroup("Plugin client credentials") {
-                Text(base.appendingPathComponent("mcp").absoluteString).textSelection(.enabled)
+                if let base = dashboardURL() {
+                    Text(base.appendingPathComponent("mcp").absoluteString).textSelection(.enabled)
+                }
                 Button("Create client token") { Task { await clientToken(create: true) } }
                 Button("Revoke client token") { Task { await clientToken(create: false) } }
                 if !credential.isEmpty {
@@ -907,7 +938,7 @@ private struct MCPAccessView: View {
     }
 
     let runtimeURL: () -> URL?
-    let dashboardURL: URL
+    let dashboardURL: () -> URL?
     @State private var showingTools = false
     let evidence: () -> Void
     @State private var servers: [String: Server] = [:]
@@ -1043,7 +1074,7 @@ private struct MCPAccessView: View {
         .task { await update() }
         .sheet(isPresented: $showingTools) {
             NavigationStack {
-                NativeMCPTools(base: dashboardURL)
+                NativeMCPTools(dashboardURL: dashboardURL)
                     .navigationTitle("MCP tools")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Back to MCP access") { showingTools = false } }
@@ -1061,7 +1092,7 @@ private struct MCPAccessView: View {
 // main-thread, so the assumption holds.
 @objc(OMHReferenceDashboardFactory) public final class OMHReferenceDashboardFactory: NSObject {
     @objc(makeMCPAccessWithRuntimeURL:dashboardURL:evidence:)
-    public static func makeMCPAccess(runtimeURL: @escaping () -> URL?, dashboardURL: URL, evidence: @escaping () -> Void) -> UIViewController {
+    public static func makeMCPAccess(runtimeURL: @escaping () -> URL?, dashboardURL: @escaping () -> URL?, evidence: @escaping () -> Void) -> UIViewController {
         MainActor.assumeIsolated {
             let controller = UIHostingController(rootView: MCPAccessView(runtimeURL: runtimeURL, dashboardURL: dashboardURL, evidence: evidence))
             controller.title = "MCP access"

@@ -353,3 +353,13 @@ test('Apple chat and tools share one native shell with no embedded dashboard ent
  const ci = await read('.github/workflows/build-ipa.yml');
  assert.equal((ci.match(/-only-testing:OMHUITests\/OMHLaunchUITests\/testUnifiedWorkspaceToolsReturnToSameChat/g) || []).length, 2);
 });
+
+test('Apple MCP discovery resolves the currently ready local dashboard without replaying mutations',async()=>{
+ const scene=await read('app/OMHSceneDelegate.m');
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ assert.match(scene,/dashboardURL:\^NSURL \*\{\s*OMHHarness \*dashboard = OMHHarness\.dashboard;\s*return dashboard\.state == OMHHarnessStateReady \? dashboard\.baseURL : nil;/);
+ const tools=swift.split('private struct NativeMCPTools: View {')[1].split('private struct MCPAccessView: View {')[0];
+ assert.match(tools,/let base = try await readyDashboardURL\(\)/);
+ assert.match(tools,/guard dashboardURL\(\) == base else/);
+ assert.match(tools,/catch let error as URLError where method == "tools\/list"/);
+});
