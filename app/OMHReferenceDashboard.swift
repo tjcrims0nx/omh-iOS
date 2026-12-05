@@ -973,6 +973,50 @@ private struct MCPAccessView: View {
         }
     }
 
+    private struct GlobalHealth: Decodable {
+        let healthy: Bool
+    }
+
+    // A separate, bounded request distinguishes a stalled MCP route from a
+    // guest that is no longer answering HTTP at all. Never influences state.
+    @MainActor private func sampleGlobalHealth(_ base: URL, phase: String) async {
+        let url = base.appendingPathComponent("global").appendingPathComponent("health")
+        let timeout: TimeInterval = 10
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = timeout
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let started = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let healthy = (try? JSONDecoder().decode(GlobalHealth.self, from: data))?.healthy ?? false
+            let runtimeChanged = runtimeURL() != base
+            Self.log.notice("MCP health phase=\(phase, privacy: .public) status=\(status, privacy: .public) healthy=\(healthy, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+        } catch {
+            if Task.isCancelled { return }
+            let code = (error as NSError).code
+            let runtimeChanged = runtimeURL() != base
+            Self.log.error("MCP health phase=\(phase, privacy: .public) error=\(code, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+        }
+    }
+
+    @MainActor private func healthDiagnostic(base: URL, phase: String, delays: [UInt64]) -> Task<Void, Never> {
+        Task { @MainActor in
+            for delay in delays {
+                do { try await Task.sleep(nanoseconds: delay * 1_000_000_000) }
+                catch { return }
+                guard let current = runtimeURL(), current == base else {
+                    Self.log.notice("MCP health phase=\(phase, privacy: .public) skipped: runtime unavailable or changed")
+                    return
+                }
+                await sampleGlobalHealth(base, phase: phase)
+            }
+        }
+    }
+
     // Opening Settings during boot must not spend the HTTP retry budget
     // before the supervisor has observed a listening server.
     @MainActor private func readyRuntimeURL() async throws -> URL {
@@ -991,6 +1035,8 @@ private struct MCPAccessView: View {
     @MainActor private func readServers() async throws -> [String: Server] {
         for attempt in 1...4 {
             let base = try await readyRuntimeURL()
+            let healthProbe = healthDiagnostic(base: base, phase: "status", delays: [30, 90])
+            defer { healthProbe.cancel() }
             do {
                 let data = try await request(base.appendingPathComponent("mcp"), method: "GET")
                 return try JSONDecoder().decode([String: Server].self, from: data)
@@ -1009,7 +1055,8 @@ private struct MCPAccessView: View {
         defer { busy = false }
         do {
             if let name = server {
-                guard let mcp = runtimeURL()?.appendingPathComponent("mcp") else { throw URLError(.cannotConnectToHost) }
+                guard let base = runtimeURL() else { throw URLError(.cannotConnectToHost) }
+                let mcp = base.appendingPathComponent("mcp")
                 // Encode the server identifier as one path segment.
                 var allowed = CharacterSet.alphanumerics
                 allowed.insert(charactersIn: "-._~")
@@ -1020,6 +1067,8 @@ private struct MCPAccessView: View {
                 }
                 parts.percentEncodedPath += "/" + encoded + (connect ? "/connect" : "/disconnect")
                 guard let endpoint = parts.url else { throw URLError(.badURL) }
+                let healthProbe = healthDiagnostic(base: base, phase: "mutation", delays: [20])
+                defer { healthProbe.cancel() }
                 do {
                     _ = try await request(endpoint, method: "POST")
                 } catch let error as URLError where [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains(error.code) {
