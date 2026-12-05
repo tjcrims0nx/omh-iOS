@@ -325,6 +325,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
+          name: ipad-mcp-runtime-logs
+          path: |
+            ${{ runner.temp }}/ipad-evidence/mcp-transport.log
+            ${{ runner.temp }}/ipad-evidence/runtime-logs/*.log
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
           name: ipad-test-diagnostics
           path: ${{ runner.temp }}/ipad-evidence
           if-no-files-found: warn
@@ -446,6 +454,14 @@ jobs:
             ${{ runner.temp }}/iphone-evidence/*.png
             ${{ runner.temp }}/iphone-evidence/manifest.json
             ${{ runner.temp }}/iphone-evidence/tests.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: iphone-mcp-runtime-logs
+          path: |
+            ${{ runner.temp }}/iphone-evidence/mcp-transport.log
+            ${{ runner.temp }}/iphone-evidence/runtime-logs/*.log
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: failure()
