@@ -33,3 +33,13 @@ test('native brand header keeps the logo beside a compact phone title', async ()
   assert.match(swift, /Image\("OMHBrandMark"\)/);
   assert.doesNotMatch(dashboard, /self\.navigationItem\.titleView = identity;/);
 });
+
+test('a recoverable dashboard restart preserves the mounted provider settings', async () => {
+  const update = dashboard.split('- (void)updateDashboard {')[1].split('- (void)showSwiftSettings')[0];
+  assert.match(update, /else if \(self\.swiftDashboard &&\s*\(server\.state == OMHHarnessStateRestarting \|\| server\.state == OMHHarnessStateStarting\)\) \{[^}]*return;/);
+  assert.match(update, /else \{\s*\[self teardownNativeContent\];\s*BOOL failed = server\.state == OMHHarnessStateFailed \|\| server\.state == OMHHarnessStateStopped/);
+  const harness = await readFile(new URL('../app/OMHHarness.m', import.meta.url), 'utf8');
+  const restart = harness.split('- (void)restart {')[1].split('- (void)launch {')[0];
+  assert.match(restart, /self\.state = OMHHarnessStateRestarting;/);
+  assert.doesNotMatch(restart, /\[self stop\]|OMHHarnessStateStopped/);
+});

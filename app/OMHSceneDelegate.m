@@ -421,6 +421,13 @@
             self.notice.hidden = YES;
             [self.loadingIndicator stopAnimating];
         }
+    } else if (self.swiftDashboard &&
+               (server.state == OMHHarnessStateRestarting || server.state == OMHHarnessStateStarting)) {
+        // A recoverable dashboard restart must not unload the mounted SwiftUI
+        // workspace: doing so dismisses a provider sheet and drops its edits.
+        // First launch still uses the full-screen gate, and terminal failures
+        // still use the notice below.
+        return;
     } else {
         [self teardownNativeContent];
         BOOL failed = server.state == OMHHarnessStateFailed || server.state == OMHHarnessStateStopped;

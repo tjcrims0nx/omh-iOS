@@ -135,6 +135,11 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
 - (void)stop {
     NSAssert(NSThread.isMainThread, @"stop on main");
     self.userStopped = YES;
+    [self retireGuestProcess];
+    self.state = OMHHarnessStateStopped;
+}
+
+- (void)retireGuestProcess {
     self.launchGeneration++;
     [self.probe cancel];
     self.probe = nil;
@@ -142,20 +147,21 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
         [self.launcher killProcess:self.guestPid signal:SIGTERM];
         self.guestPid = 0;
     }
-    self.state = OMHHarnessStateStopped;
 }
 
 - (void)restart {
     NSAssert(NSThread.isMainThread, @"restart on main");
     [self.log append:@"[openmind-harness] restart requested"];
-    [self stop];
+    [self retireGuestProcess];
     self.userStopped = NO;
     self.consecutiveCrashes = 0;
     [self clearPersistentFailures];
     self.restartCount++;
+    NSUInteger generation = self.launchGeneration;
+    self.state = OMHHarnessStateRestarting;
     // Give the old process a moment to release the port.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!self.userStopped)
+        if (!self.userStopped && self.launchGeneration == generation)
             [self launch];
     });
 }
