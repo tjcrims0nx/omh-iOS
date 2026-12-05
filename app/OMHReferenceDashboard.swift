@@ -461,6 +461,38 @@ private struct CustomProviderSettingsView: View {
     }
 }
 
+private struct PurpleFlowBackground: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { timeline in
+            Canvas { context, size in
+                let elapsed = timeline.date.timeIntervalSinceReferenceDate
+                let phase = reduceMotion ? 0 : elapsed.truncatingRemainder(dividingBy: 18) / 18 * 2 * Double.pi
+                for band in 0..<3 {
+                    let offset = Double(band)
+                    var ribbon = Path()
+                    for sample in 0...48 {
+                        let t = Double(sample) / 48
+                        let y = 0.56 + offset * 0.078 - 0.24 * t
+                            + 0.10 * sin(t * 2 * Double.pi - phase + offset * 0.58)
+                            + 0.045 * cos(t * 4 * Double.pi - 2 * phase + offset * 0.31)
+                        let point = CGPoint(x: size.width * CGFloat(t), y: size.height * CGFloat(y))
+                        if sample == 0 { ribbon.move(to: point) } else { ribbon.addLine(to: point) }
+                    }
+                    context.stroke(ribbon, with: .color(purple.opacity(0.025)), lineWidth: 52)
+                    context.stroke(ribbon, with: .color(purple.opacity(0.045)), lineWidth: 20)
+                    context.stroke(ribbon, with: .color(purple.opacity(0.19)), lineWidth: 1.8)
+                }
+            }
+        }
+        .background(ink)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct PurpleWave: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -565,7 +597,8 @@ private struct PurpleWave: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(ink).preferredColorScheme(.dark).tint(purple)
+        .background { PurpleFlowBackground().ignoresSafeArea() }
+        .preferredColorScheme(.dark).tint(purple)
         .task { await model.refresh() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText], allowsMultipleSelection: false) { result in
             do {
