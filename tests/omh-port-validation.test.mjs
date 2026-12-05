@@ -377,3 +377,15 @@ test('OpenCode boot requires a verified health response rather than the root web
  assert.match(probe,/CFBooleanGetTypeID\(\)/);
  assert.match(probe,/\[\(NSNumber \*\)healthy boolValue\]/);
 });
+
+test('MCP first read recovers only the same unresponsive OpenCode launch',async()=>{
+ const harness=await read('app/OMHHarness.m');
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ assert.match(harness,/generation != self\.launchGeneration/);
+ assert.match(harness,/now - self\.lastMCPRecoveryUptime < 600/);
+ assert.match(harness,/\[self retireGuestProcess\];\s*\[self scheduleRelaunchAfterFailure\];/);
+ assert.match(swift,/consecutiveTimeouts == 2, !Task\.isCancelled/);
+ assert.match(swift,/allowInitialRecovery && attempt == 1/);
+ assert.match(swift,/readServers\(allowInitialRecovery: server == nil && !loaded && servers\.isEmpty\)/);
+ assert.equal(swift.match(/request\(endpoint, method: "POST"\)/g)?.length,1);
+});

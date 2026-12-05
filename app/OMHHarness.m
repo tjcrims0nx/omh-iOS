@@ -38,7 +38,8 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
 @property (nonatomic, readwrite) int guestPid;
 @property (nonatomic, readwrite) NSTimeInterval lastStartupDuration;
 @property (nonatomic) NSUInteger consecutiveCrashes;
-@property (nonatomic) NSUInteger launchGeneration;
+@property (nonatomic, readwrite) NSUInteger launchGeneration;
+@property (nonatomic) NSTimeInterval lastMCPRecoveryUptime;
 @property (nonatomic, nullable) OMHReadinessProbe *probe;
 @property (nonatomic) BOOL userStopped;
 @property (nonatomic) NSDate *lastLaunchAt;
@@ -147,6 +148,21 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
         [self.launcher killProcess:self.guestPid signal:SIGTERM];
         self.guestPid = 0;
     }
+}
+
+- (BOOL)recoverMCPRuntimeForGeneration:(NSUInteger)generation {
+    NSAssert(NSThread.isMainThread, @"MCP recovery on main");
+    if (![self.serverExecutable hasSuffix:@"/opencode-serve"] ||
+        self.state != OMHHarnessStateReady || generation != self.launchGeneration || self.userStopped)
+        return NO;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.lastMCPRecoveryUptime > 0 && now - self.lastMCPRecoveryUptime < 600)
+        return NO;
+    self.lastMCPRecoveryUptime = now;
+    [self.log append:@"[openmind-harness] recovering OpenCode after two MCP health timeouts"];
+    [self retireGuestProcess];
+    [self scheduleRelaunchAfterFailure];
+    return YES;
 }
 
 - (void)restart {
