@@ -307,8 +307,39 @@ static NSUInteger OMHPurpleFrameChanges(UIImage *first, UIImage *second) {
     motion.lifetime = XCTAttachmentLifetimeKeepAlways;
     [self addAttachment:motion];
     XCTAssertGreaterThanOrEqual(changed, 35u, @"The purple ribbons must move on the stationary Tools screen");
-    [self.app.buttons[@"omh.native.tools.chat"] tap];
+    // Rotate without leaving Tools, then measure again only after the portrait layout settles.
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
+    NSPredicate *portraitLayout = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        XCUIApplication *app = object;
+        CGRect frame = app.frame;
+        return frame.size.height > frame.size.width;
+    }];
+    [self waitForExpectations:@[[self expectationForPredicate:portraitLayout evaluatedWithObject:self.app handler:nil]] timeout:15];
+    XCTAssertTrue([self.app.staticTexts[@"omh.native.tools.title"] waitForExistenceWithTimeout:10]);
+    XCUIElement *backToChat = self.app.buttons[@"omh.native.tools.chat"];
+    [self waitForExpectations:@[[self expectationForPredicate:visibleComposer evaluatedWithObject:backToChat handler:nil]] timeout:15];
+    [NSThread sleepForTimeInterval:0.8];
+    XCUIScreenshot *portraitFrame = XCUIScreen.mainScreen.screenshot;
+    XCUIScreenshot *portraitMovingFrame = nil;
+    NSUInteger portraitChanges = 0;
+    for (int attempt = 0; attempt < 4 && portraitChanges < 35; attempt++) {
+        [NSThread sleepForTimeInterval:0.8];
+        portraitMovingFrame = XCUIScreen.mainScreen.screenshot;
+        portraitChanges = OMHPurpleFrameChanges(portraitFrame.image, portraitMovingFrame.image);
+    }
+    for (XCUIScreenshot *frame in @[portraitFrame, portraitMovingFrame]) {
+        XCTAttachment *portrait = [XCTAttachment attachmentWithScreenshot:frame];
+        portrait.name = frame == portraitFrame ? @"unified-workspace-tools-portrait" : @"unified-workspace-tools-portrait-motion";
+        portrait.lifetime = XCTAttachmentLifetimeKeepAlways;
+        [self addAttachment:portrait];
+    }
+    XCTAssertGreaterThanOrEqual(portraitChanges, 35u, @"The purple ribbons must keep moving after rotating to portrait");
+
+    [backToChat tap];
     XCTAssertTrue([composer waitForExistenceWithTimeout:10]);
+    [self waitForExpectations:@[[self expectationForPredicate:visibleComposer evaluatedWithObject:composer handler:nil]] timeout:15];
+    XCTAssertTrue(CGRectContainsRect(self.app.frame, composer.frame),
+                  @"The entire portrait composer must be on screen after rotating");
     XCTAssertEqualObjects(composer.value, @"Keep this draft");
     [self attachScreenshot:@"unified-workspace-returned-to-chat"];
 }
