@@ -281,7 +281,7 @@ jobs:
             -destination "platform=iOS Simulator,name=$SIM" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ipad.xcresult" \
             -only-testing:OMHUITests/OMHLaunchUITests/testSettingsOpensMCPAccess \
-            -only-testing:OMHUITests/OMHLaunchUITests/testLiveDashboardServesOpenUI \
+            -only-testing:OMHUITests/OMHLaunchUITests/testUnifiedWorkspaceToolsReturnToSameChat \
             -only-testing:OMHUITests/OMHLaunchUITests/testHarnessBootsAndShowsNativeUI \
             -only-testing:OMHUITests/OMHLaunchUITests/testProviderCredentialSurvivesHarnessRestart \
             -only-testing:OMHUITests/OMHLaunchUITests/testCustomProviderConfigurationAppearsInSelector \
@@ -413,7 +413,7 @@ jobs:
             -destination "platform=iOS Simulator,name=$SIM" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/iphone.xcresult" \
             -only-testing:OMHUITests/OMHLaunchUITests/testSettingsOpensMCPAccess \
-            -only-testing:OMHUITests/OMHLaunchUITests/testLiveDashboardServesOpenUI \
+            -only-testing:OMHUITests/OMHLaunchUITests/testUnifiedWorkspaceToolsReturnToSameChat \
             -only-testing:OMHUITests/OMHLaunchUITests/testIOSPhoneNativeDashboardAndEditor \
             -only-testing:OMHUITests/OMHLaunchUITests/testServerLogIsReachableFromMenu \
             test

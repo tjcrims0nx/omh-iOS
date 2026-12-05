@@ -248,6 +248,8 @@
         [weakSelf openEditor];
     } runtime:^{
         [weakSelf openSwiftRuntime];
+    } mcpAccess:^{
+        [weakSelf openMCPAccess];
     }];
     [self addChildViewController:self.swiftDashboard];
     UIView *dashboard = self.swiftDashboard.view;

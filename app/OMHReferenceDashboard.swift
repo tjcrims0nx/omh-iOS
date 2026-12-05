@@ -528,28 +528,14 @@ private struct PurpleWave: View {
     let settings: () -> Void
     let workspace: () -> Void
     let runtime: () -> Void
+    let mcpAccess: () -> Void
     @State private var sidebar = true
     @State private var importing = false
     @State private var showFileError = false
     @State private var showCustomProviders = false
     @State private var showDiscovery = false
-    @State private var showLiveDashboard = false
+    @State private var showingTools = false
     var body: some View {
-        if showLiveDashboard {
-            VStack(alignment: .leading, spacing: 0) {
-                Button { showLiveDashboard = false } label: {
-                    Label("Back to chat", systemImage: "chevron.left").padding(.horizontal)
-                        .frame(minHeight: 44)
-                }
-                OMHLiveDashboard(url: model.base)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ink.ignoresSafeArea()).preferredColorScheme(.dark).tint(purple)
-        } else {
-            nativeChat
-        }
-    }
-    private var nativeChat: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 700
             HStack(spacing: 0) {
@@ -560,18 +546,22 @@ private struct PurpleWave: View {
                 VStack(spacing: 0) {
                     header(wide: wide)
                     Rectangle().fill(purple.opacity(0.13)).frame(height: 1)
-                    ScrollViewReader { scroll in
-                        ScrollView {
-                            VStack(spacing: 22) {
-                                hero
-                                ForEach(model.messages) { message in bubble(message).id(message.id) }
-                                if model.busy { HStack { brand.frame(width: 38, height: 38); ProgressView().tint(purple); Spacer() } }
-                                Color.clear.frame(height: 1).id("bottom")
-                            }.padding(.horizontal, 24).padding(.bottom, 24)
-                        }.onChange(of: model.messages.count) { _ in withAnimation { scroll.scrollTo("bottom", anchor: .bottom) } }
+                    if showingTools {
+                        toolsContent
+                    } else {
+                        ScrollViewReader { scroll in
+                            ScrollView {
+                                VStack(spacing: 22) {
+                                    hero
+                                    ForEach(model.messages) { message in bubble(message).id(message.id) }
+                                    if model.busy { HStack { brand.frame(width: 38, height: 38); ProgressView().tint(purple); Spacer() } }
+                                    Color.clear.frame(height: 1).id("bottom")
+                                }.padding(.horizontal, 24).padding(.bottom, 24)
+                            }.onChange(of: model.messages.count) { _ in withAnimation { scroll.scrollTo("bottom", anchor: .bottom) } }
+                        }
+                        if !model.status.isEmpty { Text(model.status).font(.caption).foregroundStyle(muted).padding(.horizontal) }
+                        composer.padding(.horizontal, 24).padding(.bottom, 12).padding(.top, 8)
                     }
-                    if !model.status.isEmpty { Text(model.status).font(.caption).foregroundStyle(muted).padding(.horizontal) }
-                    composer.padding(.horizontal, 24).padding(.bottom, 12).padding(.top, 8)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -592,6 +582,57 @@ private struct PurpleWave: View {
         .sheet(isPresented: $showDiscovery) { RuntimeDiscoveryView() }
         .sheet(isPresented: $showCustomProviders) { CustomProviderSettingsView(model: model) }
     }
+    private var toolsContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Workspace tools").font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("omh.native.tools.title")
+                    Spacer()
+                    Button("Back to chat") { showingTools = false }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("omh.native.tools.chat")
+                }
+                Text("Manage the same Harness runtime without leaving your workspace.")
+                    .font(.subheadline).foregroundStyle(muted)
+                toolRow("Runtime", "Tasks, agents, schedules and live status", "gauge",
+                        id: "runtime", action: runtime)
+                toolRow("Editor", "Open files and the server log", "folder",
+                        id: "editor", action: workspace)
+                toolRow("MCP access", "Manage configured connections", "point.3.connected.trianglepath.dotted",
+                        id: "mcp", action: mcpAccess)
+                toolRow("Check runtime", "Verify a configured runtime address", "network",
+                        id: "discovery") { showDiscovery = true }
+                toolRow("Provider setup", "Configure custom providers", "slider.horizontal.3",
+                        id: "providers") { showCustomProviders = true }
+            }
+            .padding(24)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+    }
+    private func toolRow(_ title: String, _ detail: String, _ icon: String,
+                         id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).foregroundStyle(purple).frame(width: 30)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline).foregroundStyle(.white)
+                    Text(detail).font(.subheadline).foregroundStyle(muted)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").foregroundStyle(purple)
+                    .accessibilityHidden(true)
+            }
+            .padding(14)
+            .background(panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(purple.opacity(0.25)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("omh.native.tools." + id)
+    }
     private var brand: some View {
         Image("OMHBrandMark").resizable().scaledToFit().accessibilityLabel("OpenMind Harness logo")
     }
@@ -603,13 +644,13 @@ private struct PurpleWave: View {
                 Spacer(minLength: 0)
                 Button { sidebar = false } label: { Image(systemName: "chevron.left.2") }.accessibilityLabel("Collapse sidebar").accessibilityIdentifier("omh.sidebar.collapse")
             }.padding(.bottom, 12)
-            Button { model.newChat() } label: {
+            Button { model.newChat(); showingTools = false } label: {
                 Label("New chat", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).padding(13)
                     .background(LinearGradient(colors: [purple.opacity(0.38), purple.opacity(0.22)], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(purple, lineWidth: 1))
             }.disabled(model.busy)
-            nav("Chat", "message", selected: true) {}
-            nav("Live dashboard", "waveform") { showLiveDashboard = true }
+            nav("Chat", "message", selected: !showingTools) { showingTools = false }
+            nav("Tools", "square.grid.2x2", selected: showingTools) { showingTools = true }
             nav("Runtime", "gauge.with.dots.needle.33percent", action: runtime)
             nav("Settings", "gearshape", action: settings)
             Divider().overlay(purple.opacity(0.25))
@@ -617,7 +658,7 @@ private struct PurpleWave: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(model.conversations.filter { !$0.messages.isEmpty }) { chat in
-                        Button { model.active = chat.id; model.draft = "" } label: {
+                        Button { model.active = chat.id; model.draft = ""; showingTools = false } label: {
                             HStack(alignment: .top) {
                                 Image(systemName: "message").foregroundStyle(muted)
                                 VStack(alignment: .leading, spacing: 4) {
@@ -645,12 +686,13 @@ private struct PurpleWave: View {
         HStack(spacing: 12) {
             if !wide || !sidebar {
                 Menu {
-                    Button("New chat") { model.newChat() }
-                    Button("Live dashboard") { showLiveDashboard = true }
+                    Button("New chat") { model.newChat(); showingTools = false }.disabled(model.busy)
+                    Button("Chat") { showingTools = false }
+                    Button("Tools") { showingTools = true }
                     Button("Runtime", action: runtime)
                     Button("Workspace", action: workspace)
                     if wide { Button("Expand sidebar") { sidebar = true } }
-                    ForEach(model.conversations.filter { !$0.messages.isEmpty }) { chat in Button(chat.title) { if !model.busy { model.active = chat.id } } }
+                    ForEach(model.conversations.filter { !$0.messages.isEmpty }) { chat in Button(chat.title) { if !model.busy { model.active = chat.id; model.draft = ""; showingTools = false } } }
                 } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44) }.accessibilityLabel("Sidebar").accessibilityIdentifier("omh.sidebar.expand")
             }
             brand.frame(width: 34, height: 34).accessibilityIdentifier("omh.native.brand.logo")
@@ -961,10 +1003,10 @@ private struct MCPAccessView: View {
         }
     }
 
-    @objc(makeWithBaseURL:settings:workspace:runtime:)
-    public static func make(baseURL: URL, settings: @escaping () -> Void, workspace: @escaping () -> Void, runtime: @escaping () -> Void) -> UIViewController {
+    @objc(makeWithBaseURL:settings:workspace:runtime:mcpAccess:)
+    public static func make(baseURL: URL, settings: @escaping () -> Void, workspace: @escaping () -> Void, runtime: @escaping () -> Void, mcpAccess: @escaping () -> Void) -> UIViewController {
         MainActor.assumeIsolated {
-            UIHostingController(rootView: ReferenceDashboard(model: DashboardModel(base: baseURL), settings: settings, workspace: workspace, runtime: runtime))
+            UIHostingController(rootView: ReferenceDashboard(model: DashboardModel(base: baseURL), settings: settings, workspace: workspace, runtime: runtime, mcpAccess: mcpAccess))
         }
     }
 }

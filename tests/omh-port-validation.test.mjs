@@ -343,3 +343,13 @@ test('custom provider persistence is proven by a mock-endpoint regression test',
  assert.match(workflow,/testCustomProviderConfigurationAppearsInSelector/);
  assert.match(workflow,/testCustomProviderPersistenceAcrossRestart/);
 });
+
+test('Apple chat and tools share one native shell with no embedded dashboard entry', async () => {
+ const swift = await read('app/OMHReferenceDashboard.swift');
+ assert.match(swift, /if showingTools \{\s+toolsContent/);
+ assert.match(swift, /nav\("Tools", "square.grid.2x2"/);
+ assert.match(swift, /Button\("Tools"\)/);
+ assert.doesNotMatch(swift, /OMHLiveDashboard\(|Button\("Live dashboard"\)|\bclassic\b/i);
+ const ci = await read('.github/workflows/build-ipa.yml');
+ assert.equal((ci.match(/-only-testing:OMHUITests\/OMHLaunchUITests\/testUnifiedWorkspaceToolsReturnToSameChat/g) || []).length, 2);
+});

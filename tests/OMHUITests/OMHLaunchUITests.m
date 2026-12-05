@@ -188,27 +188,36 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
     XCTAssertFalse(list.staticTexts[@"Providers"].exists);
 }
 
-- (void)testLiveDashboardServesOpenUI {
+- (void)testUnifiedWorkspaceToolsReturnToSameChat {
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
-    XCUIElement *live = self.app.buttons[@"omh.native.sidebar.live dashboard"];
-    if (!live.exists) {
+    XCUIElement *composer = [[self.app descendantsMatchingType:XCUIElementTypeAny]
+                             matchingIdentifier:@"omh.native.chat.composer"].firstMatch;
+    XCTAssertTrue([composer waitForExistenceWithTimeout:15]);
+    [composer tap];
+    [composer typeText:@"Keep this draft"];
+    XCUIElement *tools = self.app.buttons[@"omh.native.sidebar.tools"];
+    if (!tools.exists) {
         [self.app.buttons[@"omh.sidebar.expand"] tap];
-        live = self.app.buttons[@"Live dashboard"];
+        XCTAssertFalse(self.app.buttons[@"Live dashboard"].exists);
+        tools = self.app.buttons[@"Tools"];
     }
-    XCTAssertTrue([live waitForExistenceWithTimeout:10]);
-    [live tap];
-    XCUIElement *web = self.app.webViews.firstMatch;
-    XCTAssertTrue([web.buttons[@"Send ↑"] waitForExistenceWithTimeout:kBootTimeout]);
-    XCUIElement *suggestion = web.buttons[@"Review some code"];
-    XCTAssertTrue([suggestion waitForExistenceWithTimeout:10]);
-    XCTAssertTrue(CGRectContainsRect(web.frame, suggestion.frame));
-    XCTAssertTrue(CGRectContainsRect(web.frame, web.buttons[@"Send ↑"].frame));
-    XCTAssertTrue(suggestion.hittable);
-    [suggestion tap];
-    NSPredicate *draftValue = [NSPredicate predicateWithFormat:@"value == %@", @"Review some code"];
-    XCUIElement *draft = [web.textViews matchingPredicate:draftValue].firstMatch;
-    XCTAssertTrue([draft waitForExistenceWithTimeout:10], @"The tapped suggestion should populate the composer");
-    // Accessibility can expose DOM nodes before the WebKit surface has painted.
+    XCTAssertTrue([tools waitForExistenceWithTimeout:10]);
+    [tools tap];
+    XCTAssertTrue([self.app.staticTexts[@"omh.native.tools.title"] waitForExistenceWithTimeout:10]);
+    XCTAssertTrue(self.app.buttons[@"omh.native.settings"].exists, @"Tools retain the native header");
+    XCTAssertFalse(self.app.webViews.firstMatch.exists, @"No second dashboard");
+    XCTAssertFalse(self.app.buttons[@"Classic dashboard"].exists);
+    XCTAssertTrue(self.app.buttons[@"omh.native.tools.editor"].exists);
+    XCTAssertTrue(self.app.buttons[@"omh.native.tools.mcp"].exists);
+    XCUIElement *runtime = self.app.buttons[@"omh.native.tools.runtime"];
+    XCTAssertTrue(runtime.hittable);
+    [runtime tap];
+    XCTAssertTrue([self.app.tables[@"omh.native.runtime.list"] waitForExistenceWithTimeout:kBootTimeout]);
+    XCUIElement *bar = self.app.navigationBars[@"Runtime"];
+    XCTAssertTrue([bar waitForExistenceWithTimeout:10]);
+    [bar.buttons.firstMatch tap];
+    XCTAssertTrue([self.app.staticTexts[@"omh.native.tools.title"] waitForExistenceWithTimeout:10]);
+    // Verify the unified tools panel is actually visible in the captured frame.
     // Attach the same screen image on which Vision actually read the dashboard.
     XCUIScreenshot *shot;
     BOOL painted = NO;
@@ -226,17 +235,19 @@ static const NSTimeInterval kBootTimeout = 300;   // first launch imports the ro
         XCTAssertTrue([handler performRequests:@[ocr] error:&error], @"%@", error);
         for (VNRecognizedTextObservation *row in ocr.results) {
             NSString *text = [row topCandidates:1].firstObject.string;
-            if ([text localizedCaseInsensitiveContainsString:@"OpenMind Harness"]) { painted = YES; break; }
+            if ([text localizedCaseInsensitiveContainsString:@"Workspace tools"]) { painted = YES; break; }
         }
         if (!painted) [NSThread sleepForTimeInterval:0.5];
     } while (!painted && deadline.timeIntervalSinceNow > 0);
     XCTAttachment *attachment = [XCTAttachment attachmentWithScreenshot:shot];
-    attachment.name = @"live-openui-dashboard";
+    attachment.name = @"unified-workspace-tools";
     attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
     [self addAttachment:attachment];
-    XCTAssertTrue(painted, @"The captured dashboard must contain visibly rendered OpenMind Harness text");
-    [self.app.buttons[@"Back to chat"] tap];
-    XCTAssertTrue([self.app.buttons[@"omh.native.settings"] waitForExistenceWithTimeout:10]);
+    XCTAssertTrue(painted, @"The captured screen must visibly show Workspace tools");
+    [self.app.buttons[@"omh.native.tools.chat"] tap];
+    XCTAssertTrue([composer waitForExistenceWithTimeout:10]);
+    XCTAssertEqualObjects(composer.value, @"Keep this draft");
+    [self attachScreenshot:@"unified-workspace-returned-to-chat"];
 }
 
 - (void)testIOSPhoneNativeDashboardAndEditor {
