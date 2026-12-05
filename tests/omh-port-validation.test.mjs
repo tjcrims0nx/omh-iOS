@@ -363,3 +363,17 @@ test('Apple MCP discovery resolves the currently ready local dashboard without r
  assert.match(tools,/guard dashboardURL\(\) == base else/);
  assert.match(tools,/catch let error as URLError where method == "tools\/list"/);
 });
+
+
+test('OpenCode boot requires a verified health response rather than the root webpage',async()=>{
+ const harness=await read('app/OMHHarness.m');
+ const probe=await read('app/OMHReadinessProbe.m');
+ assert.match(harness,/hasSuffix:@"\/opencode-serve"/);
+ assert.match(harness,/@"global\/health" relativeToURL:self\.baseURL/);
+ assert.match(harness,/@"api\/state" relativeToURL:self\.baseURL/);
+ assert.match(probe,/completionHandler\(nil\)/);
+ assert.match(probe,/code == 200 && data\.length > 0/);
+ assert.match(probe,/\[response\.URL isEqual:req\.URL\]/);
+ assert.match(probe,/CFBooleanGetTypeID\(\)/);
+ assert.match(probe,/\[\(NSNumber \*\)healthy boolValue\]/);
+});

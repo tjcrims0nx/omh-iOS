@@ -218,7 +218,10 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
     // The dashboard is only ready when the real runtime state API answers
     // successfully, not merely when an unrelated loopback listener returns 405.
     NSURL *readinessURL = self.baseURL;
-    if ([self.serverExecutable hasSuffix:@"/omh-dashboard"])
+    BOOL probingOpenCode = [self.serverExecutable hasSuffix:@"/opencode-serve"];
+    if (probingOpenCode)
+        readinessURL = [NSURL URLWithString:@"global/health" relativeToURL:self.baseURL].absoluteURL;
+    else if ([self.serverExecutable hasSuffix:@"/omh-dashboard"])
         readinessURL = [NSURL URLWithString:@"api/state" relativeToURL:self.baseURL].absoluteURL;
     self.probe = [[OMHReadinessProbe alloc] initWithURL:readinessURL interval:0.25 timeout:self.startupTimeout];
     [self.probe startWithHandler:^(BOOL ready, NSTimeInterval elapsed) {
@@ -234,6 +237,8 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
             self.consecutiveCrashes = 0;
             [self clearPersistentFailures];
             [self.log append:[NSString stringWithFormat:@"[openmind-harness] server answered after %.1fs", elapsed]];
+            if (probingOpenCode)
+                [self.log append:@"[openmind-harness] OpenCode global health verified before MCP access"];
             [OMHStartupMetrics.shared mark:@"harness_ready"];
             self.state = OMHHarnessStateReady;
         } else if (self.state == OMHHarnessStateStarting) {
