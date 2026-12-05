@@ -29,8 +29,9 @@ static NSUInteger OMHPurpleFrameChanges(UIImage *first, UIImage *second) {
         [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(width, height) format:format];
     UIImage *inputs[] = { first, second };
     for (int frame = 0; frame < 2; frame++) {
+        UIImage *input = inputs[frame];
         UIImage *upright = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-            [inputs[frame] drawInRect:CGRectMake(0, 0, width, height)];
+            [input drawInRect:CGRectMake(0, 0, width, height)];
         }];
         CGContextRef context = CGBitmapContextCreate(frames[frame], width, height, 8, stride, space,
             kCGImageAlphaPremultipliedLast);
