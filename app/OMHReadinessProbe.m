@@ -4,6 +4,18 @@
 //
 
 #import "OMHReadinessProbe.h"
+#import <CoreFoundation/CoreFoundation.h>
+
+// A redirect must not stand in for the local OpenCode health endpoint.
+@interface OMHReadinessNoRedirect : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation OMHReadinessNoRedirect
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+    completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    completionHandler(nil);
+}
+@end
 
 @interface OMHReadinessProbe ()
 @property (nonatomic) NSURL *url;
@@ -17,12 +29,14 @@
 
 @implementation OMHReadinessProbe
 
-+ (NSURLSession *)ephemeralSession {
++ (NSURLSession *)ephemeralSessionRequiringOpenCodeHealth:(BOOL)requiresOpenCodeHealth {
     NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.timeoutIntervalForRequest = 3;
     config.timeoutIntervalForResource = 3;
     config.requestCachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
     config.waitsForConnectivity = NO;
+    if (requiresOpenCodeHealth)
+        return [NSURLSession sessionWithConfiguration:config delegate:[OMHReadinessNoRedirect new] delegateQueue:nil];
     return [NSURLSession sessionWithConfiguration:config];
 }
 
@@ -31,7 +45,7 @@
         _url = url;
         _interval = MAX(interval, 0.05);
         _timeout = timeout;
-        _session = [OMHReadinessProbe ephemeralSession];
+        _session = [OMHReadinessProbe ephemeralSessionRequiringOpenCodeHealth:[url.path isEqualToString:@"/global/health"]];
     }
     return self;
 }
@@ -79,6 +93,7 @@
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:self.url];
     req.HTTPMethod = @"GET";
     req.cachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
+    const BOOL requiresOpenCodeHealth = [req.URL.path isEqualToString:@"/global/health"];
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         BOOL ok = NO;
@@ -87,6 +102,18 @@
             // A 404/405 can come from an unrelated listener or an unready
             // guest server. Require a successful endpoint response.
             ok = code >= 200 && code < 400;
+            if (requiresOpenCodeHealth) {
+                // The root UI can respond while the OpenCode HTTP service is not usable.
+                // Only the expected 200/healthy:true JSON counts; a placeholder or a
+                // response forwarded to another endpoint is not readiness.
+                id payload = code == 200 && data.length > 0 && data.length <= 16384
+                    ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+                id healthy = [payload isKindOfClass:NSDictionary.class] ? [(NSDictionary *)payload objectForKey:@"healthy"] : nil;
+                ok = !error && [response.URL isEqual:req.URL] &&
+                    [healthy isKindOfClass:NSNumber.class] &&
+                    CFGetTypeID((__bridge CFTypeRef)healthy) == CFBooleanGetTypeID() &&
+                    [(NSNumber *)healthy boolValue];
+            }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) self = weakSelf;

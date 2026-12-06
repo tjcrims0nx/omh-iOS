@@ -877,7 +877,8 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 if (!last_block->is_jetsam && !block->is_jetsam) {
                     for (int i = 0; i <= 1; i++) {
                         if (last_block->jump_ip[i] != NULL &&
-                                (*last_block->jump_ip[i] & 0xffffffff) == block->addr) {
+                                list_empty(&last_block->jumps_from_links[i]) &&
+                                *last_block->jump_ip[i] == (block->addr | (1UL << 63))) {
                             *last_block->jump_ip[i] = (unsigned long) block->code;
                             list_add(&block->jumps_from[i], &last_block->jumps_from_links[i]);
                         }

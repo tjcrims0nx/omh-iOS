@@ -343,3 +343,71 @@ test('custom provider persistence is proven by a mock-endpoint regression test',
  assert.match(workflow,/testCustomProviderConfigurationAppearsInSelector/);
  assert.match(workflow,/testCustomProviderPersistenceAcrossRestart/);
 });
+
+test('Apple chat and tools share one native shell with no embedded dashboard entry', async () => {
+ const swift = await read('app/OMHReferenceDashboard.swift');
+ assert.match(swift, /if showingTools \{\s+toolsContent/);
+ assert.match(swift, /nav\("Tools", "square.grid.2x2"/);
+ assert.match(swift, /Button\("Tools"\)/);
+ assert.doesNotMatch(swift, /OMHLiveDashboard\(|Button\("Live dashboard"\)|\bclassic\b/i);
+ const ci = await read('.github/workflows/build-ipa.yml');
+ assert.equal((ci.match(/-only-testing:OMHUITests\/OMHLaunchUITests\/testUnifiedWorkspaceToolsReturnToSameChat/g) || []).length, 2);
+});
+
+test('Apple MCP discovery resolves the currently ready local dashboard without replaying mutations',async()=>{
+ const scene=await read('app/OMHSceneDelegate.m');
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ assert.match(scene,/dashboardURL:\^NSURL \*\{\s*OMHHarness \*dashboard = OMHHarness\.dashboard;\s*return dashboard\.state == OMHHarnessStateReady \? dashboard\.baseURL : nil;/);
+ const tools=swift.split('private struct NativeMCPTools: View {')[1].split('private struct MCPAccessView: View {')[0];
+ assert.match(tools,/let base = try await readyDashboardURL\(\)/);
+ assert.match(tools,/guard dashboardURL\(\) == base else/);
+ assert.match(tools,/catch let error as URLError where method == "tools\/list"/);
+});
+
+
+test('OpenCode boot requires a verified health response rather than the root webpage',async()=>{
+ const harness=await read('app/OMHHarness.m');
+ const probe=await read('app/OMHReadinessProbe.m');
+ assert.match(harness,/hasSuffix:@"\/opencode-serve"/);
+ assert.match(harness,/@"global\/health" relativeToURL:self\.baseURL/);
+ assert.match(harness,/@"api\/state" relativeToURL:self\.baseURL/);
+ assert.match(probe,/completionHandler\(nil\)/);
+ assert.match(probe,/code == 200 && data\.length > 0/);
+ assert.match(probe,/\[response\.URL isEqual:req\.URL\]/);
+ assert.match(probe,/CFBooleanGetTypeID\(\)/);
+ assert.match(probe,/\[\(NSNumber \*\)healthy boolValue\]/);
+});
+
+test('MCP first read recovers only the same unresponsive OpenCode launch',async()=>{
+ const harness=await read('app/OMHHarness.m');
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ assert.match(harness,/generation != self\.launchGeneration/);
+ assert.match(harness,/now - self\.lastMCPRecoveryUptime < 600/);
+ assert.match(harness,/\[self retireGuestProcess\];\s*\[self scheduleRelaunchAfterFailure\];/);
+ assert.match(swift,/consecutiveTimeouts == 2, !Task\.isCancelled/);
+ assert.match(swift,/allowInitialRecovery && attempt == 1/);
+ assert.match(swift,/readServers\(allowInitialRecovery: server == nil && !loaded && servers\.isEmpty\)/);
+ assert.equal(swift.match(/request\(endpoint, method: "POST"\)/g)?.length,1);
+});
+
+test('MCP recovery cancels the retired HTTP read and rejects stale data',async()=>{
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ assert.match(swift,/if recoverRuntime\(generation\) \{ onRecovery\?\(\) \}/);
+ assert.match(swift,/onRecovery: \{ statusRead\.cancel\(\) \}/);
+ assert.match(swift,/withTaskCancellationHandler \{\s*try await statusRead\.value/);
+ assert.match(swift,/guard runtimeGeneration\(\) == generation else \{ throw URLError\(\.networkConnectionLost\) \}/);
+ assert.equal(swift.match(/request\(endpoint, method: "POST"\)/g)?.length,1);
+});
+
+test('MCP health comparison samples the independent loopback dashboard without affecting recovery',async()=>{
+ const swift=await read('app/OMHReferenceDashboard.swift');
+ const sample=swift.split('private func sampleDashboardHealth')[1].split('private func healthDiagnostic')[0];
+ assert.match(sample,/base\.scheme == "http",[\s\S]*base\.host == "127\.0\.0\.1", base\.port != nil, base != runtimeBase/);
+ assert.match(sample,/appendingPathComponent\("api"\)\.appendingPathComponent\("state"\)/);
+ assert.match(sample,/NoRedirectDelegate\(\)/);
+ assert.match(sample,/runtimeGeneration\(\) != generation[\s\S]*dashboardURL\(\) != base \|\| dashboardGeneration\(\) != dashboardLaunch/);
+ assert.match(await read("app/OMHSceneDelegate.m"),/dashboardGeneration:\^NSUInteger\{\s*return OMHHarness\.dashboard\.launchGeneration/);
+ assert.match(sample,/let \(_, response\) = try await session\.data/);
+ assert.doesNotMatch(sample,/recoverRuntime\(|request\.httpMethod|httpBody/);
+ assert.match(swift,/async let dashboardSample: Void = sampleDashboardHealth[\s\S]*let timedOut = await sampleGlobalHealth[\s\S]*await dashboardSample[\s\S]*consecutiveTimeouts = timedOut/);
+});

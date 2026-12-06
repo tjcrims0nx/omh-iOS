@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Security
 import UniformTypeIdentifiers
+import OSLog
 
 private let ink = Color(red: 0.035, green: 0.026, blue: 0.045)
 private let panel = Color(red: 0.075, green: 0.055, blue: 0.095)
@@ -119,8 +120,35 @@ private struct ChatPayload: Encodable {
     let provider: String
     let messages: [Entry]
 }
+private func runtimeRequest(base: URL, path: String, body: Data? = nil, csrf: String? = nil, method: String = "POST") async throws -> Data {
+    guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
+    var request = URLRequest(url: url, timeoutInterval: body == nil ? 15 : 30)
+    if let body {
+        request.httpMethod = method; request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(csrf, forHTTPHeaderField: "x-omh-csrf")
+        var origin = "\(base.scheme ?? "http")://\(base.host ?? "127.0.0.1")"
+        if let port = base.port { origin += ":\(port)" }
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+    }
+    let (data, response) = try await URLSession.shared.data(for: request)
+    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        throw NSError(domain: "OMH", code: code, userInfo: [NSLocalizedDescriptionKey: "Runtime request failed (HTTP \(code))."])
+    }
+    return data
+}
+
 @MainActor private final class DashboardModel: ObservableObject {
-    @Published var providers: [Provider] = []
+    private static func localProviders() -> [Provider] {
+        CustomProviderStore.ids.map { id in
+            Provider(id: id, label: CustomProviderStore.label(for: id),
+                     model: CustomProviderStore.model(for: id) ?? "Not configured",
+                     available: CustomProviderStore.isConfigured(id: id))
+        }
+    }
+
+    @Published var providers: [Provider] = DashboardModel.localProviders()
     @Published var selected = UserDefaults.standard.string(forKey: "omh.chat.selectedProvider.v1") ?? ""
     @Published var conversations: [Conversation] = []
     @Published var active = UUID()
@@ -159,33 +187,16 @@ private struct ChatPayload: Encodable {
         conversations.insert(c, at: 0); active = c.id; draft = ""; save()
     }
     func request(_ path: String, body: Data? = nil, csrf: String? = nil) async throws -> Data {
-        guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, timeoutInterval: body == nil ? 15 : 30)
-        if let body {
-            request.httpMethod = "POST"; request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(csrf, forHTTPHeaderField: "x-omh-csrf")
-            var origin = "\(base.scheme ?? "http")://\(base.host ?? "127.0.0.1")"
-            if let port = base.port { origin += ":\(port)" }
-            request.setValue(origin, forHTTPHeaderField: "Origin")
-        }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw NSError(domain: "OMH", code: code, userInfo: [NSLocalizedDescriptionKey: "Runtime request failed (HTTP \(code))."])
-        }
-        return data
+        try await runtimeRequest(base: base, path: path, body: body, csrf: csrf)
     }
     func refresh() async {
+        // Native endpoints can be selected as soon as the menu opens, even
+        // while the guest is still answering its first provider-list request.
+        let builtIns = providers.filter { !CustomProviderStore.ids.contains($0.id) }
+        providers = builtIns + Self.localProviders()
         do {
-            providers = try JSONDecoder().decode(ProviderResponse.self, from: await request("/api/chat")).providers
-            // The harness backend lists only the 10 built-in providers.
-            // Custom providers are configured natively in the app, so they
-            // are merged in here. They are available only when a base URL,
-            // model ID and API key are all saved.
-            providers += CustomProviderStore.ids.map { id in
-                Provider(id: id, label: CustomProviderStore.label(for: id), model: CustomProviderStore.model(for: id) ?? "Not configured", available: CustomProviderStore.isConfigured(id: id))
-            }
+            let remote = try JSONDecoder().decode(ProviderResponse.self, from: await request("/api/chat")).providers
+            providers = remote.filter { !CustomProviderStore.ids.contains($0.id) } + Self.localProviders()
             status = providers.contains(where: { $0.available }) ? "" : "Configure a provider in Settings to start."
         } catch { status = error.localizedDescription }
     }
@@ -451,6 +462,43 @@ private struct CustomProviderSettingsView: View {
     }
 }
 
+@MainActor private struct PurpleFlowBackground: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // UIKit owns this hosting controller; observe application activation
+    // directly instead of relying on a SwiftUI App scene's phase.
+    @State private var active = UIApplication.shared.applicationState == .active
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !active)) { timeline in
+            Canvas { context, size in
+                let elapsed = timeline.date.timeIntervalSinceReferenceDate
+                let phase = reduceMotion ? 0 : elapsed.truncatingRemainder(dividingBy: 18) / 18 * 2 * Double.pi
+                for band in 0..<3 {
+                    let offset = Double(band)
+                    var ribbon = Path()
+                    for sample in 0...48 {
+                        let t = Double(sample) / 48
+                        let y = 0.56 + offset * 0.078 - 0.24 * t
+                            + 0.10 * sin(t * 2 * Double.pi - phase + offset * 0.58)
+                            + 0.045 * cos(t * 4 * Double.pi - 2 * phase + offset * 0.31)
+                        let point = CGPoint(x: size.width * CGFloat(t), y: size.height * CGFloat(y))
+                        if sample == 0 { ribbon.move(to: point) } else { ribbon.addLine(to: point) }
+                    }
+                    context.stroke(ribbon, with: .color(purple.opacity(0.025)), lineWidth: 52)
+                    context.stroke(ribbon, with: .color(purple.opacity(0.045)), lineWidth: 20)
+                    context.stroke(ribbon, with: .color(purple.opacity(0.19)), lineWidth: 1.8)
+                }
+            }
+        }
+        .onAppear { active = UIApplication.shared.applicationState == .active }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in active = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in active = false }
+        .background(ink)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct PurpleWave: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -518,14 +566,18 @@ private struct PurpleWave: View {
     let settings: () -> Void
     let workspace: () -> Void
     let runtime: () -> Void
+    let mcpAccess: () -> Void
     @State private var sidebar = true
     @State private var importing = false
     @State private var showFileError = false
     @State private var showCustomProviders = false
     @State private var showDiscovery = false
+    @State private var showingTools = false
     var body: some View {
         GeometryReader { geometry in
-            let wide = geometry.size.width >= 700
+            // A landscape iPhone can exceed 700 points but is too short for
+            // the full sidebar, which can push the composer offscreen.
+            let wide = UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 700
             HStack(spacing: 0) {
                 if wide && sidebar {
                     sidebarView.frame(width: geometry.size.width * 0.26)
@@ -534,22 +586,27 @@ private struct PurpleWave: View {
                 VStack(spacing: 0) {
                     header(wide: wide)
                     Rectangle().fill(purple.opacity(0.13)).frame(height: 1)
-                    ScrollViewReader { scroll in
-                        ScrollView {
-                            VStack(spacing: 22) {
-                                hero
-                                ForEach(model.messages) { message in bubble(message).id(message.id) }
-                                if model.busy { HStack { brand.frame(width: 38, height: 38); ProgressView().tint(purple); Spacer() } }
-                                Color.clear.frame(height: 1).id("bottom")
-                            }.padding(.horizontal, 24).padding(.bottom, 24)
-                        }.onChange(of: model.messages.count) { _ in withAnimation { scroll.scrollTo("bottom", anchor: .bottom) } }
+                    if showingTools {
+                        toolsContent
+                    } else {
+                        ScrollViewReader { scroll in
+                            ScrollView {
+                                VStack(spacing: 22) {
+                                    hero
+                                    ForEach(model.messages) { message in bubble(message).id(message.id) }
+                                    if model.busy { HStack { brand.frame(width: 38, height: 38); ProgressView().tint(purple); Spacer() } }
+                                    Color.clear.frame(height: 1).id("bottom")
+                                }.padding(.horizontal, 24).padding(.bottom, 24)
+                            }.onChange(of: model.messages.count) { _ in withAnimation { scroll.scrollTo("bottom", anchor: .bottom) } }
+                        }
+                        if !model.status.isEmpty { Text(model.status).font(.caption).foregroundStyle(muted).padding(.horizontal) }
+                        composer.padding(.horizontal, 24).padding(.bottom, 12).padding(.top, 8)
                     }
-                    if !model.status.isEmpty { Text(model.status).font(.caption).foregroundStyle(muted).padding(.horizontal) }
-                    composer.padding(.horizontal, 24).padding(.bottom, 12).padding(.top, 8)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(ink).preferredColorScheme(.dark).tint(purple)
+        .background { PurpleFlowBackground().ignoresSafeArea() }
+        .preferredColorScheme(.dark).tint(purple)
         .task { await model.refresh() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText], allowsMultipleSelection: false) { result in
             do {
@@ -566,6 +623,57 @@ private struct PurpleWave: View {
         .sheet(isPresented: $showDiscovery) { RuntimeDiscoveryView() }
         .sheet(isPresented: $showCustomProviders) { CustomProviderSettingsView(model: model) }
     }
+    private var toolsContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Workspace tools").font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("omh.native.tools.title")
+                    Spacer()
+                    Button("Back to chat") { showingTools = false }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("omh.native.tools.chat")
+                }
+                Text("Manage the same Harness runtime without leaving your workspace.")
+                    .font(.subheadline).foregroundStyle(muted)
+                toolRow("Runtime", "Tasks, agents, schedules and live status", "gauge",
+                        id: "runtime", action: runtime)
+                toolRow("Editor", "Open files and the server log", "folder",
+                        id: "editor", action: workspace)
+                toolRow("MCP access", "Manage configured connections", "point.3.connected.trianglepath.dotted",
+                        id: "mcp", action: mcpAccess)
+                toolRow("Check runtime", "Verify a configured runtime address", "network",
+                        id: "discovery") { showDiscovery = true }
+                toolRow("Provider setup", "Configure custom providers", "slider.horizontal.3",
+                        id: "providers") { showCustomProviders = true }
+            }
+            .padding(24)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+    }
+    private func toolRow(_ title: String, _ detail: String, _ icon: String,
+                         id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).foregroundStyle(purple).frame(width: 30)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline).foregroundStyle(.white)
+                    Text(detail).font(.subheadline).foregroundStyle(muted)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").foregroundStyle(purple)
+                    .accessibilityHidden(true)
+            }
+            .padding(14)
+            .background(panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(purple.opacity(0.25)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("omh.native.tools." + id)
+    }
     private var brand: some View {
         Image("OMHBrandMark").resizable().scaledToFit().accessibilityLabel("OpenMind Harness logo")
     }
@@ -577,12 +685,13 @@ private struct PurpleWave: View {
                 Spacer(minLength: 0)
                 Button { sidebar = false } label: { Image(systemName: "chevron.left.2") }.accessibilityLabel("Collapse sidebar").accessibilityIdentifier("omh.sidebar.collapse")
             }.padding(.bottom, 12)
-            Button { model.newChat() } label: {
+            Button { model.newChat(); showingTools = false } label: {
                 Label("New chat", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).padding(13)
                     .background(LinearGradient(colors: [purple.opacity(0.38), purple.opacity(0.22)], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(purple, lineWidth: 1))
             }.disabled(model.busy)
-            nav("Chat", "message", selected: true) {}
+            nav("Chat", "message", selected: !showingTools) { showingTools = false }
+            nav("Tools", "square.grid.2x2", selected: showingTools) { showingTools = true }
             nav("Runtime", "gauge.with.dots.needle.33percent", action: runtime)
             nav("Settings", "gearshape", action: settings)
             Divider().overlay(purple.opacity(0.25))
@@ -590,7 +699,7 @@ private struct PurpleWave: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(model.conversations.filter { !$0.messages.isEmpty }) { chat in
-                        Button { model.active = chat.id; model.draft = "" } label: {
+                        Button { model.active = chat.id; model.draft = ""; showingTools = false } label: {
                             HStack(alignment: .top) {
                                 Image(systemName: "message").foregroundStyle(muted)
                                 VStack(alignment: .leading, spacing: 4) {
@@ -618,11 +727,13 @@ private struct PurpleWave: View {
         HStack(spacing: 12) {
             if !wide || !sidebar {
                 Menu {
-                    Button("New chat") { model.newChat() }
+                    Button("New chat") { model.newChat(); showingTools = false }.disabled(model.busy)
+                    Button("Chat") { showingTools = false }
+                    Button("Tools") { showingTools = true }
                     Button("Runtime", action: runtime)
                     Button("Workspace", action: workspace)
                     if wide { Button("Expand sidebar") { sidebar = true } }
-                    ForEach(model.conversations.filter { !$0.messages.isEmpty }) { chat in Button(chat.title) { if !model.busy { model.active = chat.id } } }
+                    ForEach(model.conversations.filter { !$0.messages.isEmpty }) { chat in Button(chat.title) { if !model.busy { model.active = chat.id; model.draft = ""; showingTools = false } } }
                 } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44) }.accessibilityLabel("Sidebar").accessibilityIdentifier("omh.sidebar.expand")
             }
             brand.frame(width: 34, height: 34).accessibilityIdentifier("omh.native.brand.logo")
@@ -692,6 +803,405 @@ private struct PurpleWave: View {
     }
 }
 
+private struct NativeMCPTools: View {
+    let dashboardURL: () -> URL?
+    @State private var tools: [[String: Any]] = []
+    @State private var selected = ""
+    @State private var arguments = "{}"
+    @State private var result = ""
+    @State private var credential = ""
+    @State private var busy = false
+
+    private static let log = Logger(subsystem: "app.openmind-harness.mcp-access", category: "dashboard")
+
+    @MainActor private func readyDashboardURL() async throws -> URL {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(20))
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            if let base = dashboardURL() { return base }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    @MainActor private func post(_ path: String, json: [String: Any], method: String = "POST") async throws -> [String: Any] {
+        let base = try await readyDashboardURL()
+        let session = try await runtimeRequest(base: base, path: "/api/session")
+        let csrf = try JSONDecoder().decode(SessionResponse.self, from: session).csrf
+        let data = try JSONSerialization.data(withJSONObject: json)
+        // Do not reuse a session token on a different dashboard instance.
+        guard dashboardURL() == base else { throw URLError(.networkConnectionLost) }
+        let reply = try await runtimeRequest(base: base, path: path, body: data, csrf: csrf, method: method)
+        guard let object = try JSONSerialization.jsonObject(with: reply) as? [String: Any] else {
+            throw URLError(.cannotParseResponse)
+        }
+        return object
+    }
+
+    @MainActor private func act(_ method: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            var params: [String: Any] = [:]
+            if method == "tools/call" {
+                guard let input = try JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any] else {
+                    throw URLError(.cannotParseResponse)
+                }
+                params = ["name": selected, "arguments": input]
+            }
+            let request: [String: Any] = ["jsonrpc":"2.0", "id":1, "method":method, "params":params]
+            let response: [String: Any]
+            do {
+                response = try await post("/mcp", json: request)
+            } catch let error as URLError where method == "tools/list" &&
+                [.cannotConnectToHost, .networkConnectionLost].contains(error.code) {
+                // Discovery is read-only; retry it once with a fresh session.
+                // Tool execution and token operations are never replayed.
+                response = try await post("/mcp", json: request)
+            }
+            guard let payload = response["result"] as? [String: Any] else { throw URLError(.badServerResponse) }
+            if method == "tools/list" {
+                guard let entries = payload["tools"] as? [[String: Any]] else { throw URLError(.cannotParseResponse) }
+                tools = entries
+                selected = entries.first?["name"] as? String ?? ""
+                arguments = "{}"
+                result = entries.isEmpty ? "No tools available." : ""
+            } else {
+                guard let items = payload["content"] as? [[String: Any]] else { throw URLError(.cannotParseResponse) }
+                result = items.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
+        } catch {
+            let code = (error as NSError).code
+            Self.log.error("MCP dashboard \(method, privacy: .public) error=\(code, privacy: .public)")
+            result = error.localizedDescription
+        }
+    }
+
+    @MainActor private func clientToken(create: Bool) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        credential = ""
+        do {
+            let reply = try await post("/api/mcp/client-token", json: [:], method: create ? "POST" : "DELETE")
+            credential = reply["token"] as? String ?? ""
+            result = create ? "Token active until revoked or the runtime exits." : "Session token revoked."
+        } catch { result = error.localizedDescription }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Button("List MCP tools") { Task { await act("tools/list") } }
+                if !selected.isEmpty {
+                    Picker("Tool", selection: $selected) {
+                        ForEach(tools.compactMap { $0["name"] as? String }, id: \.self) { name in Text(name).tag(name) }
+                    }
+                    if let tool = tools.first(where: { $0["name"] as? String == selected }) {
+                        Text(tool["description"] as? String ?? "")
+                        if let schema = tool["inputSchema"] as? [String: Any],
+                           let properties = schema["properties"] as? [String: Any], !properties.isEmpty {
+                            if let data = try? JSONSerialization.data(withJSONObject: schema, options: [.prettyPrinted, .sortedKeys]) {
+                                Text(String(decoding: data, as: UTF8.self)).font(.caption.monospaced())
+                            }
+                            TextField("Arguments (JSON)", text: $arguments, axis: .vertical)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        }
+                    }
+                    Button("Run tool") { Task { await act("tools/call") } }
+                }
+            }
+            if !result.isEmpty { Text(result).textSelection(.enabled).accessibilityIdentifier("omh.mcp.result") }
+            DisclosureGroup("Plugin client credentials") {
+                if let base = dashboardURL() {
+                    Text(base.appendingPathComponent("mcp").absoluteString).textSelection(.enabled)
+                }
+                Button("Create client token") { Task { await clientToken(create: true) } }
+                Button("Revoke client token") { Task { await clientToken(create: false) } }
+                if !credential.isEmpty {
+                    Button("Copy session token") {
+                        UIPasteboard.general.setItems([[UTType.plainText.identifier:credential]], options: [.localOnly:true,.expirationDate:Date().addingTimeInterval(60)])
+                    }
+                }
+            }
+        }
+        .disabled(busy)
+        .onChange(of: selected) { _ in arguments = "{}"; result = "" }
+    }
+}
+
+private struct MCPAccessView: View {
+    struct Server: Decodable {
+        let status: String
+    }
+
+    let runtimeURL: () -> URL?
+    let dashboardURL: () -> URL?
+    let runtimeGeneration: () -> UInt
+    let dashboardGeneration: () -> UInt
+    let recoverRuntime: (UInt) -> Bool
+    @State private var showingTools = false
+    let evidence: () -> Void
+    @State private var servers: [String: Server] = [:]
+    @State private var busy = false
+    @State private var message: String?
+    @State private var loaded = false
+
+    private static let log = Logger(subsystem: "app.openmind-harness.mcp-access", category: "transport")
+
+    private func request(_ url: URL, method: String) async throws -> Data {
+        // Match the packaged guest smoke test's mutation allowance. The
+        // resource limit also bounds responses that never finish.
+        let timeout: TimeInterval = method == "GET" ? 180 : 90
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let started = Date()
+        Self.log.info("MCP \(method, privacy: .public) started")
+        do {
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            Self.log.info("MCP \(method, privacy: .public) status=\(status, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
+            return data
+        } catch {
+            let code = (error as NSError).code
+            Self.log.error("MCP \(method, privacy: .public) error=\(code, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            throw error
+        }
+    }
+
+    private struct GlobalHealth: Decodable {
+        let healthy: Bool
+    }
+
+    // A separate, bounded request distinguishes a stalled MCP route from a
+    // guest that is no longer answering HTTP at all. Only a transport timeout
+    // is eligible for recovery, not an HTTP error or an unexpected response.
+    @MainActor private func sampleGlobalHealth(_ base: URL, phase: String, generation: UInt) async -> Bool {
+        let url = base.appendingPathComponent("global").appendingPathComponent("health")
+        let timeout: TimeInterval = 10
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = timeout
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let started = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let healthy = (try? JSONDecoder().decode(GlobalHealth.self, from: data))?.healthy ?? false
+            let runtimeChanged = runtimeURL() != base || runtimeGeneration() != generation
+            Self.log.notice("MCP health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) status=\(status, privacy: .public) healthy=\(healthy, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            return false
+        } catch {
+            if Task.isCancelled { return false }
+            let code = (error as NSError).code
+            let runtimeChanged = runtimeURL() != base || runtimeGeneration() != generation
+            Self.log.error("MCP health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) error=\(code, privacy: .public) runtimeChanged=\(runtimeChanged, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+            return !runtimeChanged && (error as? URLError)?.code == .timedOut
+        }
+    }
+
+    // The dashboard is a separate guest process. Sample it in parallel so a
+    // stalled OpenCode listener does not skew the comparison. This result
+    // is diagnostic only and never triggers recovery.
+    @MainActor private func sampleDashboardHealth(runtimeBase: URL, phase: String, generation: UInt) async {
+        guard !Task.isCancelled, let base = dashboardURL(), base.scheme == "http",
+              base.host == "127.0.0.1", base.port != nil, base != runtimeBase else {
+            if !Task.isCancelled {
+                Self.log.notice("MCP dashboard health phase=\(phase, privacy: .public) skipped: separate loopback unavailable")
+            }
+            return
+        }
+        let dashboardLaunch = dashboardGeneration()
+        let url = base.appendingPathComponent("api").appendingPathComponent("state")
+        let timeout: TimeInterval = 10
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = timeout
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let started = Date()
+        do {
+            let (_, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let changed = runtimeGeneration() != generation || runtimeURL() != runtimeBase || dashboardURL() != base || dashboardGeneration() != dashboardLaunch
+            Self.log.notice("MCP dashboard health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) status=\(status, privacy: .public) endpointChanged=\(changed, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+        } catch {
+            if Task.isCancelled { return }
+            let code = (error as NSError).code
+            let changed = runtimeGeneration() != generation || runtimeURL() != runtimeBase || dashboardURL() != base || dashboardGeneration() != dashboardLaunch
+            Self.log.error("MCP dashboard health phase=\(phase, privacy: .public) generation=\(generation, privacy: .public) error=\(code, privacy: .public) endpointChanged=\(changed, privacy: .public) elapsed=\(Date().timeIntervalSince(started), privacy: .public)")
+        }
+    }
+
+    @MainActor private func healthDiagnostic(base: URL, phase: String, delays: [UInt64], recoverInitialLoad: Bool = false,
+                                             onRecovery: (() -> Void)? = nil) -> Task<Void, Never> {
+        let generation = runtimeGeneration()
+        return Task { @MainActor in
+            var consecutiveTimeouts = 0
+            for delay in delays {
+                do { try await Task.sleep(nanoseconds: delay * 1_000_000_000) }
+                catch { return }
+                guard let current = runtimeURL(), current == base, runtimeGeneration() == generation else {
+                    Self.log.notice("MCP health phase=\(phase, privacy: .public) skipped: runtime unavailable or changed")
+                    return
+                }
+                async let dashboardSample: Void = sampleDashboardHealth(runtimeBase: base, phase: phase, generation: generation)
+                let timedOut = await sampleGlobalHealth(base, phase: phase, generation: generation)
+                await dashboardSample
+                consecutiveTimeouts = timedOut ? consecutiveTimeouts + 1 : 0
+                if recoverInitialLoad, consecutiveTimeouts == 2, !Task.isCancelled,
+                   runtimeURL() == base, runtimeGeneration() == generation {
+                    if recoverRuntime(generation) { onRecovery?() }
+                    return
+                }
+            }
+        }
+    }
+
+    // Opening Settings during boot must not spend the HTTP retry budget
+    // before the supervisor has observed a listening server.
+    @MainActor private func readyRuntimeURL() async throws -> URL {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(240))
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            if let base = runtimeURL() { return base }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw URLError(.timedOut)
+    }
+
+    // The guest can answer its boot probe before the workspace MCP route is ready.
+    // Re-resolve its loopback port on each read in case the supervisor restarted it.
+    @MainActor private func readServers(allowInitialRecovery: Bool = false) async throws -> [String: Server] {
+        for attempt in 1...4 {
+            let base = try await readyRuntimeURL()
+            let generation = runtimeGeneration()
+            let recoverInitialLoad = allowInitialRecovery && attempt == 1
+            let statusRead = Task { @MainActor in
+                try await request(base.appendingPathComponent("mcp"), method: "GET")
+            }
+            // The old HTTP request can remain pending after the replacement
+            // guest is ready. Cancel it as soon as recovery retires its launch.
+            let healthProbe = healthDiagnostic(base: base, phase: "status",
+                                               delays: recoverInitialLoad ? [30, 45] : [30, 90],
+                                               recoverInitialLoad: recoverInitialLoad,
+                                               onRecovery: { statusRead.cancel() })
+            defer { healthProbe.cancel() }
+            do {
+                let data = try await withTaskCancellationHandler {
+                    try await statusRead.value
+                } onCancel: {
+                    statusRead.cancel()
+                    healthProbe.cancel()
+                }
+                guard runtimeGeneration() == generation else { throw URLError(.networkConnectionLost) }
+                return try JSONDecoder().decode([String: Server].self, from: data)
+            } catch {
+                try Task.checkCancellation()
+                if attempt == 4 { throw error }
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+            }
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    @MainActor private func update(server: String? = nil, connect: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        defer { busy = false }
+        do {
+            if let name = server {
+                guard let base = runtimeURL() else { throw URLError(.cannotConnectToHost) }
+                let mcp = base.appendingPathComponent("mcp")
+                // Encode the server identifier as one path segment.
+                var allowed = CharacterSet.alphanumerics
+                allowed.insert(charactersIn: "-._~")
+                guard name != ".", name != "..", !name.isEmpty,
+                      let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed),
+                      var parts = URLComponents(url: mcp, resolvingAgainstBaseURL: false) else {
+                    throw URLError(.badURL)
+                }
+                parts.percentEncodedPath += "/" + encoded + (connect ? "/connect" : "/disconnect")
+                guard let endpoint = parts.url else { throw URLError(.badURL) }
+                let healthProbe = healthDiagnostic(base: base, phase: "mutation", delays: [20])
+                defer { healthProbe.cancel() }
+                do {
+                    _ = try await request(endpoint, method: "POST")
+                } catch let error as URLError where [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains(error.code) {
+                    // A locally supervised process can restart while a change
+                    // is in flight. Never repeat the POST or assume it worked.
+                    let current = try await readServers()
+                    servers = current
+                    loaded = true
+                    let expected = connect ? "connected" : "disabled"
+                    if current[name]?.status != expected {
+                        message = "Could not confirm the MCP change. The current state is shown."
+                    }
+                    return
+                }
+            }
+            // Never restart in the wake of a connect or disconnect: that
+            // outcome may be unknown. First-load recovery can only replay GET.
+            servers = try await readServers(allowInitialRecovery: server == nil && !loaded && servers.isEmpty)
+            loaded = true
+        } catch {
+            loaded = false
+            message = "Could not read the current MCP server state. Refresh to try again."
+        }
+    }
+
+    var body: some View {
+        List {
+            Section("OpenCode MCP servers") {
+                ForEach(servers.keys.sorted(), id: \.self) { name in
+                    if let server = servers[name] {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(name).font(.headline)
+                            Text(server.status.replacingOccurrences(of: "_", with: " ").capitalized)
+                            let connected = server.status == "connected"
+                            Button(connected ? "Disconnect" : "Connect") {
+                                Task { await update(server: name, connect: !connected) }
+                            }
+                            .accessibilityIdentifier("omh.mcp.toggle." + name)
+                            .buttonStyle(.bordered)
+                            .disabled(busy || !loaded)
+                        }
+                    }
+                }
+                if busy { ProgressView() }
+                if let message { Text(message) }
+                if loaded && servers.isEmpty { Text("No MCP servers configured.") }
+                Button("Refresh servers") { Task { await update() } }.disabled(busy)
+            }
+            Section {
+                Button("Browse MCP tools") { showingTools = true }
+                Button("Evidence MCP controls", action: evidence)
+            }
+        }
+        .task { await update() }
+        .sheet(isPresented: $showingTools) {
+            NavigationStack {
+                NativeMCPTools(dashboardURL: dashboardURL)
+                    .navigationTitle("MCP tools")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Back to MCP access") { showingTools = false } }
+            }
+        }
+    }
+}
+
 // The factory is an Objective-C-compatible wrapper: neither the class nor
 // the make method carries actor isolation, so both appear in the
 // generated OMH-Swift.h. A @MainActor annotation on either hides it from
@@ -700,10 +1210,25 @@ private struct PurpleWave: View {
 // SceneDelegate calls this from UIKit lifecycle code, which is
 // main-thread, so the assumption holds.
 @objc(OMHReferenceDashboardFactory) public final class OMHReferenceDashboardFactory: NSObject {
-    @objc(makeWithBaseURL:settings:workspace:runtime:)
-    public static func make(baseURL: URL, settings: @escaping () -> Void, workspace: @escaping () -> Void, runtime: @escaping () -> Void) -> UIViewController {
+    @objc(makeMCPAccessWithRuntimeURL:dashboardURL:runtimeGeneration:dashboardGeneration:recoverRuntime:evidence:)
+    public static func makeMCPAccess(runtimeURL: @escaping () -> URL?, dashboardURL: @escaping () -> URL?,
+                                     runtimeGeneration: @escaping () -> UInt, dashboardGeneration: @escaping () -> UInt,
+                                     recoverRuntime: @escaping (UInt) -> Bool,
+                                     evidence: @escaping () -> Void) -> UIViewController {
         MainActor.assumeIsolated {
-            UIHostingController(rootView: ReferenceDashboard(model: DashboardModel(base: baseURL), settings: settings, workspace: workspace, runtime: runtime))
+            let controller = UIHostingController(rootView: MCPAccessView(runtimeURL: runtimeURL, dashboardURL: dashboardURL,
+                                                                        runtimeGeneration: runtimeGeneration, dashboardGeneration: dashboardGeneration,
+                                                                        recoverRuntime: recoverRuntime,
+                                                                        evidence: evidence))
+            controller.title = "MCP access"
+            return controller
+        }
+    }
+
+    @objc(makeWithBaseURL:settings:workspace:runtime:mcpAccess:)
+    public static func make(baseURL: URL, settings: @escaping () -> Void, workspace: @escaping () -> Void, runtime: @escaping () -> Void, mcpAccess: @escaping () -> Void) -> UIViewController {
+        MainActor.assumeIsolated {
+            UIHostingController(rootView: ReferenceDashboard(model: DashboardModel(base: baseURL), settings: settings, workspace: workspace, runtime: runtime, mcpAccess: mcpAccess))
         }
     }
 }

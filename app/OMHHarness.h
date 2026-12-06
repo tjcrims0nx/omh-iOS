@@ -48,6 +48,10 @@ extern NSNotificationName const OMHHarnessStateDidChangeNotification;
 - (instancetype)init NS_UNAVAILABLE;
 
 @property (nonatomic, readonly) OMHHarnessState state;
+/// Identifies the current guest launch, even when a relaunch reuses its port.
+@property (nonatomic, readonly) NSUInteger launchGeneration;
+/// One bounded recovery for the current OpenCode guest after corroborated MCP health timeouts.
+- (BOOL)recoverMCPRuntimeForGeneration:(NSUInteger)generation;
 @property (nonatomic, readonly) uint16_t port;
 /// http://127.0.0.1:<port>/ once a port is chosen (may be nil before start).
 @property (nonatomic, readonly, nullable) NSURL *baseURL;

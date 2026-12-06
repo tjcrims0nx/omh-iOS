@@ -451,8 +451,18 @@ int realfs_link(struct mount *mount, const char *src, const char *dst) {
 
 int realfs_unlink(struct mount *mount, const char *path) {
     int res = unlinkat(mount->root_fd, fix_path(path), 0);
-    if (res < 0)
-        return errno_map();
+    if (res < 0) {
+        int err = errno_map();
+        // Darwin reports EPERM for unlink(directory). Linux callers use
+        // EISDIR to switch to directory removal, including guest lock cleanup.
+        if (err == _EPERM) {
+            struct stat st;
+            if (fstatat(mount->root_fd, fix_path(path), &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISDIR(st.st_mode))
+                return _EISDIR;
+        }
+        return err;
+    }
     fakefs_record_change(path, FAKEFS_CHANGE_OP_UNLINK);
     return res;
 }

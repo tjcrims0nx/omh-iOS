@@ -38,7 +38,12 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
 @property (nonatomic, readwrite) int guestPid;
 @property (nonatomic, readwrite) NSTimeInterval lastStartupDuration;
 @property (nonatomic) NSUInteger consecutiveCrashes;
-@property (nonatomic) NSUInteger launchGeneration;
+@property (nonatomic, readwrite) NSUInteger launchGeneration;
+#if TARGET_OS_SIMULATOR
+@property (nonatomic) BOOL didStartHealthControl;
+@property (nonatomic, nullable) OMHReadinessProbe *healthControlProbe;
+#endif
+@property (nonatomic) NSTimeInterval lastMCPRecoveryUptime;
 @property (nonatomic, nullable) OMHReadinessProbe *probe;
 @property (nonatomic) BOOL userStopped;
 @property (nonatomic) NSDate *lastLaunchAt;
@@ -135,6 +140,11 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
 - (void)stop {
     NSAssert(NSThread.isMainThread, @"stop on main");
     self.userStopped = YES;
+    [self retireGuestProcess];
+    self.state = OMHHarnessStateStopped;
+}
+
+- (void)retireGuestProcess {
     self.launchGeneration++;
     [self.probe cancel];
     self.probe = nil;
@@ -142,23 +152,72 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
         [self.launcher killProcess:self.guestPid signal:SIGTERM];
         self.guestPid = 0;
     }
-    self.state = OMHHarnessStateStopped;
+}
+
+- (BOOL)recoverMCPRuntimeForGeneration:(NSUInteger)generation {
+    NSAssert(NSThread.isMainThread, @"MCP recovery on main");
+    if (![self.serverExecutable hasSuffix:@"/opencode-serve"] ||
+        self.state != OMHHarnessStateReady || generation != self.launchGeneration || self.userStopped)
+        return NO;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.lastMCPRecoveryUptime > 0 && now - self.lastMCPRecoveryUptime < 600)
+        return NO;
+    self.lastMCPRecoveryUptime = now;
+    [self.log append:@"[openmind-harness] recovering OpenCode after two MCP health timeouts"];
+    [self retireGuestProcess];
+    [self scheduleRelaunchAfterFailure];
+    return YES;
 }
 
 - (void)restart {
     NSAssert(NSThread.isMainThread, @"restart on main");
     [self.log append:@"[openmind-harness] restart requested"];
-    [self stop];
+    [self retireGuestProcess];
     self.userStopped = NO;
     self.consecutiveCrashes = 0;
     [self clearPersistentFailures];
     self.restartCount++;
+    NSUInteger generation = self.launchGeneration;
+    self.state = OMHHarnessStateRestarting;
     // Give the old process a moment to release the port.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!self.userStopped)
+        if (!self.userStopped && self.launchGeneration == generation)
             [self launch];
     });
 }
+
+#if TARGET_OS_SIMULATOR
+// XCTest control: same supervised guest, only the global health route.
+// Never restart the process or touch the workspace from this observer.
+- (void)sampleHealthControl:(NSURL *)url generation:(NSUInteger)generation
+                        pid:(int)pid start:(NSTimeInterval)start index:(NSUInteger)index {
+    if (generation != self.launchGeneration || self.state != OMHHarnessStateReady || self.guestPid != pid) {
+        [self.log append:@"[openmind-harness] health-only control: original OpenCode launch changed"];
+        return;
+    }
+    self.healthControlProbe = [[OMHReadinessProbe alloc] initWithURL:url interval:1 timeout:8];
+    __weak typeof(self) weakSelf = self;
+    [self.healthControlProbe startWithHandler:^(BOOL ready, NSTimeInterval elapsed) {
+        typeof(self) self = weakSelf;
+        if (!self) return;
+        self.healthControlProbe = nil;
+        if (generation != self.launchGeneration || self.guestPid != pid) {
+            [self.log append:@"[openmind-harness] health-only control: original OpenCode launch changed"];
+            return;
+        }
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        [self.log append:[NSString stringWithFormat:
+            @"[openmind-harness] health-only control: sample=%lu pid=%d age=%.1fs healthy=%@",
+            (unsigned long)index, pid, now - start, ready ? @"yes" : @"no"]];
+        if (index == 5) return;
+        NSTimeInterval next = start + 48.0 * (index + 1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0, next - now) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf sampleHealthControl:url generation:generation pid:pid start:start index:index + 1];
+        });
+    }];
+}
+#endif
 
 - (void)launch {
     self.launchGeneration++;
@@ -212,7 +271,10 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
     // The dashboard is only ready when the real runtime state API answers
     // successfully, not merely when an unrelated loopback listener returns 405.
     NSURL *readinessURL = self.baseURL;
-    if ([self.serverExecutable hasSuffix:@"/omh-dashboard"])
+    BOOL probingOpenCode = [self.serverExecutable hasSuffix:@"/opencode-serve"];
+    if (probingOpenCode)
+        readinessURL = [NSURL URLWithString:@"global/health" relativeToURL:self.baseURL].absoluteURL;
+    else if ([self.serverExecutable hasSuffix:@"/omh-dashboard"])
         readinessURL = [NSURL URLWithString:@"api/state" relativeToURL:self.baseURL].absoluteURL;
     self.probe = [[OMHReadinessProbe alloc] initWithURL:readinessURL interval:0.25 timeout:self.startupTimeout];
     [self.probe startWithHandler:^(BOOL ready, NSTimeInterval elapsed) {
@@ -228,8 +290,20 @@ NSString *OMHHarnessStateName(OMHHarnessState state) {
             self.consecutiveCrashes = 0;
             [self clearPersistentFailures];
             [self.log append:[NSString stringWithFormat:@"[openmind-harness] server answered after %.1fs", elapsed]];
+            if (probingOpenCode)
+                [self.log append:@"[openmind-harness] OpenCode global health verified before MCP access"];
             [OMHStartupMetrics.shared mark:@"harness_ready"];
             self.state = OMHHarnessStateReady;
+#if TARGET_OS_SIMULATOR
+            // Only the first launch is the control. Never confuse a
+            // later successful auto-restart with continuous health.
+            if (probingOpenCode && !self.didStartHealthControl &&
+                [NSProcessInfo.processInfo.arguments containsObject:@"--omh-test-health-control"]) {
+                self.didStartHealthControl = YES;
+                [self sampleHealthControl:readinessURL generation:generation pid:pid
+                                    start:NSProcessInfo.processInfo.systemUptime index:0];
+            }
+#endif
         } else if (self.state == OMHHarnessStateStarting) {
             self.lastError = [NSString stringWithFormat:@"The harness did not answer within %.0f seconds.", self.startupTimeout];
             [self.log append:[@"[openmind-harness] " stringByAppendingString:self.lastError]];
