@@ -426,6 +426,7 @@ jobs:
             -only-testing:OMHUITests/OMHLaunchUITests/testSettingsOpensMCPAccess \
             -only-testing:OMHUITests/OMHLaunchUITests/testUnifiedWorkspaceToolsReturnToSameChat \
             -only-testing:OMHUITests/OMHLaunchUITests/testIOSPhoneNativeDashboardAndEditor \
+            -only-testing:OMHUITests/OMHLaunchUITests/testOpenCodeHealthWithoutMCPAccess \
             -only-testing:OMHUITests/OMHLaunchUITests/testServerLogIsReachableFromMenu \
             test
 

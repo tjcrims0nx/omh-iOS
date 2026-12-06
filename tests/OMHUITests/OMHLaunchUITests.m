@@ -64,6 +64,8 @@ static NSUInteger OMHPurpleFrameChanges(UIImage *first, UIImage *second) {
     self.continueAfterFailure = NO;
     self.needsCleanup = NO;
     self.app = [[XCUIApplication alloc] init];
+    if ([self.name containsString:@"testOpenCodeHealthWithoutMCPAccess"])
+        self.app.launchArguments = @[@"--omh-test-health-control"];
     [self.app launch];
     [self waitForDashboardLaunch];
 }
@@ -429,6 +431,31 @@ static NSUInteger OMHPurpleFrameChanges(UIImage *first, UIImage *second) {
     XCUIElement *list = self.app.tables[@"omh.native.runtime.list"];
     XCTAssertTrue([[list.staticTexts matchingPredicate:[NSPredicate predicateWithFormat:@"label CONTAINS 'Queued'"]].firstMatch waitForExistenceWithTimeout:30]);
     [self attachScreenshot:@"swiftui-runtime"];
+}
+
+// Keep the native home idle: do not open the editor or MCP Access until
+// the health-only samples have covered the original stall window.
+- (void)testOpenCodeHealthWithoutMCPAccess {
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:252]];
+    [self waitForHarnessReady];
+    XCUIElement *menu = self.app.buttons[@"omh.menu"];
+    XCTAssertTrue([menu waitForExistenceWithTimeout:10]);
+    [menu tap];
+    XCUIElement *logItem = self.app.buttons[@"Server Log"];
+    XCTAssertTrue([logItem waitForExistenceWithTimeout:5]);
+    [logItem tap];
+    XCUIElement *logView = self.app.textViews[@"omh.logview"];
+    XCTAssertTrue([logView waitForExistenceWithTimeout:10]);
+    NSMutableArray<NSString *> *samples = [NSMutableArray array];
+    for (NSString *line in [(NSString *)logView.value componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        if ([line containsString:@"health-only control:"]) [samples addObject:line];
+    }
+    NSString *summary = [samples componentsJoinedByString:@"\n"];
+    NSLog(@"OpenCode health-only control:\n%@", summary);
+    XCTAssertEqual(samples.count, 6U, @"Expected six health samples in the original launch: %@", summary);
+    for (NSString *sample in samples)
+        XCTAssertTrue([sample containsString:@"healthy=yes"], @"%@", sample);
+    [self.app.buttons[@"Done"] tap];
 }
 
 - (void)testServerLogIsReachableFromMenu {
