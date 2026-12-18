@@ -17,13 +17,32 @@ jobs:
         device: [iPhone, iPad]
     name: Clean app / ${{ matrix.device }}
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       DEVICE_FAMILY: ${{ matrix.device }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tjcrims0nx/openmind-harness
+          ref: 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tjcrims0nx/omh-mcp-bridge
+          ref: 95f87992ee80aa3db716625878950ebc96f84fa6
+          path: bridge
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build the actual OpenUI and install pinned MCP dependencies
+        run: |
+          bash clean-ios/scripts/build-mobile-ui.sh "$GITHUB_WORKSPACE/harness"
+          npm ci --prefix bridge --no-audit --no-fund
       - name: Prepare Xcode project generator
         run: |
           xcodebuild -version
@@ -54,5 +73,5 @@ jobs:
           fi
           xcrun simctl bootstatus "$device_id" -b
           printf 'IOS_SIM_ID=%s\n' "$device_id" >> "$GITHUB_ENV"
-      - name: Build and run app UI tests
-        run: bash clean-ios/scripts/test-ios.sh "platform=iOS Simulator,id=$IOS_SIM_ID"
+      - name: Build and verify OpenUI and read-only MCP in the app
+        run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"

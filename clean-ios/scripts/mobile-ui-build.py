@@ -1,0 +1,33 @@
+"""Apply narrow iOS integration changes to the pinned OpenUI build inputs."""
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1]) / "frontend-next" / "src"
+
+def edit(file, changes):
+    path = root / file
+    source = path.read_text()
+    for old, new in changes:
+        if source.count(old) != 1:
+            raise SystemExit(f"{file}: upstream changed the expected mobile adaptation: {old!r}")
+        source = source.replace(old, new, 1)
+    path.write_text(source)
+
+# The iOS host authenticates with Basic at the same-origin companion over TLS,
+# not with the desktop web console's second, Bearer-token login.
+edit("App.tsx", [
+    ("function sameOriginChat(){\n const host=window.location.hostname;\n return host==='127.0.0.1'||host==='localhost';\n}\n", ""),
+    ("const local=sameOriginChat();", "const local=true; // Mobile HTTPS companion authenticates the web view."),
+    ('''   <button onClick={()=>{setShowConnect(true);setTokenDraft('');}} className="settings-button">Connect</button>''', ""),
+    ('<RuntimeView view={view} token={token} local={local}', '<RuntimeView view={view} token={token} local={local} readOnlyCompanion'),
+])
+edit("RuntimeView.tsx", [
+    ("local:boolean; onConnect:", "local:boolean; readOnlyCompanion?:boolean; onConnect:"),
+    ("function RuntimeView({view,token,local,onConnect}", "function RuntimeView({view,token,local,readOnlyCompanion=false,onConnect}"),
+    ("if(!local)return actions;", "if(!local||readOnlyCompanion)return actions;"),
+    ("view==='Tasks'&&local&&", "view==='Tasks'&&local&&!readOnlyCompanion&&"),
+    ("{local&&<div className=\"evidence-actions\">", "{local&&!readOnlyCompanion&&<div className=\"evidence-actions\">"),
+    ("{local&&evidence.connected&&state.adminActionsAvailable&&", "{local&&!readOnlyCompanion&&evidence.connected&&state.adminActionsAvailable&&"),
+    ("{!evidence.dbPath&&<p>Not registered.", "{!readOnlyCompanion&&!evidence.dbPath&&<p>Not registered."),
+    ("{!local&&<p className=\"evidence-note\">Plugin controls", "{readOnlyCompanion&&<p className=\"evidence-note\">Use the native Bridge control to query read-only evidence.</p>}\n    {!local&&<p className=\"evidence-note\">Plugin controls"),
+])

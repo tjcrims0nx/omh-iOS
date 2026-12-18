@@ -152,6 +152,10 @@ private struct Dashboard: UIViewRepresentable {
                      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             decisionHandler(runtime.accepts(response.response.url) ? .allow : .cancel)
         }
+        private func normalizedHost(_ host: String?) -> String? {
+            guard let host else { return nil }
+            return (host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host).lowercased()
+        }
         func webView(_ view: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
             let p = challenge.protectionSpace
@@ -159,7 +163,7 @@ private struct Dashboard: UIViewRepresentable {
                 completionHandler(.performDefaultHandling, nil); return
             }
             guard p.authenticationMethod == NSURLAuthenticationMethodHTTPBasic,
-                  p.protocol == "https", p.host.lowercased() == runtime.url.host?.lowercased(),
+                  p.protocol == "https", normalizedHost(p.host) == normalizedHost(runtime.url.host),
                   p.port == runtime.port, p.realm == "OpenMind Harness", challenge.previousFailureCount == 0 else {
                 completionHandler(.cancelAuthenticationChallenge, nil); return
             }

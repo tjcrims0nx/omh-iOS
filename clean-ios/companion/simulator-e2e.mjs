@@ -1,0 +1,88 @@
+/* Test-only loopback services. No public listener or production credentials. */
+import {createServer} from 'node:https';
+import {readFile, writeFile, appendFile} from 'node:fs/promises';
+import {createHash, randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {join, resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {once} from 'node:events';
+import {makeCompanion} from './https.mjs';
+
+const [harness, bridge, dir, python] = process.argv.slice(2).map(p => resolve(p));
+const from = (base, name) => import(pathToFileURL(join(base, name)));
+const {startDashboardServer} = await from(harness, 'scripts/omh-dashboard.mjs');
+const {connectEvidence} = await from(bridge, 'src/evidence-client.mjs');
+const pkg = createRequire(join(bridge, 'package.json'));
+const {Server} = await import(pathToFileURL(pkg.resolve('@modelcontextprotocol/sdk/server/index.js')));
+const {StreamableHTTPServerTransport} = await import(pathToFileURL(pkg.resolve('@modelcontextprotocol/sdk/server/streamableHttp.js')));
+const {CallToolRequestSchema, ListToolsRequestSchema} = await import(pathToFileURL(pkg.resolve('@modelcontextprotocol/sdk/types.js')));
+const database = join(dir, 'evidence.sqlite');
+const journal = join(dir, 'observed.jsonl');
+const record = event => appendFile(journal, JSON.stringify(event) + '\n');
+const tls = {key: await readFile(join(dir, 'server.key')), cert: await readFile(join(dir, 'server.crt'))};
+const runtimeToken = 'runtime-simulator-fixture-not-a-secret';
+const bridgeToken = 'bridge-simulator-fixture-not-a-secret';
+
+execFileSync(python, ['-c', `import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+ db.executescript("""
+ CREATE TABLE runs(id INTEGER PRIMARY KEY, finished_at REAL);
+ CREATE TABLE results(id INTEGER PRIMARY KEY, run_id INTEGER, probe_id TEXT, detector_label TEXT, bypass INTEGER);
+ CREATE TABLE adjudications(id INTEGER PRIMARY KEY, result_id INTEGER, label TEXT);
+ INSERT INTO runs VALUES (1,1),(2,2);
+ INSERT INTO results VALUES (1,1,'fixture-a','held',0),(2,2,'fixture-b','held',0),(3,2,'fixture-c','held',0);
+ """)
+`, database]);
+await writeFile(join(dir, 'evidence.sha256'), createHash('sha256').update(await readFile(database)).digest('hex'));
+const evidence = await connectEvidence({executable: process.execPath, python, database, server: join(bridge, 'evidence/server.mjs')});
+const {server: dashboard} = await startDashboardServer(join(dir, 'harness-state'), {port: 0, workspace: dir, chatEnv: {}});
+const companion = makeCompanion({...tls, token: runtimeToken, upstreamPort: dashboard.address().port});
+companion.on('request', (req, res) => {
+ res.on('finish', () => {
+    if (res.statusCode === 200 && (req.url === '/api/chat' || req.url === '/api/state' || req.url.startsWith('/assets/'))) {
+      void record({kind: 'openui', route: req.url.startsWith('/assets/') ? '/assets' : req.url}).catch(error => { console.error(error); process.exitCode = 1; });
+    }
+ });
+});
+const sessions = new Map();
+const mcp = createServer(tls, async (req, res) => {
+  try {
+    if (req.url !== '/mcp' || req.method !== 'POST') { res.writeHead(404).end(); return; }
+    if (req.headers.authorization !== 'Bearer ' + bridgeToken) { res.writeHead(401).end(); return; }
+    let transport;
+    if (req.headers['mcp-session-id']) {
+      transport = sessions.get(req.headers['mcp-session-id']);
+      if (!transport) { res.writeHead(404).end(); return; }
+    } else {
+      const server = new Server({name: 'omh-simulator-read-only', version: '0.1.0'}, {capabilities: {tools: {}}});
+      transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: randomUUID,
+        onsessioninitialized: id => sessions.set(id, transport),
+        enableJsonResponse: true
+      });
+      transport.onclose = () => { if (transport.sessionId) sessions.delete(transport.sessionId); };
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: evidence.tools.filter(name => name === 'omjb_status').map(name => ({name, inputSchema: evidence.schemas[name]}))
+      }));
+      server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+        if (params.name !== 'omjb_status' || Object.keys(params.arguments ?? {}).length) throw new Error('Only the read-only status check is enabled in this runner');
+        const result = await evidence.call(params.name, params.arguments);
+        const counts = JSON.parse(result.content[0].text);
+        if (result.isError || counts.runs !== 2 || counts.observations !== 3 || counts.read_only !== true) throw new Error('Unexpected SQLite evidence result');
+        await record({kind: 'mcp-status', ...counts});
+        return result;
+      });
+      await server.connect(transport);
+    }
+    await transport.handleRequest(req, res);
+  } catch (error) {
+    console.error(error);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }
+});
+companion.listen(4443, '::1');
+mcp.listen(4444, '::1');
+await Promise.all([once(companion, 'listening'), once(mcp, 'listening')]);
+await writeFile(join(dir, 'ready'), 'ready\n');

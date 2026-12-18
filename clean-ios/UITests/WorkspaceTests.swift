@@ -22,6 +22,9 @@ final class WorkspaceTests: XCTestCase {
         let address = app.textFields["https://runtime.example"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.tap()
+        if let existing = address.value as? String, existing.hasPrefix("https://"), existing != "https://runtime.example" {
+            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
+        }
         address.typeText("http://localhost")
         let token = app.secureTextFields["Runtime access token"]
         XCTAssertTrue(token.exists)
@@ -29,5 +32,116 @@ final class WorkspaceTests: XCTestCase {
         token.typeText(String(repeating: "a", count: 32))
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.staticTexts["Enter a root HTTPS address and its runtime token."].waitForExistence(timeout: 5))
+    }
+
+    func testLiveOpenUIAndApprovedReadOnlyBridge() {
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["Connection"].tap()
+        fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
+        fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
+        app.buttons["Connect"].tap()
+
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.waitForExistence(timeout: 30), "The real OpenUI WKWebView never showed up")
+        XCTAssertTrue(web.staticTexts["Keys stay on your server. Messages are sent only to the provider you select."].waitForExistence(timeout: 30))
+        XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
+        let composer = web.textViews.firstMatch
+        XCTAssertTrue(composer.exists, "OpenUI composer was not rendered")
+
+        XCTAssertFalse(web.buttons["Connect"].exists, "The desktop dashboard login must not be shown")
+        XCTAssertFalse(web.buttons["OpenCode"].exists)
+
+        let suggestion = web.buttons["Plan a project"]
+        XCTAssertTrue(suggestion.exists)
+        suggestion.tap()
+        XCTAssertEqual(composer.value as? String, "Plan a project")
+        let newChat = web.buttons.matching(NSPredicate(format: "label IN %@", ["+ New", "New chat"])).firstMatch
+        XCTAssertTrue(newChat.exists)
+        newChat.tap()
+        XCTAssertNotEqual(composer.value as? String, "Plan a project")
+
+        web.buttons["Add photos or files"].tap()
+        for label in ["Camera", "Photos", "Files"] {
+            XCTAssertTrue(web.buttons[label].waitForExistence(timeout: 5), "Missing attachment action: " + label)
+        }
+        web.buttons["Add photos or files"].tap()
+        web.buttons["Settings"].tap()
+        XCTAssertTrue(web.staticTexts["Providers are configured on your OMH runtime, never in this browser. Keys stay on your server."].waitForExistence(timeout: 10))
+        web.buttons["Done"].tap()
+
+        let tabs = ["Workspace", "Agents", "Tasks", "Memory", "Workflows", "Plugins", "Logs", "Schedules", "Skills"]
+        for name in tabs {
+            openTab(name, in: web)
+            XCTAssertTrue(web.staticTexts[name + " records"].waitForExistence(timeout: 15), "The runtime did not populate " + name)
+            XCTAssertFalse(web.staticTexts["Runtime unavailable"].exists)
+            if name == "Workspace" {
+                let refresh = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Refresh")).firstMatch
+                XCTAssertTrue(refresh.exists)
+                if !refresh.isHittable { web.swipeDown() }
+                refresh.tap()
+                XCTAssertTrue(web.staticTexts["Workspace records"].waitForExistence(timeout: 10))
+            }
+        }
+        openTab("Chat", in: web)
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+
+        app.buttons["Connection"].tap()
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 10))
+        app.buttons["Connect runtime"].tap()
+        fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
+        fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(app.webViews.firstMatch.textViews.firstMatch.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
+
+        app.buttons["Bridge"].tap()
+        XCTAssertTrue(app.navigationBars["MCP Bridge"].waitForExistence(timeout: 10))
+        fill(app.textFields["https://bridge.example/mcp"], "https://[::1]:4444/mcp")
+        fill(app.secureTextFields["Bridge access token"], "bridge-simulator-fixture-not-a-secret")
+        app.buttons["Connect and list tools"].tap()
+        let review = app.buttons["Review tool call"]
+        XCTAssertTrue(review.waitForExistence(timeout: 30), "HTTPS initialization or tool discovery failed")
+        if !review.isHittable { app.swipeUp() }
+        review.tap()
+        let approval = app.alerts["Allow this read-only call?"]
+        XCTAssertTrue(approval.waitForExistence(timeout: 10))
+        XCTAssertTrue(approval.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "omjb_status")).firstMatch.exists)
+        approval.buttons["Deny"].tap()
+        XCTAssertTrue(app.staticTexts["Denied. No call sent."].waitForExistence(timeout: 10))
+
+        review.tap()
+        XCTAssertTrue(approval.waitForExistence(timeout: 10))
+        approval.buttons["Allow once"].tap()
+        let result = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "read_only", "observations")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 30), "Expected the actual SQLite read-only result on screen")
+        let disconnect = app.buttons["Disconnect"]
+        if !disconnect.isHittable { app.swipeDown() }
+        disconnect.tap()
+        let connect = app.buttons["Connect and list tools"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        XCTAssertFalse(review.exists)
+        connect.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 30), "Stored credential did not reconnect to the bridge")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    private func openTab(_ name: String, in web: XCUIElement) {
+        let tab = web.buttons[name]
+        if !tab.isHittable {
+            let toggle = web.buttons["Toggle navigation"]
+            XCTAssertTrue(toggle.isHittable, "No visible way to open " + name)
+            toggle.tap()
+        }
+        XCTAssertTrue(tab.waitForExistence(timeout: 10), "Missing tab " + name)
+        if !tab.isHittable { web.swipeUp() }
+        tab.tap()
+    }
+
+    private func fill(_ field: XCUIElement, _ text: String) {
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(text)
     }
 }
