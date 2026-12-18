@@ -1,0 +1,42 @@
+name: OpenMind
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  OMHMCP:
+    path: Vendor/OMHMCP
+targets:
+  OpenMind:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: OMHMCP
+        product: OMHMCP
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.clean
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: OpenMind
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connect to your trusted local OpenMind runtime.
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+  OpenMindUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: OpenMind
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.clean.uitests
+schemes:
+  OpenMind:
+    build:
+      targets:
+        OpenMind: all
+        OpenMindUITests: [test]
+    test:
+      targets: [OpenMindUITests]

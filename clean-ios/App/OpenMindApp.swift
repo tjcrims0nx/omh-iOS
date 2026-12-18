@@ -1,0 +1,173 @@
+import SwiftUI
+import Security
+import WebKit
+import OMHMCP
+
+@main
+struct OpenMindApp: App {
+    var body: some Scene { WindowGroup { Workspace() } }
+}
+
+enum Keys {
+    static let service = "app.jackfruit686.openmind-harness.clean"
+    static func save(_ token: String, account: String) -> Bool {
+        let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                  kSecAttrService as String: service, kSecAttrAccount as String: account]
+        let data = Data(token.utf8)
+        let update = SecItemUpdate(key as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if update == errSecSuccess { return true }
+        if update != errSecItemNotFound { return false }
+        var insert = key
+        insert[kSecValueData as String] = data
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func get(_ account: String) -> String? {
+        let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service, kSecAttrAccount as String: account,
+            kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(key as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+private struct Runtime: Equatable {
+    let url: URL
+    let token: String
+    var port: Int { url.port ?? 443 }
+    func accepts(_ target: URL?) -> Bool {
+        guard let target else { return false }
+        return target.scheme == "https" && target.host?.lowercased() == url.host?.lowercased()
+            && (target.port ?? 443) == port && target.user == nil && target.password == nil
+    }
+    static func endpoint(_ text: String) -> URL? {
+        guard let u = URL(string: text), isValidEndpoint(u),
+              u.query == nil, u.fragment == nil, u.path.isEmpty || u.path == "/" else { return nil }
+        return u
+    }
+}
+
+private struct Workspace: View {
+    @AppStorage("runtimeAddress") private var address = ""
+    @State private var runtime: Runtime?
+    @State private var presentation = false
+    @State private var entry = ""
+    @State private var token = ""
+    @State private var issue: String?
+    @State private var loadIssue: String?
+    @State private var bridgeShowing = false
+    @State private var revision = UUID()
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let runtime {
+                    Dashboard(runtime: runtime) { loadIssue = $0 }.id(revision)
+                } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("OpenMind").font(.largeTitle.bold())
+                        Text("Connect your trusted Harness runtime to open the current workspace.")
+                        Button("Connect runtime") { configure() }.buttonStyle(.borderedProminent)
+                    }.padding()
+                }
+            }
+            .navigationTitle("OpenMind")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) { Button("Bridge") { bridgeShowing = true } }
+                ToolbarItem(placement: .navigationBarLeading) { Button("Connection") { configure() } }
+            }
+            .sheet(isPresented: $bridgeShowing) { BridgeView() }
+            .sheet(isPresented: $presentation) {
+                NavigationStack {
+                    Form {
+                        TextField("https://runtime.example", text: $entry)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        SecureField("Runtime access token", text: $token)
+                        if let issue { Text(issue).foregroundStyle(.red) }
+                        Button("Connect") { connect() }
+                        if runtime != nil { Button("Disconnect", role: .destructive) {
+                            address = ""; runtime = nil; revision = UUID(); presentation = false
+                        } }
+                    }.navigationTitle("Runtime connection")
+                }.onDisappear { token = "" }
+            }
+            .alert("Runtime unavailable", isPresented: Binding(get: { loadIssue != nil }, set: { if !$0 { loadIssue = nil } })) {
+                Button("Dismiss", role: .cancel) { loadIssue = nil }
+                Button("Retry") { loadIssue = nil; revision = UUID() }
+            } message: { Text(loadIssue ?? "") }
+            .onAppear {
+                if runtime == nil, let url = Runtime.endpoint(address),
+                   let token = Keys.get("runtime:" + url.absoluteString) {
+                    runtime = Runtime(url: url, token: token)
+                }
+            }
+        }
+    }
+
+    private func configure() { entry = address; token = ""; issue = nil; presentation = true }
+    private func connect() {
+        guard let url = Runtime.endpoint(entry.trimmingCharacters(in: .whitespacesAndNewlines)),
+              token.range(of: #"^[A-Za-z0-9_-]{32,128}$"#, options: .regularExpression) != nil else {
+            issue = "Enter a root HTTPS address and its runtime token."; return
+        }
+        guard Keys.save(token, account: "runtime:" + url.absoluteString) else {
+            issue = "Could not save the token in Keychain."; return
+        }
+        address = url.absoluteString
+        runtime = Runtime(url: url, token: token)
+        revision = UUID(); presentation = false
+    }
+}
+
+private struct Dashboard: UIViewRepresentable {
+    let runtime: Runtime
+    let issue: (String) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(runtime, issue) }
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.navigationDelegate = context.coordinator
+        web.load(URLRequest(url: runtime.url, cachePolicy: .reloadIgnoringLocalCacheData))
+        return web
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        web.stopLoading(); web.navigationDelegate = nil
+    }
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let runtime: Runtime
+        let issue: (String) -> Void
+        init(_ runtime: Runtime, _ issue: @escaping (String) -> Void) { self.runtime = runtime; self.issue = issue }
+        func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(action.targetFrame != nil && runtime.accepts(action.request.url) ? .allow : .cancel)
+        }
+        func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            decisionHandler(runtime.accepts(response.response.url) ? .allow : .cancel)
+        }
+        func webView(_ view: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            let p = challenge.protectionSpace
+            if p.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+                completionHandler(.performDefaultHandling, nil); return
+            }
+            guard p.authenticationMethod == NSURLAuthenticationMethodHTTPBasic,
+                  p.protocol == "https", p.host.lowercased() == runtime.url.host?.lowercased(),
+                  p.port == runtime.port, p.realm == "OpenMind Harness", challenge.previousFailureCount == 0 else {
+                completionHandler(.cancelAuthenticationChallenge, nil); return
+            }
+            completionHandler(.useCredential, URLCredential(user: "omh", password: runtime.token, persistence: .none))
+        }
+        func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            guard (error as NSError).code != NSURLErrorCancelled else { return }
+            Task { @MainActor in self.issue("Check the HTTPS address, trusted certificate and runtime token.") }
+        }
+    }
+}
