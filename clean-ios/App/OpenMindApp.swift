@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Security
 import WebKit
 import OMHMCP
@@ -122,6 +123,8 @@ private struct Workspace: View {
         }
     }
 
+    @Environment(\.scenePhase) private var scenePhase
+
     private func finishConnection() {
         guard let pendingRuntime else { return }
         self.pendingRuntime = nil
@@ -139,6 +142,18 @@ private struct Workspace: View {
             issue = "Could not save the token in Keychain."; return
         }
         runtimeField = nil
+        // A keyboard submit can leave the native text input session active
+        // after SwiftUI has cleared its focus binding.
+        if scenePhase == .active {
+            let activeWindows = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .filter { $0.activationState == .foregroundActive }
+                .flatMap(\.windows)
+            if let window = activeWindows.first(where: { $0.isKeyWindow }),
+               activeWindows.filter({ $0.isKeyWindow }).count == 1 {
+                window.endEditing(true)
+            }
+        }
         address = url.absoluteString
         pendingRuntime = Runtime(url: url, token: token)
         presentation = false
