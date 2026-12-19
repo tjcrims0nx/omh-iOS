@@ -58,21 +58,6 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(web.buttons["Connect"].exists, "The desktop dashboard login must not be shown")
         XCTAssertFalse(web.buttons["OpenCode"].exists)
 
-        let suggestion = web.buttons["Plan a project"]
-        XCTAssertTrue(suggestion.exists)
-        if !suggestion.isHittable { web.swipeUp() }
-        XCTAssertTrue(suggestion.isHittable, "Suggestion is not reachable on the mobile layout")
-        // Tap the onscreen box, not WebKit's accessibility activation point.
-        let frame = suggestion.frame
-        XCTAssertTrue(web.frame.contains(CGPoint(x: frame.midX, y: frame.midY)))
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
-        awaitComposer(composer, equals: "Plan a project", message: "Tapping the suggestion did not fill the composer", web: web)
-        let newChat = web.buttons.matching(NSPredicate(format: "label IN %@", ["+ New", "New chat"])).firstMatch
-        XCTAssertTrue(newChat.exists)
-        newChat.tap()
-        awaitComposer(composer, equals: "Message OpenMind Harness…", message: "New chat did not clear the composer", web: web)
-
         web.buttons["Add photos or files"].tap()
         for label in ["Camera", "Photos", "Files"] {
             XCTAssertTrue(web.buttons[label].waitForExistence(timeout: 5), "Missing attachment action: " + label)
@@ -107,7 +92,24 @@ final class WorkspaceTests: XCTestCase {
         fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
         fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
         submitRuntime(app)
-        XCTAssertTrue(app.webViews.firstMatch.textViews["Message composer"].waitForExistence(timeout: 30), "OpenUI failed to reconnect")
+        let reconnectedWeb = app.webViews.firstMatch
+        let reconnectedComposer = reconnectedWeb.textViews["Message composer"]
+        XCTAssertTrue(reconnectedComposer.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
+
+        let suggestion = reconnectedWeb.buttons["Plan a project"]
+        XCTAssertTrue(suggestion.exists)
+        if !suggestion.isHittable { reconnectedWeb.swipeUp() }
+        XCTAssertTrue(suggestion.isHittable, "Suggestion is not reachable on the mobile layout")
+        // Tap the onscreen box, not WebKit's accessibility activation point.
+        let frame = suggestion.frame
+        XCTAssertTrue(reconnectedWeb.frame.contains(CGPoint(x: frame.midX, y: frame.midY)))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        awaitComposer(reconnectedComposer, equals: "Plan a project", message: "Tapping the suggestion did not fill the composer", web: reconnectedWeb)
+        let newChat = reconnectedWeb.buttons.matching(NSPredicate(format: "label IN %@", ["+ New", "New chat"])).firstMatch
+        XCTAssertTrue(newChat.exists)
+        newChat.tap()
+        awaitComposer(reconnectedComposer, equals: "Message OpenMind Harness…", message: "New chat did not clear the composer", web: reconnectedWeb)
 
     }
 
