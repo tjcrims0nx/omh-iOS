@@ -14,7 +14,10 @@ cleanup() {
   local status=$?
   trap - EXIT
   if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
-  if (( status != 0 )) && [[ -f "$dir/server.log" ]]; then cat "$dir/server.log"; fi
+  if (( status != 0 )); then
+    if [[ -f "$dir/server.log" ]]; then cat "$dir/server.log"; fi
+    if [[ -f "$dir/observed.jsonl" ]]; then cat "$dir/observed.jsonl"; fi
+  fi
   rm -rf "$dir"
   exit "$status"
 }

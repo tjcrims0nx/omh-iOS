@@ -19,12 +19,13 @@ edit("App.tsx", [
     ("function sameOriginChat(){\n const host=window.location.hostname;\n return host==='127.0.0.1'||host==='localhost';\n}\n", ""),
     ("const local=sameOriginChat();", "const local=true; // Mobile HTTPS companion authenticates the web view."),
     ('''   <button onClick={()=>{setShowConnect(true);setTokenDraft('');}} className="settings-button">Connect</button>''', ""),
-    ('<RuntimeView view={view} token={token} local={local}', '<RuntimeView view={view} token={token} local={local} readOnlyCompanion'),
+    ('<RuntimeView view={view} token={token} local={local}', '<RuntimeView key={view} view={view} token={token} local={local} readOnlyCompanion'),
 ])
 edit("RuntimeView.tsx", [
     ("local:boolean; onConnect:", "local:boolean; readOnlyCompanion?:boolean; onConnect:"),
     ("function RuntimeView({view,token,local,onConnect}", "function RuntimeView({view,token,local,readOnlyCompanion=false,onConnect}"),
     ("if(!local)return actions;", "if(!local||readOnlyCompanion)return actions;"),
+    ('  {actionError&&<p role="alert">{actionError}</p>}', '  {actionError&&<p role="alert">{actionError}</p>}\n  {readOnlyCompanion&&state&&!loading&&!error&&<p role="status">{info.heading} loaded</p>}'),
     ("view==='Tasks'&&local&&", "view==='Tasks'&&local&&!readOnlyCompanion&&"),
     ("{local&&<div className=\"evidence-actions\">", "{local&&!readOnlyCompanion&&<div className=\"evidence-actions\">"),
     ("{local&&evidence.connected&&state.adminActionsAvailable&&", "{local&&!readOnlyCompanion&&evidence.connected&&state.adminActionsAvailable&&"),

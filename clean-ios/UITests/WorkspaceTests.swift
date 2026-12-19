@@ -36,7 +36,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Enter a root HTTPS address and its runtime token."].waitForExistence(timeout: 5))
     }
 
-    func testLiveOpenUIAndApprovedReadOnlyBridge() {
+    func testLiveOpenUINavigationAndReconnect() {
         let app = XCUIApplication()
         app.launch()
         app.buttons["Connection"].tap()
@@ -50,7 +50,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(dismissed, reason.exists ? reason.label : "The connection form did not dismiss")
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 30), "The real OpenUI WKWebView never showed up (runtime unavailable alert: \(app.alerts["Runtime unavailable"].exists))")
-        XCTAssertTrue(web.staticTexts["Keys stay on your server. Messages are sent only to the provider you select."].waitForExistence(timeout: 30))
+        XCTAssertTrue(web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30), "The OpenUI chat heading did not render")
         XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
         let composer = web.textViews.firstMatch
         XCTAssertTrue(composer.exists, "OpenUI composer was not rendered")
@@ -79,14 +79,14 @@ final class WorkspaceTests: XCTestCase {
         let tabs = ["Workspace", "Agents", "Tasks", "Memory", "Workflows", "Plugins", "Logs", "Schedules", "Skills"]
         for name in tabs {
             openTab(name, in: web)
-            XCTAssertTrue(web.staticTexts[name + " records"].waitForExistence(timeout: 15), "The runtime did not populate " + name)
+            XCTAssertTrue(web.staticTexts[name + " loaded"].waitForExistence(timeout: 15), "The runtime did not populate " + name)
             XCTAssertFalse(web.staticTexts["Runtime unavailable"].exists)
             if name == "Workspace" {
                 let refresh = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Refresh")).firstMatch
                 XCTAssertTrue(refresh.exists)
                 if !refresh.isHittable { web.swipeDown() }
                 refresh.tap()
-                XCTAssertTrue(web.staticTexts["Workspace records"].waitForExistence(timeout: 10))
+                XCTAssertTrue(web.staticTexts["Workspace loaded"].waitForExistence(timeout: 10))
             }
         }
         openTab("Chat", in: web)
@@ -101,11 +101,18 @@ final class WorkspaceTests: XCTestCase {
         submitRuntime(app)
         XCTAssertTrue(app.webViews.firstMatch.textViews.firstMatch.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
 
+    }
+
+    func testLiveBridgeDenialApprovalAndReconnect() {
+        let app = XCUIApplication()
+        app.launch()
         app.buttons["Bridge"].tap()
         XCTAssertTrue(app.navigationBars["MCP Bridge"].waitForExistence(timeout: 10))
         fill(app.textFields["https://bridge.example/mcp"], "https://[::1]:4444/mcp")
         fill(app.secureTextFields["Bridge access token"], "bridge-simulator-fixture-not-a-secret")
-        app.buttons["Connect and list tools"].tap()
+        let go = app.keyboards.buttons["Go"]
+        if go.isHittable { go.tap() }
+        else { app.buttons["Connect and list tools"].tap() }
         let review = app.buttons["Review tool call"]
         XCTAssertTrue(review.waitForExistence(timeout: 30), "HTTPS initialization or tool discovery failed")
         if !review.isHittable { app.swipeUp() }
@@ -130,7 +137,7 @@ final class WorkspaceTests: XCTestCase {
         connect.tap()
         XCTAssertTrue(review.waitForExistence(timeout: 30), "Stored credential did not reconnect to the bridge")
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 10))
     }
 
     private func openTab(_ name: String, in web: XCUIElement) {
