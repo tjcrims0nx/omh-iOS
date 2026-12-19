@@ -18,6 +18,8 @@ cleanup() {
   if (( status != 0 )); then
     if [[ -f "$dir/server.log" ]]; then cat "$dir/server.log"; fi
     if [[ -f "$dir/observed.jsonl" ]]; then cat "$dir/observed.jsonl"; fi
+    xcrun simctl spawn "$sim" log show --last 25m --style compact \
+      --predicate 'subsystem == "app.jackfruit686.openmind-harness.clean" AND category == "TouchProbe"' || true
   fi
   rm -rf "$dir"
   exit "$status"

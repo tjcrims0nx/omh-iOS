@@ -145,6 +145,22 @@ private struct Workspace: View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+private final class FixtureTouchWebView: WKWebView {
+    private let touchLog = Logger(subsystem: "app.jackfruit686.openmind-harness.clean", category: "TouchProbe")
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let target = super.hitTest(point, with: event)
+        // The synthetic fixture logs only actual UIKit hit testing, never content.
+        if event?.type == .touches, bounds.contains(point) {
+            let view = target.map { String(describing: type(of: $0)) } ?? "none"
+            touchLog.notice("UIKit touch x=\(Int(point.x), privacy: .public) y=\(Int(point.y), privacy: .public) target=\(view, privacy: .public)")
+        }
+        return target
+    }
+}
+#endif
+
 private struct Dashboard: UIViewRepresentable {
     let runtime: Runtime
     let issue: (String) -> Void
@@ -204,7 +220,17 @@ private struct Dashboard: UIViewRepresentable {
             configuration.userContentController.addUserScript(script)
         }
         #endif
-        let web = WKWebView(frame: .zero, configuration: configuration)
+        let web: WKWebView
+        #if DEBUG && targetEnvironment(simulator)
+        if runtime.url.absoluteString == "https://[::1]:4443",
+           ProcessInfo.processInfo.arguments.contains("-OMHInspectSimulatorComposer") {
+            web = FixtureTouchWebView(frame: .zero, configuration: configuration)
+        } else {
+            web = WKWebView(frame: .zero, configuration: configuration)
+        }
+        #else
+        web = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         web.navigationDelegate = context.coordinator
         web.load(URLRequest(url: runtime.url, cachePolicy: .reloadIgnoringLocalCacheData))
         return web
