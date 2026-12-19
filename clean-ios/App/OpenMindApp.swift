@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 import Security
 import WebKit
 import OMHMCP
@@ -66,8 +65,6 @@ private struct Workspace: View {
     @State private var pendingRuntime: Runtime?
     @State private var presentation = false
     @State private var setupInWorkspace = false
-    @State private var softwareKeyboardVisible = false
-    @State private var connectWhenKeyboardHides = false
     @State private var entry = ""
     @State private var token = ""
     @State private var issue: String?
@@ -109,15 +106,6 @@ private struct Workspace: View {
                 Button("Dismiss", role: .cancel) { loadIssue = nil }
                 Button("Retry") { loadIssue = nil; revision = UUID() }
             } message: { Text(loadIssue ?? "") }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                softwareKeyboardVisible = true
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-                softwareKeyboardVisible = false
-                guard connectWhenKeyboardHides else { return }
-                connectWhenKeyboardHides = false
-                completeConnectionPresentation()
-            }
             .onAppear {
                 if runtime == nil, let url = Runtime.endpoint(address),
                    let token = Keys.get("runtime:" + url.absoluteString) {
@@ -139,10 +127,11 @@ private struct Workspace: View {
             TextField("https://runtime.example", text: $entry)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                 .focused($runtimeField, equals: .address)
+                .submitLabel(.done).onSubmit { runtimeField = nil }
             SecureField("Runtime access token", text: $token)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .focused($runtimeField, equals: .token)
-                .submitLabel(.go).onSubmit { connect(fromKeyboard: true) }
+                .submitLabel(.done).onSubmit { runtimeField = nil }
             if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
             Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
             if runtime != nil { Button("Disconnect", role: .destructive) {
@@ -161,8 +150,7 @@ private struct Workspace: View {
         issue = nil
         setupInWorkspace = false
     }
-    private func connect(fromKeyboard: Bool = false) {
-        guard !connectWhenKeyboardHides else { return }
+    private func connect() {
         guard let url = Runtime.endpoint(entry.trimmingCharacters(in: .whitespacesAndNewlines)),
               token.range(of: #"^[A-Za-z0-9_-]{32,128}$"#, options: .regularExpression) != nil else {
             issue = "Enter a root HTTPS address and its runtime token."; return
@@ -170,16 +158,9 @@ private struct Workspace: View {
         guard Keys.save(token, account: "runtime:" + url.absoluteString) else {
             issue = "Could not save the token in Keychain."; return
         }
+        runtimeField = nil
         address = url.absoluteString
         pendingRuntime = Runtime(url: url, token: token)
-        // Keep the workspace unchanged until a keyboard-originated Go action
-        // has released its native interaction surface.
-        connectWhenKeyboardHides = fromKeyboard && softwareKeyboardVisible
-        runtimeField = nil
-        if !connectWhenKeyboardHides { completeConnectionPresentation() }
-    }
-
-    private func completeConnectionPresentation() {
         if setupInWorkspace {
             closeSetup()
             finishConnection()

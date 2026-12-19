@@ -302,13 +302,17 @@ final class WorkspaceTests: XCTestCase {
     }
 
     private func submitRuntime(_ app: XCUIApplication) {
-        let submit = app.buttons["runtime-connect-submit"]
-        let go = app.keyboards.buttons["Go"]
-        if go.isHittable { go.tap() }
-        else {
-            XCTAssertTrue(submit.isHittable, "Runtime Connect button not reachable")
-            submit.tap()
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let done = keyboard.buttons["Done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 10), "Expected Done on the runtime keyboard")
+            done.tap()
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done must dismiss the runtime keyboard")
+            XCTAssertTrue(app.navigationBars["Runtime connection"].exists, "Done must not submit the connection")
         }
+        let submit = app.buttons["runtime-connect-submit"]
+        XCTAssertTrue(submit.isHittable, "Connect must be reachable after Done")
+        submit.tap()
     }
 
     private func tapVisible(_ element: XCUIElement, in web: XCUIElement, app: XCUIApplication) {
