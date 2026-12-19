@@ -91,23 +91,26 @@ private struct Workspace: View {
                 ToolbarItem(placement: .navigationBarLeading) { Button("Connection") { configure() } }
             }
             .sheet(isPresented: $bridgeShowing) { BridgeView() }
-            .sheet(isPresented: $presentation, onDismiss: finishConnection) {
-                NavigationStack {
-                    Form {
-                        TextField("https://runtime.example", text: $entry)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                            .focused($runtimeField, equals: .address)
-                        SecureField("Runtime access token", text: $token)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($runtimeField, equals: .token)
-                            .submitLabel(.go).onSubmit(connect)
-                        if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
-                        Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
-                        if runtime != nil { Button("Disconnect", role: .destructive) {
-                            address = ""; runtime = nil; revision = UUID(); presentation = false
-                        } }
-                    }.navigationTitle("Runtime connection")
-                }.onDisappear { token = "" }
+            .navigationDestination(isPresented: $presentation) {
+                Form {
+                    TextField("https://runtime.example", text: $entry)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        .focused($runtimeField, equals: .address)
+                    SecureField("Runtime access token", text: $token)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .focused($runtimeField, equals: .token)
+                        .submitLabel(.go).onSubmit(connect)
+                    if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
+                    Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
+                    if runtime != nil { Button("Disconnect", role: .destructive) {
+                        address = ""; runtime = nil; revision = UUID(); presentation = false
+                    } }
+                }.navigationTitle("Runtime connection")
+                .onDisappear {
+                    runtimeField = nil
+                    token = ""
+                    finishConnection()
+                }
             }
             .alert("Runtime unavailable", isPresented: Binding(get: { loadIssue != nil }, set: { if !$0 { loadIssue = nil } })) {
                 Button("Dismiss", role: .cancel) { loadIssue = nil }
@@ -125,7 +128,7 @@ private struct Workspace: View {
     private func finishConnection() {
         guard let pendingRuntime else { return }
         self.pendingRuntime = nil
-        // Mount the new web view only after the native form is dismissed.
+        // Mount the new web view only after leaving the native connection screen.
         runtime = pendingRuntime
         revision = UUID()
     }
