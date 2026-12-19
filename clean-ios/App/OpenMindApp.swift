@@ -130,12 +130,14 @@ private struct Workspace: View {
                 .textContentType(UIDevice.current.userInterfaceIdiom == .phone ? .URL : nil)
                 .focused($runtimeField, equals: .address)
                 .submitLabel(.done).onSubmit { runtimeField = nil }
-            SecureField("Runtime access token", text: $token)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                // This is an opaque API token, not a saved website password.
-                .textContentType(UIDevice.current.userInterfaceIdiom == .phone ? UITextContentType(rawValue: "") : nil)
-                .focused($runtimeField, equals: .token)
-                .submitLabel(.done).onSubmit { runtimeField = nil }
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                RuntimeTokenField(token: $token)
+            } else {
+                SecureField("Runtime access token", text: $token)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($runtimeField, equals: .token)
+                    .submitLabel(.done).onSubmit { runtimeField = nil }
+            }
             if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
             Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
             if runtime != nil { Button("Disconnect", role: .destructive) {
@@ -163,6 +165,9 @@ private struct Workspace: View {
             issue = "Could not save the token in Keychain."; return
         }
         runtimeField = nil
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         address = url.absoluteString
         pendingRuntime = Runtime(url: url, token: token)
         if setupInWorkspace {
@@ -170,6 +175,53 @@ private struct Workspace: View {
             finishConnection()
         } else {
             presentation = false
+        }
+    }
+}
+
+// iPhone enters the token in UIKit so Done resigns the actual secure
+// input before SwiftUI replaces the setup form with the workspace.
+private struct RuntimeTokenField: UIViewRepresentable {
+    @Binding var token: String
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = "Runtime access token"
+        field.accessibilityLabel = "Runtime access token"
+        field.isSecureTextEntry = true
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.keyboardType = .asciiCapable
+        field.returnKeyType = .done
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.token = $token
+        if field.text != token { field.text = token }
+    }
+
+    static func dismantleUIView(_ field: UITextField, coordinator: Coordinator) {
+        field.resignFirstResponder()
+        field.delegate = nil
+        field.text = nil
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(token: $token) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var token: Binding<String>
+        init(token: Binding<String>) { self.token = token }
+
+        @objc func textChanged(_ sender: UITextField) { token.wrappedValue = sender.text ?? "" }
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            textField.resignFirstResponder()
+            return false
         }
     }
 }
