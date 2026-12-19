@@ -154,7 +154,7 @@ private struct Dashboard: UIViewRepresentable {
                 marker.style.cssText = 'position:fixed;left:1px;top:1px;pointer-events:none;font-size:1px';
                 document.body.appendChild(marker);
                 let clicks = 0, pointerUps = 0, fileClicks = 0, fileUps = 0, fileDowns = 0;
-                let fileTarget = 'none';
+                let fileTarget = 'none', lastDocumentEvent = 'none';
                 const buttonSelector = 'button[aria-label="Add photos or files"]';
                 const update = () => {
                     const input = document.getElementById('message');
@@ -167,12 +167,13 @@ private struct Dashboard: UIViewRepresentable {
                     const panel = document.getElementById('omh-ios-file-menu');
                     marker.textContent = 'Simulator draft: ' + status + '; clicks: ' + clicks + '; pointer releases: ' + pointerUps +
                         '; attachment click/up/down: ' + [fileClicks,fileUps,fileDowns].join('/') +
-                        '; target: ' + fileTarget + '; center hit: ' + centerHit +
+                        '; target: ' + fileTarget + '; document event: ' + lastDocumentEvent + '; center hit: ' + centerHit +
                         '; expanded: ' + (button?.getAttribute('aria-expanded') ?? 'missing') +
                         '; disabled: ' + Boolean(button?.disabled) + '; menu: ' + Boolean(panel?.getClientRects().length);
                 };
                 for (const type of ['click', 'pointerup', 'pointerdown']) {
                     document.addEventListener(type, event => {
+                        lastDocumentEvent = type + ':' + (event.target.closest?.(buttonSelector) ? 'attachment' : event.target.tagName || 'unknown');
                         if (event.target.closest?.('[aria-label="Prompt suggestions"] button')) {
                             if (type === 'click') clicks++; else if (type === 'pointerup') pointerUps++;
                         }
