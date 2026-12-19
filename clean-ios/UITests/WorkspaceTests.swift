@@ -40,8 +40,13 @@ final class WorkspaceTests: XCTestCase {
     func testLiveOpenUIAttachmentMenu() {
         let app = XCUIApplication()
         let web = launchRuntime(app)
-        let menu = web.buttons["Add photos or files"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        // WKWebView may expose a real HTML summary as a disclosure or as an
+        // "other" element. Find its accessible name without assuming a button role.
+        let menu = web.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Add photos or files")).firstMatch
+        let found = menu.waitForExistence(timeout: 15)
+        if !found { attachOpenUI(web) }
+        XCTAssertTrue(found, "The named attachment disclosure was not exposed")
         XCTAssertTrue(menu.isHittable)
         tapVisible(menu, in: web, app: app)
         let actions = ["Camera", "Photos", "Files"].map { web.buttons[$0] }
