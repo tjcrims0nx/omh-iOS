@@ -51,6 +51,7 @@ import hashlib, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 events = [json.loads(line) for line in (root / "observed.jsonl").read_text().splitlines()]
 assert {"/assets", "/api/chat", "/api/state"} <= {e["route"] for e in events if e["kind"] == "openui"}, events
+assert sum(e.get("route") == "/api/state" for e in events if e["kind"] == "openui") >= 10, events
 assert [e for e in events if e["kind"] == "mcp-status"] == [
     {"kind": "mcp-status", "configured": True, "runs": 2, "observations": 3, "read_only": True}
 ], events

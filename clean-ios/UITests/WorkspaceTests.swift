@@ -52,7 +52,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(web.waitForExistence(timeout: 30), "The real OpenUI WKWebView never showed up (runtime unavailable alert: \(app.alerts["Runtime unavailable"].exists))")
         XCTAssertTrue(web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30), "The OpenUI chat heading did not render")
         XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
-        let composer = web.textViews.firstMatch
+        let composer = web.textViews["Message composer"]
         XCTAssertTrue(composer.exists, "OpenUI composer was not rendered")
 
         XCTAssertFalse(web.buttons["Connect"].exists, "The desktop dashboard login must not be shown")
@@ -60,12 +60,16 @@ final class WorkspaceTests: XCTestCase {
 
         let suggestion = web.buttons["Plan a project"]
         XCTAssertTrue(suggestion.exists)
+        if !suggestion.isHittable { web.swipeUp() }
+        XCTAssertTrue(suggestion.isHittable, "Suggestion is not reachable on the mobile layout")
         suggestion.tap()
-        XCTAssertEqual(composer.value as? String, "Plan a project")
+        awaitElement(composer, predicate: NSPredicate(format: "value == %@", "Plan a project"),
+                     message: "Tapping the suggestion did not fill the composer", web: web)
         let newChat = web.buttons.matching(NSPredicate(format: "label IN %@", ["+ New", "New chat"])).firstMatch
         XCTAssertTrue(newChat.exists)
         newChat.tap()
-        XCTAssertNotEqual(composer.value as? String, "Plan a project")
+        awaitElement(composer, predicate: NSPredicate(format: "value == %@", "Message OpenMind Harness…"),
+                     message: "New chat did not clear the composer", web: web)
 
         web.buttons["Add photos or files"].tap()
         for label in ["Camera", "Photos", "Files"] {
@@ -79,14 +83,16 @@ final class WorkspaceTests: XCTestCase {
         let tabs = ["Workspace", "Agents", "Tasks", "Memory", "Workflows", "Plugins", "Logs", "Schedules", "Skills"]
         for name in tabs {
             openTab(name, in: web)
-            XCTAssertTrue(web.staticTexts[name + " loaded"].waitForExistence(timeout: 15), "The runtime did not populate " + name)
+            let refresh = web.buttons["Refresh " + name]
+            awaitElement(refresh, predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                         message: "The runtime did not populate " + name, web: web)
             XCTAssertFalse(web.staticTexts["Runtime unavailable"].exists)
             if name == "Workspace" {
-                let refresh = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Refresh")).firstMatch
-                XCTAssertTrue(refresh.exists)
                 if !refresh.isHittable { web.swipeDown() }
+                XCTAssertTrue(refresh.isHittable)
                 refresh.tap()
-                XCTAssertTrue(web.staticTexts["Workspace loaded"].waitForExistence(timeout: 10))
+                awaitElement(refresh, predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                             message: "Workspace did not recover from refresh", web: web)
             }
         }
         openTab("Chat", in: web)
@@ -99,7 +105,7 @@ final class WorkspaceTests: XCTestCase {
         fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
         fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
         submitRuntime(app)
-        XCTAssertTrue(app.webViews.firstMatch.textViews.firstMatch.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
+        XCTAssertTrue(app.webViews.firstMatch.textViews["Message composer"].waitForExistence(timeout: 30), "OpenUI failed to reconnect")
 
     }
 
@@ -138,6 +144,19 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(review.waitForExistence(timeout: 30), "Stored credential did not reconnect to the bridge")
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 10))
+    }
+
+    private func awaitElement(_ element: XCUIElement, predicate: NSPredicate, message: String, web: XCUIElement) {
+        let waiter = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        let result = XCTWaiter.wait(for: [waiter], timeout: 15)
+        if result != .completed {
+            // These tests only use a disposable runtime with synthetic records and no provider keys.
+            let snapshot = XCTAttachment(string: web.debugDescription)
+            snapshot.name = "OpenUI accessibility tree at failure"
+            snapshot.lifetime = .keepAlways
+            add(snapshot)
+        }
+        XCTAssertEqual(result, .completed, message)
     }
 
     private func openTab(_ name: String, in web: XCUIElement) {

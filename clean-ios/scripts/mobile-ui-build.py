@@ -16,6 +16,7 @@ def edit(file, changes):
 # The iOS host authenticates with Basic at the same-origin companion over TLS,
 # not with the desktop web console's second, Bearer-token login.
 edit("App.tsx", [
+    ('<textarea id="message"', '<textarea id="message" aria-label="Message composer"'),
     ("function sameOriginChat(){\n const host=window.location.hostname;\n return host==='127.0.0.1'||host==='localhost';\n}\n", ""),
     ("const local=sameOriginChat();", "const local=true; // Mobile HTTPS companion authenticates the web view."),
     ('''   <button onClick={()=>{setShowConnect(true);setTokenDraft('');}} className="settings-button">Connect</button>''', ""),
@@ -25,7 +26,7 @@ edit("RuntimeView.tsx", [
     ("local:boolean; onConnect:", "local:boolean; readOnlyCompanion?:boolean; onConnect:"),
     ("function RuntimeView({view,token,local,onConnect}", "function RuntimeView({view,token,local,readOnlyCompanion=false,onConnect}"),
     ("if(!local)return actions;", "if(!local||readOnlyCompanion)return actions;"),
-    ('  {actionError&&<p role="alert">{actionError}</p>}', '  {actionError&&<p role="alert">{actionError}</p>}\n  {readOnlyCompanion&&state&&!loading&&!error&&<p role="status">{info.heading} loaded</p>}'),
+    ('className="runtime-refresh" disabled={loading}', 'className="runtime-refresh" aria-label={readOnlyCompanion?(loading?"Refreshing ":state&&!error?"Refresh ":"Retry ")+info.heading:undefined} disabled={loading}'),
     ("view==='Tasks'&&local&&", "view==='Tasks'&&local&&!readOnlyCompanion&&"),
     ("{local&&<div className=\"evidence-actions\">", "{local&&!readOnlyCompanion&&<div className=\"evidence-actions\">"),
     ("{local&&evidence.connected&&state.adminActionsAvailable&&", "{local&&!readOnlyCompanion&&evidence.connected&&state.adminActionsAvailable&&"),
