@@ -17,6 +17,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Verify app source matches the green simulator build
+        shell: bash
+        run: |
+          set -euo pipefail
+          verified="ce9ab2f1f1c10b103adb4890901e9d4088ecc671"
+          test "$(git rev-parse HEAD^)" = "$verified"
+          test "$(git rev-parse HEAD:clean-ios)" = "$(git rev-parse "$verified:clean-ios")"
+          printf '%s\n' "$verified" > "$RUNNER_TEMP/verified-ios-source.txt"
+          echo "Verified unchanged app source from simulator run 50536539274: $verified"
       - name: Archive for physical iOS devices without signing
         shell: bash
         run: |
@@ -79,6 +89,7 @@ jobs:
           PY
           (cd "$output" && shasum -a 256 OpenMind-unsigned.ipa > SHA256SUMS)
           cat "$output/SHA256SUMS"
+          cp "$RUNNER_TEMP/verified-ios-source.txt" "$output/SOURCE-COMMIT.txt"
       - name: Keep the unsigned test IPA for download
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
