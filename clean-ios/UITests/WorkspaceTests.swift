@@ -43,7 +43,7 @@ final class WorkspaceTests: XCTestCase {
         // WKWebView may expose a real HTML summary as a disclosure or as an
         // "other" element. Find its accessible name without assuming a button role.
         let menu = web.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "Add photos or files")).firstMatch
+            NSPredicate(format: "label IN %@", ["Add photos or files", "Add photos or files, +"])).firstMatch
         let found = menu.waitForExistence(timeout: 15)
         if !found { attachOpenUI(web) }
         XCTAssertTrue(found, "The named attachment disclosure was not exposed")
@@ -134,7 +134,9 @@ final class WorkspaceTests: XCTestCase {
         }
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15), "The connection keyboard still covers the workspace")
         XCTAssertTrue(web.waitForExistence(timeout: 30), "The OpenUI WKWebView did not show up")
-        XCTAssertTrue(web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30))
+        let headingReady = web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30)
+        if !headingReady { attachOpenUI(web) }
+        XCTAssertTrue(headingReady, "OpenUI loaded without its workspace heading")
         XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
         XCTAssertTrue(web.textViews["Message composer"].exists)
         XCTAssertFalse(web.buttons["Connect"].exists, "The desktop dashboard login must not be shown")
@@ -173,8 +175,12 @@ final class WorkspaceTests: XCTestCase {
         let connect = app.buttons["Connect and list tools"]
         XCTAssertTrue(connect.waitForExistence(timeout: 10))
         XCTAssertFalse(review.exists)
+        if !connect.isHittable { app.swipeDown() }
+        XCTAssertTrue(connect.isHittable, "Reconnect button is not reachable")
         connect.tap()
-        XCTAssertTrue(review.waitForExistence(timeout: 30), "Stored credential did not reconnect to the bridge")
+        let reconnected = review.waitForExistence(timeout: 30)
+        if !reconnected { attachOpenUI(app) }
+        XCTAssertTrue(reconnected, "Stored credential did not reconnect to the bridge")
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 10))
     }
