@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Security
 import WebKit
 import OMHMCP
@@ -71,6 +72,8 @@ private struct Workspace: View {
     @State private var loadIssue: String?
     @State private var bridgeShowing = false
     @State private var revision = UUID()
+    @State private var workspaceNavigationID = UUID()
+    @State private var hasOpenedRuntime = false
 
     var body: some View {
         NavigationStack {
@@ -109,16 +112,24 @@ private struct Workspace: View {
             .onAppear {
                 if runtime == nil, let url = Runtime.endpoint(address),
                    let token = Keys.get("runtime:" + url.absoluteString) {
+                    hasOpenedRuntime = true
                     runtime = Runtime(url: url, token: token)
                 }
             }
         }
+        .id(workspaceNavigationID)
     }
 
     private func finishConnection() {
         guard let pendingRuntime else { return }
         self.pendingRuntime = nil
-        // Mount the new web view only after the native form is dismissed.
+        // On iPhone, start the first web workspace with a fresh navigation
+        // container rather than reusing the one that hosted native text input.
+        // Keep the existing container on reconnect and on iPad.
+        if UIDevice.current.userInterfaceIdiom == .phone && !hasOpenedRuntime {
+            workspaceNavigationID = UUID()
+        }
+        hasOpenedRuntime = true
         runtime = pendingRuntime
         revision = UUID()
     }
