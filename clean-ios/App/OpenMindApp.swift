@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Security
 import WebKit
 import OMHMCP
@@ -126,10 +127,13 @@ private struct Workspace: View {
         Form {
             TextField("https://runtime.example", text: $entry)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                .textContentType(UIDevice.current.userInterfaceIdiom == .phone ? .URL : nil)
                 .focused($runtimeField, equals: .address)
                 .submitLabel(.done).onSubmit { runtimeField = nil }
             SecureField("Runtime access token", text: $token)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
+                // This is an opaque API token, not a saved website password.
+                .textContentType(UIDevice.current.userInterfaceIdiom == .phone ? UITextContentType(rawValue: "") : nil)
                 .focused($runtimeField, equals: .token)
                 .submitLabel(.done).onSubmit { runtimeField = nil }
             if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
