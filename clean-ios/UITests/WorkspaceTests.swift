@@ -54,11 +54,13 @@ final class WorkspaceTests: XCTestCase {
         app.buttons["Connect runtime"].tap()
         fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
         fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
-        let done = app.buttons["runtime-keyboard-done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 10), "Expected a visible keyboard dismiss control")
-        done.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15))
-        app.buttons["runtime-connect-submit"].tap()
+        let connect = app.buttons["runtime-connect-submit"]
+        XCTAssertTrue(connect.isHittable, "The visible Connect button must be reachable with the keyboard shown")
+        connect.tap()
+        XCTAssertTrue(app.navigationBars["Runtime connection"].waitForNonExistence(timeout: 15),
+                      "Tapping Connect did not dismiss the connection form")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15),
+                      "The connection keyboard still covers the workspace")
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.textViews["Message composer"].waitForExistence(timeout: 30))
         verifyAttachmentMenu(in: web)

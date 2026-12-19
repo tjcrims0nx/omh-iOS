@@ -107,13 +107,6 @@ private struct Workspace: View {
                             address = ""; runtime = nil; revision = UUID(); presentation = false
                         } }
                     }.navigationTitle("Runtime connection")
-                        .toolbar {
-                            ToolbarItemGroup(placement: .keyboard) {
-                                Spacer()
-                                Button("Done typing") { runtimeField = nil }
-                                    .accessibilityIdentifier("runtime-keyboard-done")
-                            }
-                        }
                 }.onDisappear { token = "" }
             }
             .alert("Runtime unavailable", isPresented: Binding(get: { loadIssue != nil }, set: { if !$0 { loadIssue = nil } })) {
