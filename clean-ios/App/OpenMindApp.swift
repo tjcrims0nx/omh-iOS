@@ -62,6 +62,7 @@ private struct Workspace: View {
     @FocusState private var runtimeField: RuntimeField?
     @AppStorage("runtimeAddress") private var address = ""
     @State private var runtime: Runtime?
+    @State private var pendingRuntime: Runtime?
     @State private var presentation = false
     @State private var entry = ""
     @State private var token = ""
@@ -90,7 +91,7 @@ private struct Workspace: View {
                 ToolbarItem(placement: .navigationBarLeading) { Button("Connection") { configure() } }
             }
             .sheet(isPresented: $bridgeShowing) { BridgeView() }
-            .sheet(isPresented: $presentation) {
+            .sheet(isPresented: $presentation, onDismiss: finishConnection) {
                 NavigationStack {
                     Form {
                         TextField("https://runtime.example", text: $entry)
@@ -121,6 +122,13 @@ private struct Workspace: View {
         }
     }
 
+    private func finishConnection() {
+        guard let pendingRuntime else { return }
+        self.pendingRuntime = nil
+        // Mount the new web view only after the native form is dismissed.
+        runtime = pendingRuntime
+        revision = UUID()
+    }
     private func configure() { entry = address; token = ""; issue = nil; presentation = true }
     private func connect() {
         guard let url = Runtime.endpoint(entry.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -132,8 +140,8 @@ private struct Workspace: View {
         }
         runtimeField = nil
         address = url.absoluteString
-        runtime = Runtime(url: url, token: token)
-        revision = UUID(); presentation = false
+        pendingRuntime = Runtime(url: url, token: token)
+        presentation = false
     }
 }
 

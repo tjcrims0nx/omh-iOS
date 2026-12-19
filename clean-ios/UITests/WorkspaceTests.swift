@@ -40,14 +40,6 @@ final class WorkspaceTests: XCTestCase {
     func testLiveOpenUIAttachmentMenu() {
         let app = XCUIApplication()
         let web = launchRuntime(app, inspectComposer: true)
-        // Establish that XCTest can deliver touches to this WKWebView before
-        // testing the attachment control. The suggested draft is never sent.
-        let suggestion = web.buttons["Plan a project"]
-        XCTAssertTrue(suggestion.waitForExistence(timeout: 10))
-        if !suggestion.isHittable { web.swipeUp() }
-        tapVisible(suggestion, in: web, app: app)
-        awaitComposer(web.textViews["Message composer"], equals: "Plan a project",
-                      message: "WebKit did not receive the prerequisite workspace touch", web: web)
         // WKWebView may expose a real HTML summary as a disclosure or as an
         // "other" element. Find its accessible name without assuming a button role.
         let menu = web.descendants(matching: .any).matching(

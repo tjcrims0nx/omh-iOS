@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Simulator fixture setup failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 cd "$(dirname "$0")/.."
 sim="${1:?iOS simulator UDID required}"
 harness="${2:?Pinned Harness checkout required}"
