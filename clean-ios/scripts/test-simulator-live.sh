@@ -40,12 +40,12 @@ openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -
 xcrun simctl keychain "$sim" add-root-cert "$dir/ca.crt"
 node companion/simulator-e2e.mjs "$harness" "$bridge" "$dir" "$(command -v python3)" >"$dir/server.log" 2>&1 &
 server_pid=$!
-for _ in {1..30}; do
+for _ in {1..60}; do
   [[ ! -f "$dir/ready" ]] || break
   kill -0 "$server_pid"
   sleep 1
 done
-test -f "$dir/ready"
+if [[ ! -f "$dir/ready" ]]; then echo "The HTTPS simulator fixture did not start within 60 seconds" >&2; exit 1; fi
 [[ $(curl --noproxy '*' --globoff -sS --cacert "$dir/ca.crt" -o /dev/null -w '%{http_code}' https://[::1]:4443/) == 401 ]]
 [[ $(curl --noproxy '*' --globoff -sS --cacert "$dir/ca.crt" -o /dev/null -w '%{http_code}' -X POST https://[::1]:4444/mcp) == 401 ]]
 bash scripts/test-ios.sh "platform=iOS Simulator,id=$sim"

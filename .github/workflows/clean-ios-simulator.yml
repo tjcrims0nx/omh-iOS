@@ -85,3 +85,38 @@ jobs:
           path: ${{ runner.temp }}/OpenMind.xcresult
           if-no-files-found: ignore
           retention-days: 5
+      - name: Export named simulator screenshots (synthetic fixture only)
+        if: always()
+        run: |
+          test -d "$RUNNER_TEMP/OpenMind.xcresult" || exit 0
+          out="$RUNNER_TEMP/ios-attachments"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/OpenMind.xcresult" --output-path "$out"
+          python3 - "$out" "$RUNNER_TEMP/ios-screenshots" <<'PY'
+          import json, re, shutil, sys
+          from pathlib import Path
+          raw, target = map(Path, sys.argv[1:])
+          target.mkdir(exist_ok=True)
+          manifest = json.loads((raw / "manifest.json").read_text())
+          for test in manifest:
+              for item in test.get("attachments", []):
+                  file = raw / Path(item["exportedFileName"]).name
+                  if file.suffix.lower() not in {".png", ".jpg", ".jpeg"} or not file.is_file():
+                      continue
+                  name = str(item.get("suggestedHumanReadableName") or file.stem)
+                  name = re.sub(r"[^a-zA-Z0-9_.-]+", "-", Path(name).stem).strip("-.")
+                  dst = target / f"{name[:130]}{file.suffix}"
+                  if dst.exists():
+                      dst = target / f"{name[:100]}-{file.stem}{file.suffix}"
+                  shutil.copyfile(file, dst)
+                  print(dst.name)
+          if not any(target.iterdir()):
+              print("No screenshot attachments were recorded")
+          PY
+      - name: Save screenshot images
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clean-ios-${{ matrix.device }}-screenshots
+          path: ${{ runner.temp }}/ios-screenshots
+          if-no-files-found: ignore
+          retention-days: 7

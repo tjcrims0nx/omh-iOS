@@ -64,6 +64,7 @@ private struct Workspace: View {
     @State private var runtime: Runtime?
     @State private var pendingRuntime: Runtime?
     @State private var presentation = false
+    @State private var setupInWorkspace = false
     @State private var entry = ""
     @State private var token = ""
     @State private var issue: String?
@@ -74,7 +75,9 @@ private struct Workspace: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let runtime {
+                if setupInWorkspace {
+                    connectionForm
+                } else if let runtime {
                     Dashboard(runtime: runtime) { loadIssue = $0 }.id(revision)
                 } else {
                     VStack(alignment: .leading, spacing: 14) {
@@ -84,29 +87,19 @@ private struct Workspace: View {
                     }.padding()
                 }
             }
-            .navigationTitle("OpenMind")
+            .navigationTitle(setupInWorkspace ? "Runtime connection" : "OpenMind")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) { Button("Bridge") { bridgeShowing = true } }
-                ToolbarItem(placement: .navigationBarLeading) { Button("Connection") { configure() } }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if setupInWorkspace { Button("Cancel") { closeSetup() } }
+                    else { Button("Connection") { configure() } }
+                }
             }
             .sheet(isPresented: $bridgeShowing) { BridgeView() }
             .sheet(isPresented: $presentation, onDismiss: finishConnection) {
                 NavigationStack {
-                    Form {
-                        TextField("https://runtime.example", text: $entry)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                            .focused($runtimeField, equals: .address)
-                        SecureField("Runtime access token", text: $token)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($runtimeField, equals: .token)
-                            .submitLabel(.go).onSubmit(connect)
-                        if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
-                        Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
-                        if runtime != nil { Button("Disconnect", role: .destructive) {
-                            address = ""; runtime = nil; revision = UUID(); presentation = false
-                        } }
-                    }.navigationTitle("Runtime connection")
+                    connectionForm.navigationTitle("Runtime connection")
                 }.onDisappear { token = "" }
             }
             .alert("Runtime unavailable", isPresented: Binding(get: { loadIssue != nil }, set: { if !$0 { loadIssue = nil } })) {
@@ -129,7 +122,33 @@ private struct Workspace: View {
         runtime = pendingRuntime
         revision = UUID()
     }
-    private func configure() { entry = address; token = ""; issue = nil; presentation = true }
+    private var connectionForm: some View {
+        Form {
+            TextField("https://runtime.example", text: $entry)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                .focused($runtimeField, equals: .address)
+            SecureField("Runtime access token", text: $token)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .focused($runtimeField, equals: .token)
+                .submitLabel(.go).onSubmit(connect)
+            if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
+            Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
+            if runtime != nil { Button("Disconnect", role: .destructive) {
+                address = ""; runtime = nil; revision = UUID(); presentation = false
+            } }
+        }
+    }
+    private func configure() {
+        entry = address; token = ""; issue = nil
+        if runtime == nil { setupInWorkspace = true }
+        else { presentation = true }
+    }
+    private func closeSetup() {
+        runtimeField = nil
+        token = ""
+        issue = nil
+        setupInWorkspace = false
+    }
     private func connect() {
         guard let url = Runtime.endpoint(entry.trimmingCharacters(in: .whitespacesAndNewlines)),
               token.range(of: #"^[A-Za-z0-9_-]{32,128}$"#, options: .regularExpression) != nil else {
@@ -141,7 +160,12 @@ private struct Workspace: View {
         runtimeField = nil
         address = url.absoluteString
         pendingRuntime = Runtime(url: url, token: token)
-        presentation = false
+        if setupInWorkspace {
+            closeSetup()
+            finishConnection()
+        } else {
+            presentation = false
+        }
     }
 }
 

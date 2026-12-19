@@ -3,16 +3,26 @@ import XCTest
 final class WorkspaceTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
+    private func capture(_ name: String) {
+        // Only disposable simulator fixture data appears in these captures.
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "OMH-" + name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testFreshLaunchShowsOneWorkspaceAndNativeBridgeSettings() {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Connection"].exists)
+        capture("01-fresh-home")
         XCTAssertFalse(app.buttons["OpenCode"].exists)
         app.buttons["Bridge"].tap()
         XCTAssertTrue(app.navigationBars["MCP Bridge"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Connect and list tools"].exists)
         XCTAssertFalse(app.buttons["Review tool call"].exists, "A disconnected bridge must not offer calls")
+        capture("02-bridge-disconnected")
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 5))
     }
@@ -35,12 +45,13 @@ final class WorkspaceTests: XCTestCase {
         token.typeText(String(repeating: "a", count: 32))
         submitRuntime(app)
         XCTAssertTrue(app.staticTexts["Enter a root HTTPS address and its runtime token."].waitForExistence(timeout: 5))
+        capture("03-insecure-url-rejected")
     }
 
     func testLiveOpenUIAttachmentMenu() {
         let app = XCUIApplication()
         let web = launchRuntime(app, inspectComposer: true)
-        verifyAttachmentMenu(in: web)
+        verifyAttachmentMenu(in: web, scenario: "first-connect")
     }
 
     func testLiveOpenUIAttachmentMenuAfterExplicitConnect() {
@@ -63,7 +74,7 @@ final class WorkspaceTests: XCTestCase {
                       "The connection keyboard still covers the workspace")
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.textViews["Message composer"].waitForExistence(timeout: 30))
-        verifyAttachmentMenu(in: web)
+        verifyAttachmentMenu(in: web, scenario: "connect-button")
     }
 
     func testLiveOpenUIAttachmentMenuAfterRelaunch() {
@@ -75,10 +86,10 @@ final class WorkspaceTests: XCTestCase {
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.textViews["Message composer"].waitForExistence(timeout: 30),
                       "Saved runtime did not open after app relaunch")
-        verifyAttachmentMenu(in: web)
+        verifyAttachmentMenu(in: web, scenario: "relaunch")
     }
 
-    private func verifyAttachmentMenu(in web: XCUIElement) {
+    private func verifyAttachmentMenu(in web: XCUIElement, scenario: String) {
         // WKWebView may expose a real HTML summary as a disclosure or as an
         // "other" element. Find its accessible name without assuming a button role.
         let menu = web.descendants(matching: .any).matching(
@@ -90,6 +101,7 @@ final class WorkspaceTests: XCTestCase {
         menu.tap()
         let actions = ["Camera", "Photos", "Files"].map { web.buttons[$0] }
         if !actions[0].waitForExistence(timeout: 15) {
+            capture("04-attachments-" + scenario + "-failure")
             let group = web.descendants(matching: .any).matching(identifier: "Add attachments").firstMatch
             print("Attachment menu group present: \(group.exists)")
             let probe = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Simulator draft:")).firstMatch
@@ -99,8 +111,10 @@ final class WorkspaceTests: XCTestCase {
         for action in actions {
             XCTAssertTrue(action.exists, "Attachment menu did not show all three actions")
         }
+        capture("04-attachments-" + scenario + "-open")
         menu.tap()
         XCTAssertTrue(actions[0].waitForNonExistence(timeout: 10))
+        capture("05-attachments-" + scenario + "-closed")
     }
 
     func testLiveOpenUINavigationAndReconnect() {
@@ -109,25 +123,29 @@ final class WorkspaceTests: XCTestCase {
         let composer = web.textViews["Message composer"]
         web.buttons["Settings"].tap()
         XCTAssertTrue(web.staticTexts["Providers are configured on your OMH runtime, never in this browser. Keys stay on your server."].waitForExistence(timeout: 10))
+        capture("06-OpenUI-settings")
         web.buttons["Done"].tap()
 
         let tabs = ["Workspace", "Agents", "Tasks", "Memory", "Workflows", "Plugins", "Logs", "Schedules", "Skills"]
-        for name in tabs {
+        for (index, name) in tabs.enumerated() {
             openTab(name, in: web)
             let refresh = web.buttons["Refresh " + name]
             awaitElement(refresh, predicate: NSPredicate(format: "exists == true AND enabled == true"),
                          message: "The runtime did not populate " + name, web: web)
             XCTAssertFalse(web.staticTexts["Runtime unavailable"].exists)
+            capture("07-tab-\(index + 1)-" + name)
             if name == "Workspace" {
                 if !refresh.isHittable { web.swipeDown() }
                 XCTAssertTrue(refresh.isHittable)
                 refresh.tap()
                 awaitElement(refresh, predicate: NSPredicate(format: "exists == true AND enabled == true"),
                              message: "Workspace did not recover from refresh", web: web)
+                capture("08-workspace-refreshed")
             }
         }
         openTab("Chat", in: web)
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        capture("09-chat-tab")
 
         app.buttons["Connection"].tap()
         app.buttons["Disconnect"].tap()
@@ -139,6 +157,7 @@ final class WorkspaceTests: XCTestCase {
         let reconnectedWeb = app.webViews.firstMatch
         let reconnectedComposer = reconnectedWeb.textViews["Message composer"]
         XCTAssertTrue(reconnectedComposer.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
+        capture("10-runtime-reconnected")
 
     }
 
@@ -152,10 +171,12 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(suggestion.isHittable, "Suggestion is not reachable on the mobile layout")
         tapVisible(suggestion, in: reconnectedWeb, app: app)
         awaitComposer(reconnectedComposer, equals: "Plan a project", message: "Tapping the suggestion did not fill the composer", web: reconnectedWeb)
+        capture("11-suggestion-draft")
         let newChat = reconnectedWeb.buttons.matching(NSPredicate(format: "label IN %@", ["+ New", "New chat"])).firstMatch
         XCTAssertTrue(newChat.exists)
         newChat.tap()
         awaitComposer(reconnectedComposer, equals: "Message OpenMind Harness…", message: "New chat did not clear the composer", web: reconnectedWeb)
+        capture("12-new-chat")
 
     }
 
@@ -202,14 +223,17 @@ final class WorkspaceTests: XCTestCase {
         let approval = app.alerts["Allow this read-only call?"]
         XCTAssertTrue(approval.waitForExistence(timeout: 10))
         XCTAssertTrue(approval.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "omjb_status")).firstMatch.exists)
+        capture("13-bridge-approval")
         approval.buttons["Deny"].tap()
         XCTAssertTrue(app.staticTexts["Denied. No call sent."].waitForExistence(timeout: 10))
+        capture("14-bridge-denied")
 
         review.tap()
         XCTAssertTrue(approval.waitForExistence(timeout: 10))
         approval.buttons["Allow once"].tap()
         let result = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "read_only", "observations")).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 30), "Expected the actual SQLite read-only result on screen")
+        capture("15-bridge-result")
         let disconnect = app.buttons["Disconnect"]
         if !disconnect.isHittable { app.swipeDown() }
         disconnect.tap()
@@ -222,6 +246,7 @@ final class WorkspaceTests: XCTestCase {
         let reconnected = review.waitForExistence(timeout: 30)
         if !reconnected { attachOpenUI(app) }
         XCTAssertTrue(reconnected, "Stored credential did not reconnect to the bridge")
+        capture("16-bridge-reconnected")
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 10))
     }
