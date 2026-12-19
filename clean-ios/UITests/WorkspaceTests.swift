@@ -18,7 +18,8 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Connect runtime"].exists)
         XCTAssertFalse(app.buttons["Connection"].exists, "Only the primary connection entry should show before setup")
-        capture("01-fresh-home")
+        XCTAssertTrue(app.staticTexts["workspace-startup-status"].exists)
+        capture("01-startup-terminal-panel")
         XCTAssertFalse(app.buttons["OpenCode"].exists)
         app.buttons["Bridge"].tap()
         XCTAssertTrue(app.navigationBars["MCP Bridge"].waitForExistence(timeout: 5))
@@ -197,7 +198,7 @@ final class WorkspaceTests: XCTestCase {
 
     func testLiveOpenUIUsesPersonalModelProvider() {
         let app = XCUIApplication()
-        let web = launchRuntime(app)
+        let web = launchRuntime(app, inspectComposer: true)
         app.buttons["Custom model provider"].tap()
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 10))
         fill(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
@@ -226,6 +227,11 @@ final class WorkspaceTests: XCTestCase {
         send.tap()
         let answer = web.staticTexts["Custom HTTPS model replied."]
         XCTAssertTrue(answer.waitForExistence(timeout: 30), "Custom model did not return a visible reply")
+        let chrome = web.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@", "desktop palette: true; silver composer: true; purple reply: true"
+        )).firstMatch
+        XCTAssertTrue(chrome.waitForExistence(timeout: 10), "The desktop palette and both desktop chrome orbs must appear")
+        capture("18-desktop-purple-and-silver-chat")
         capture("17-custom-model-reply")
         app.buttons["Custom model provider"].tap()
         let remove = app.buttons["Remove provider"]

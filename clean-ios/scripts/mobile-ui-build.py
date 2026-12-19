@@ -16,6 +16,8 @@ def edit(file, changes):
 # The iOS host authenticates with Basic at the same-origin companion over TLS,
 # not with the desktop web console's second, Bearer-token login.
 edit("App.tsx", [
+    # Use the desktop renderer and palette without creating any desktop host APIs.
+    (" const nativeDesign=Boolean(desktopCheckpoint());", " const nativeDesign=true;"),
     ("type Provider={id:string;label:string;model:string;available:boolean};", "type Provider={id:string;label:string;model:string;available:boolean};\nfunction personalBridge(){\n return (window as Window & {webkit?: {messageHandlers?: {omhPersonalProvider?: {\n  postMessage:(value:Record<string,unknown>)=>Promise<unknown>\n }}}}).webkit?.messageHandlers?.omhPersonalProvider;\n}"),
     ("   const list=data.providers as Provider[];", "   const personal=personalBridge();\n   const native=await personal?.postMessage({action:'list'}).catch(()=>[]);\n   if(lookup.signal.aborted)return;\n   const list=[...(data.providers as Provider[]).filter(p=>p.id!=='ios-personal'), ...(Array.isArray(native)?native as Provider[]:[])];"),
     ("  void refreshProviders();\n  return ()=>providerLookup.current?.abort();", "  void refreshProviders();\n  const refresh=()=>{void refreshProviders();};\n  window.addEventListener('omh-ios-provider-change',refresh);\n  return ()=>{window.removeEventListener('omh-ios-provider-change',refresh);providerLookup.current?.abort();};"),

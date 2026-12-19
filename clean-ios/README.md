@@ -2,6 +2,8 @@
 
 A new SwiftUI iPhone/iPad host, separate from the existing app and bundle identifier. It opens the current upstream OpenUI workspace with an iOS companion build mode from an authenticated private HTTPS companion. There is no iSH guest, OpenCode UI, second dashboard, or bundled demo provider. The Swift MCP Bridge is a separate native sheet in the same workspace.
 
+The mobile companion applies the pinned desktop OpenUI palette, chat chrome and responsive layout on both screen sizes. The native launch panel reports HTTPS workspace connection status; it is not a shell or a local Linux guest.
+
 ## Pinned components
 
 - OpenMind Harness: `0f6648944df1a5fb267ed5e16f4042b4bf66d1d9`.

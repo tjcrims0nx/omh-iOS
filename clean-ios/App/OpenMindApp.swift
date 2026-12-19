@@ -81,6 +81,7 @@ private struct Workspace: View {
     @State private var personalModelShowing = false
     @State private var personalModelRevision = UUID()
     @State private var revision = UUID()
+    @State private var workspaceReady = false
 
     var body: some View {
         NavigationStack {
@@ -88,13 +89,21 @@ private struct Workspace: View {
                 if setupInWorkspace {
                     connectionForm
                 } else if let runtime {
-                    Dashboard(runtime: runtime, personalModelRevision: personalModelRevision) { loadIssue = $0 }.id(revision)
+                    let current = revision
+                    Dashboard(runtime: runtime, personalModelRevision: personalModelRevision, ready: {
+                        if revision == current { workspaceReady = true }
+                    }, issue: {
+                        if revision == current { loadIssue = $0 }
+                    }).id(current)
+                        .overlay {
+                            if !workspaceReady && loadIssue == nil {
+                                startupPanel(connecting: true)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                 } else {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("OpenMind").font(.largeTitle.bold())
-                        Text("Connect your trusted Harness runtime to open the current workspace.")
-                        Button("Connect runtime") { configure() }.buttonStyle(.borderedProminent)
-                    }.padding()
+                    startupPanel(connecting: false)
                 }
             }
             .navigationTitle(setupInWorkspace ? "Runtime connection" : "OpenMind")
@@ -120,7 +129,7 @@ private struct Workspace: View {
             }
             .alert("Runtime unavailable", isPresented: Binding(get: { loadIssue != nil }, set: { if !$0 { loadIssue = nil } })) {
                 Button("Dismiss", role: .cancel) { loadIssue = nil }
-                Button("Retry") { loadIssue = nil; revision = UUID() }
+                Button("Retry") { loadIssue = nil; workspaceReady = false; revision = UUID() }
             } message: { Text(loadIssue ?? "") }
             .onAppear {
                 if runtime == nil, let url = Runtime.endpoint(address),
@@ -129,14 +138,49 @@ private struct Workspace: View {
                 }
             }
         }
+        .preferredColorScheme(.dark)
     }
 
     private func finishConnection() {
         guard let pendingRuntime else { return }
         self.pendingRuntime = nil
         // Mount the new web view only after the native form is dismissed.
+        workspaceReady = false
         runtime = pendingRuntime
         revision = UUID()
+    }
+    private func startupPanel(connecting: Bool) -> some View {
+        let surface = Color(red: 25.0 / 255, green: 20.0 / 255, blue: 33.0 / 255)
+        let base = Color(red: 16.0 / 255, green: 13.0 / 255, blue: 23.0 / 255)
+        let accent = Color(red: 213.0 / 255, green: 164.0 / 255, blue: 1)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Image(systemName: "terminal").foregroundStyle(accent)
+                Text("OpenMind Harness").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if connecting { ProgressView().tint(accent).accessibilityLabel("Opening workspace") }
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                Text("> workspace").foregroundStyle(accent).accessibilityHidden(true)
+                Text(connecting ? "Opening the trusted HTTPS workspace…" : "Waiting for a trusted runtime connection.")
+                    .accessibilityIdentifier("workspace-startup-status")
+            }
+            .font(.callout.monospaced())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(base, in: RoundedRectangle(cornerRadius: 8))
+            if !connecting {
+                Button("Connect runtime") { configure() }
+                    .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(base)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.22), lineWidth: 1) }
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(base.ignoresSafeArea())
     }
     private var connectionForm: some View {
         Form {
@@ -156,7 +200,7 @@ private struct Workspace: View {
             if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
             Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
             if runtime != nil { Button("Disconnect", role: .destructive) {
-                address = ""; runtime = nil; revision = UUID(); presentation = false
+                address = ""; workspaceReady = false; runtime = nil; revision = UUID(); presentation = false
             } }
         }
     }
@@ -307,8 +351,9 @@ private final class FixtureTouchWebView: WKWebView {
 private struct Dashboard: UIViewRepresentable {
     let runtime: Runtime
     let personalModelRevision: UUID
+    let ready: () -> Void
     let issue: (String) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(runtime, personalModelRevision, issue) }
+    func makeCoordinator() -> Coordinator { Coordinator(runtime, personalModelRevision, ready, issue) }
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -339,7 +384,10 @@ private struct Dashboard: UIViewRepresentable {
                         '; attachment click/up/down: ' + [fileClicks,fileUps,fileDowns].join('/') +
                         '; target: ' + fileTarget + '; document event: ' + lastDocumentEvent + '; center hit: ' + centerHit +
                         '; expanded: ' + (button?.getAttribute('aria-expanded') ?? 'missing') +
-                        '; disabled: ' + Boolean(button?.disabled) + '; menu: ' + Boolean(panel?.getClientRects().length);
+                        '; disabled: ' + Boolean(button?.disabled) + '; menu: ' + Boolean(panel?.getClientRects().length) +
+                        '; desktop palette: ' + Boolean(document.querySelector('.omh-shell.native-design')) +
+                        '; silver composer: ' + Boolean(document.querySelector('.composer .orb-black')) +
+                        '; purple reply: ' + Boolean(document.querySelector('.message.assistant .orb-purple'));
                 };
                 for (const type of ['click', 'pointerup', 'pointerdown']) {
                     document.addEventListener(type, event => {
@@ -395,11 +443,13 @@ private struct Dashboard: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
         let runtime: Runtime
         let issue: (String) -> Void
+        let ready: () -> Void
         let personalProvider: PersonalProviderBridge
         var personalModelRevision: UUID
-        init(_ runtime: Runtime, _ revision: UUID, _ issue: @escaping (String) -> Void) {
+        init(_ runtime: Runtime, _ revision: UUID, _ ready: @escaping () -> Void, _ issue: @escaping (String) -> Void) {
             self.runtime = runtime
             self.issue = issue
+            self.ready = ready
             self.personalModelRevision = revision
             self.personalProvider = PersonalProviderBridge(trustedOrigin: runtime.accepts)
         }
@@ -428,6 +478,7 @@ private struct Dashboard: UIViewRepresentable {
             }
             completionHandler(.useCredential, URLCredential(user: "omh", password: runtime.token, persistence: .none))
         }
+        func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) { ready() }
         func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             guard (error as NSError).code != NSURLErrorCancelled else { return }
             Task { @MainActor in self.issue("Check the HTTPS address, trusted certificate and runtime token.") }
