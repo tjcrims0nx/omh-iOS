@@ -140,6 +140,34 @@ private struct Dashboard: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        #if DEBUG && targetEnvironment(simulator)
+        // Report only fixture categories, never the textarea's text.
+        if runtime.url.absoluteString == "https://[::1]:4443",
+           ProcessInfo.processInfo.arguments.contains("-OMHInspectSimulatorComposer") {
+            let script = WKUserScript(source: """
+                const marker = document.createElement('span');
+                marker.style.cssText = 'position:fixed;left:1px;top:1px;pointer-events:none;font-size:1px';
+                document.body.appendChild(marker);
+                let clicks = 0, pointerUps = 0;
+                const update = () => {
+                    const input = document.getElementById('message');
+                    const status = !input ? 'missing' : !input.value ? 'empty' :
+                        input.value === 'Plan a project' ? 'matches' : 'other';
+                    marker.textContent = 'Simulator draft: ' + status + '; clicks: ' + clicks + '; pointer releases: ' + pointerUps;
+                };
+                for (const type of ['click', 'pointerup']) {
+                    document.addEventListener(type, event => {
+                        if (event.target.closest?.('[aria-label="Prompt suggestions"] button')) {
+                            if (type === 'click') clicks++; else pointerUps++;
+                        }
+                        setTimeout(update, 100);
+                    }, true);
+                }
+                update();
+                """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+            configuration.userContentController.addUserScript(script)
+        }
+        #endif
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = context.coordinator
         web.load(URLRequest(url: runtime.url, cachePolicy: .reloadIgnoringLocalCacheData))

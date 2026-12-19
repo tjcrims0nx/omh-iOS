@@ -74,4 +74,14 @@ jobs:
           xcrun simctl bootstatus "$device_id" -b
           printf 'IOS_SIM_ID=%s\n' "$device_id" >> "$GITHUB_ENV"
       - name: Build and verify OpenUI and read-only MCP in the app
+        env:
+          OMH_SIM_RESULT_PATH: ${{ runner.temp }}/OpenMind.xcresult
         run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"
+      - name: Save simulator reports (synthetic fixture only)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clean-ios-${{ matrix.device }}-xcresult
+          path: ${{ runner.temp }}/OpenMind.xcresult
+          if-no-files-found: ignore
+          retention-days: 5

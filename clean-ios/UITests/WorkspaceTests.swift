@@ -20,6 +20,7 @@ final class WorkspaceTests: XCTestCase {
     func testRejectsInsecureRuntimeURL() {
         let app = XCUIApplication()
         app.launch()
+        XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
         app.buttons["Connection"].tap()
         let address = app.textFields["https://runtime.example"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
@@ -36,33 +37,26 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Enter a root HTTPS address and its runtime token."].waitForExistence(timeout: 5))
     }
 
+    func testLiveOpenUIAttachmentMenu() {
+        let app = XCUIApplication()
+        let web = launchRuntime(app)
+        let menu = web.buttons["Add photos or files"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
+        let actions = ["Camera", "Photos", "Files"].map { web.buttons[$0] }
+        if !actions[0].waitForExistence(timeout: 15) { attachOpenUI(web) }
+        for action in actions {
+            XCTAssertTrue(action.exists, "Attachment menu did not show all three actions")
+        }
+        menu.tap()
+        XCTAssertTrue(actions[0].waitForNonExistence(timeout: 10))
+    }
+
     func testLiveOpenUINavigationAndReconnect() {
         let app = XCUIApplication()
-        app.launch()
-        app.buttons["Connection"].tap()
-        fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
-        fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
-        submitRuntime(app)
-
-        let connection = app.navigationBars["Runtime connection"]
-        let dismissed = connection.waitForNonExistence(timeout: 8)
-        let reason = app.staticTexts["runtime-connect-error"]
-        XCTAssertTrue(dismissed, reason.exists ? reason.label : "The connection form did not dismiss")
-        let web = app.webViews.firstMatch
-        XCTAssertTrue(web.waitForExistence(timeout: 30), "The real OpenUI WKWebView never showed up (runtime unavailable alert: \(app.alerts["Runtime unavailable"].exists))")
-        XCTAssertTrue(web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30), "The OpenUI chat heading did not render")
-        XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
+        let web = launchRuntime(app)
         let composer = web.textViews["Message composer"]
-        XCTAssertTrue(composer.exists, "OpenUI composer was not rendered")
-
-        XCTAssertFalse(web.buttons["Connect"].exists, "The desktop dashboard login must not be shown")
-        XCTAssertFalse(web.buttons["OpenCode"].exists)
-
-        web.buttons["Add photos or files"].tap()
-        for label in ["Camera", "Photos", "Files"] {
-            XCTAssertTrue(web.buttons[label].waitForExistence(timeout: 5), "Missing attachment action: " + label)
-        }
-        web.buttons["Add photos or files"].tap()
         web.buttons["Settings"].tap()
         XCTAssertTrue(web.staticTexts["Providers are configured on your OMH runtime, never in this browser. Keys stay on your server."].waitForExistence(timeout: 10))
         web.buttons["Done"].tap()
@@ -96,6 +90,12 @@ final class WorkspaceTests: XCTestCase {
         let reconnectedComposer = reconnectedWeb.textViews["Message composer"]
         XCTAssertTrue(reconnectedComposer.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
 
+    }
+
+    func testLiveOpenUIPromptSuggestionAndNewChat() {
+        let app = XCUIApplication()
+        let reconnectedWeb = launchRuntime(app, inspectComposer: true)
+        let reconnectedComposer = reconnectedWeb.textViews["Message composer"]
         let suggestion = reconnectedWeb.buttons["Plan a project"]
         XCTAssertTrue(suggestion.exists)
         if !suggestion.isHittable { reconnectedWeb.swipeUp() }
@@ -111,6 +111,29 @@ final class WorkspaceTests: XCTestCase {
         newChat.tap()
         awaitComposer(reconnectedComposer, equals: "Message OpenMind Harness…", message: "New chat did not clear the composer", web: reconnectedWeb)
 
+    }
+
+    private func launchRuntime(_ app: XCUIApplication, inspectComposer: Bool = false) -> XCUIElement {
+        if inspectComposer { app.launchArguments.append("-OMHInspectSimulatorComposer") }
+        app.launch()
+        XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
+        let web = app.webViews.firstMatch
+        if !web.exists {
+            app.buttons["Connection"].tap()
+            fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
+            fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
+            submitRuntime(app)
+            let reason = app.staticTexts["runtime-connect-error"]
+            XCTAssertTrue(app.navigationBars["Runtime connection"].waitForNonExistence(timeout: 15),
+                          reason.exists ? reason.label : "The connection form did not dismiss")
+        }
+        XCTAssertTrue(web.waitForExistence(timeout: 30), "The OpenUI WKWebView did not show up")
+        XCTAssertTrue(web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30))
+        XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
+        XCTAssertTrue(web.textViews["Message composer"].exists)
+        XCTAssertFalse(web.buttons["Connect"].exists, "The desktop dashboard login must not be shown")
+        XCTAssertFalse(web.buttons["OpenCode"].exists)
+        return web
     }
 
     func testLiveBridgeDenialApprovalAndReconnect() {
@@ -160,7 +183,9 @@ final class WorkspaceTests: XCTestCase {
             if value == expected { return }
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
         } while ProcessInfo.processInfo.systemUptime < deadline
-        print("OpenUI accessibility tree at composer failure:\n" + web.debugDescription)
+        let probe = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Simulator draft:")).firstMatch
+        print("Composer DOM probe: " + (probe.exists ? probe.label : "not exposed"))
+        attachOpenUI(web)
         XCTAssertEqual(value, expected, message)
     }
 
@@ -168,18 +193,22 @@ final class WorkspaceTests: XCTestCase {
         let waiter = XCTNSPredicateExpectation(predicate: predicate, object: element)
         let result = XCTWaiter.wait(for: [waiter], timeout: 15)
         if result != .completed {
-            // These tests only use a disposable runtime with synthetic records and no provider keys.
-            print("OpenUI accessibility tree at failure:\n" + web.debugDescription)
-            let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            screen.name = "OpenUI simulator at failure"
-            screen.lifetime = .keepAlways
-            add(screen)
-            let snapshot = XCTAttachment(string: web.debugDescription)
-            snapshot.name = "OpenUI accessibility tree at failure"
-            snapshot.lifetime = .keepAlways
-            add(snapshot)
+            attachOpenUI(web)
         }
         XCTAssertEqual(result, .completed, message)
+    }
+
+    private func attachOpenUI(_ web: XCUIElement) {
+        // These tests only use a disposable runtime with synthetic records and no provider keys.
+        print("OpenUI accessibility tree at failure:\n" + web.debugDescription)
+        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screen.name = "OpenUI simulator at failure"
+        screen.lifetime = .keepAlways
+        add(screen)
+        let snapshot = XCTAttachment(string: web.debugDescription)
+        snapshot.name = "OpenUI accessibility tree at failure"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
     }
 
     private func openTab(_ name: String, in web: XCUIElement) {
