@@ -36,3 +36,9 @@ edit("RuntimeView.tsx", [
     ("{!evidence.dbPath&&<p>Not registered.", "{!readOnlyCompanion&&!evidence.dbPath&&<p>Not registered."),
     ("{!local&&<p className=\"evidence-note\">Plugin controls", "{readOnlyCompanion&&<p className=\"evidence-note\">Use the native Bridge control to query read-only evidence.</p>}\n    {!local&&<p className=\"evidence-note\">Plugin controls"),
 ])
+
+# Keep the attachment control usable when WebKit delivers a touch release before a synthesized click.
+edit("FileTools.tsx", [
+    (" const button=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null);", " const button=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null);\n const mobileMenuTouch=useRef<number|null>(null);"),
+    ("  disabled={disabled||reading.current} onClick={()=>setOpen(!open)}>+</button>", "  disabled={disabled||reading.current} style={{minWidth:44,minHeight:44,touchAction:'manipulation'}}\n  onPointerUp={event=>{\n   if(event.pointerType!=='touch'||!event.isPrimary)return;\n   const r=event.currentTarget.getBoundingClientRect();\n   if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)return;\n   mobileMenuTouch.current=performance.now();setOpen(value=>!value);\n  }}\n  onClick={event=>{\n   const touch=mobileMenuTouch.current;\n   mobileMenuTouch.current=null;\n   if(event.detail!==0&&touch!==null&&performance.now()-touch<500)return;\n   setOpen(value=>!value);\n  }}>+</button>"),
+])

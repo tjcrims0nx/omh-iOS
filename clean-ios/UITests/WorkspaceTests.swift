@@ -45,7 +45,11 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(menu.isHittable)
         tapVisible(menu, in: web, app: app)
         let actions = ["Camera", "Photos", "Files"].map { web.buttons[$0] }
-        if !actions[0].waitForExistence(timeout: 15) { attachOpenUI(web) }
+        if !actions[0].waitForExistence(timeout: 15) {
+            let group = web.descendants(matching: .any).matching(identifier: "Add attachments").firstMatch
+            print("Attachment menu group present: \(group.exists)")
+            attachOpenUI(web)
+        }
         for action in actions {
             XCTAssertTrue(action.exists, "Attachment menu did not show all three actions")
         }
