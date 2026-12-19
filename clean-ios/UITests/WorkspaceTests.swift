@@ -56,6 +56,13 @@ final class WorkspaceTests: XCTestCase {
         let app = XCUIApplication()
         let web = launchRuntime(app, inspectComposer: true)
         verifyAttachmentMenu(in: web, scenario: "first-connect")
+        // Tear down the live WKWebView through the ordinary UI before the next
+        // test launches a fresh process. This does not replace the relaunch test.
+        app.buttons["Connection"].tap()
+        let disconnect = app.buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
+        disconnect.tap()
+        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 15))
     }
 
     func testLiveOpenUIAttachmentMenuAfterExplicitConnect() {
@@ -222,7 +229,9 @@ final class WorkspaceTests: XCTestCase {
         let composer = web.textViews["Message composer"]
         XCTAssertTrue(composer.isHittable)
         composer.tap()
-        composer.typeText("Verify the custom API")
+        // The tapped composer is the focused descendant. Deliver real keyboard
+        // input without re-resolving its WebKit AX node during the keyboard transition.
+        app.typeText("Verify the custom API")
         awaitComposer(composer, equals: "Verify the custom API", message: "The request was not entered verbatim", web: web)
         let send = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch
         if !send.isHittable { web.swipeUp() }
@@ -423,7 +432,8 @@ final class WorkspaceTests: XCTestCase {
 
     private func awaitElement(_ element: XCUIElement, predicate: NSPredicate, message: String, web: XCUIElement) {
         let waiter = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        let result = XCTWaiter.wait(for: [waiter], timeout: 15)
+        // The read-only state GET has at most two 12-second attempts.
+        let result = XCTWaiter.wait(for: [waiter], timeout: 30)
         if result != .completed {
             attachOpenUI(web)
         }
@@ -432,12 +442,13 @@ final class WorkspaceTests: XCTestCase {
 
     private func attachOpenUI(_ web: XCUIElement) {
         // These tests only use a disposable runtime with synthetic records and no provider keys.
-        print("OpenUI accessibility tree at failure:\n" + web.debugDescription)
         let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screen.name = "OpenUI simulator at failure"
         screen.lifetime = .keepAlways
         add(screen)
-        let snapshot = XCTAttachment(string: web.debugDescription)
+        let hierarchy = web.debugDescription
+        print("OpenUI accessibility tree at failure:\n" + hierarchy)
+        let snapshot = XCTAttachment(string: hierarchy)
         snapshot.name = "OpenUI accessibility tree at failure"
         snapshot.lifetime = .keepAlways
         add(snapshot)

@@ -66,7 +66,7 @@ private struct Runtime: Equatable {
 }
 
 private struct Workspace: View {
-    private enum RuntimeField: Hashable { case address, token }
+    private enum RuntimeField: Hashable { case address }
     private enum LoadPhase: Equatable {
         case opening, ready, failed(String)
     }
@@ -203,17 +203,12 @@ private struct Workspace: View {
         Form {
             TextField("https://runtime.example", text: $entry)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                .textContentType(UIDevice.current.userInterfaceIdiom == .phone ? .URL : nil)
+                .textContentType(.URL)
                 .focused($runtimeField, equals: .address)
                 .submitLabel(.done).onSubmit { runtimeField = nil }
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                RuntimeTokenField(token: $token)
-            } else {
-                SecureField("Runtime access token", text: $token)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .focused($runtimeField, equals: .token)
-                    .submitLabel(.done).onSubmit { runtimeField = nil }
-            }
+            // A runtime URL and access token are not a Passwords login form.
+            // Use the same masked UIKit input on both device families.
+            RuntimeTokenField(token: $token)
             if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
             Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
             if runtime != nil { Button("Disconnect", role: .destructive) {
@@ -241,9 +236,7 @@ private struct Workspace: View {
             issue = "Could not save the token in Keychain."; return
         }
         runtimeField = nil
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         address = url.absoluteString
         pendingRuntime = Runtime(url: url, token: token)
         if setupInWorkspace {
@@ -255,7 +248,7 @@ private struct Workspace: View {
     }
 }
 
-// iPhone enters the token in UIKit so Done resigns the actual secure
+// Enter the token in UIKit so Done resigns the actual secure
 // input before SwiftUI replaces the setup form with the workspace.
 private struct RuntimeTokenField: UIViewRepresentable {
     @Binding var token: String
@@ -390,7 +383,9 @@ private struct Dashboard: UIViewRepresentable {
                 let clicks = 0, pointerUps = 0, fileClicks = 0, fileUps = 0, fileDowns = 0;
                 let fileTarget = 'none', lastDocumentEvent = 'none';
                 const buttonSelector = 'button[aria-label="Add photos or files"]';
+                let pending = null;
                 const update = () => {
+                    pending = null;
                     const input = document.getElementById('message');
                     const status = !input ? 'missing' : !input.value ? 'empty' :
                         input.value === 'Plan a project' ? 'matches' : 'other';
@@ -399,12 +394,15 @@ private struct Dashboard: UIViewRepresentable {
                     const center = rect && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
                     const centerHit = center?.closest(buttonSelector) ? 'button' : center?.tagName || 'none';
                     const panel = document.getElementById('omh-ios-file-menu');
-                    marker.textContent = 'Simulator draft: ' + status + '; clicks: ' + clicks + '; pointer releases: ' + pointerUps +
+                    const next = 'Simulator draft: ' + status + '; clicks: ' + clicks + '; pointer releases: ' + pointerUps +
                         '; attachment click/up/down: ' + [fileClicks,fileUps,fileDowns].join('/') +
                         '; target: ' + fileTarget + '; document event: ' + lastDocumentEvent + '; center hit: ' + centerHit +
                         '; expanded: ' + (button?.getAttribute('aria-expanded') ?? 'missing') +
                         '; disabled: ' + Boolean(button?.disabled) + '; menu: ' + Boolean(panel?.getClientRects().length);
+                    if (marker.textContent !== next) marker.textContent = next;
                 };
+                // Steady pages should not rewrite accessibility nodes during XCTest snapshots.
+                const schedule = () => { if (pending === null) pending = requestAnimationFrame(update); };
                 for (const type of ['click', 'pointerup', 'pointerdown']) {
                     document.addEventListener(type, event => {
                         lastDocumentEvent = type + ':' + (event.target.closest?.(buttonSelector) ? 'attachment' : event.target.tagName || 'unknown');
@@ -417,15 +415,22 @@ private struct Dashboard: UIViewRepresentable {
                             if (type === 'pointerdown') fileDowns++;
                             fileTarget = event.pointerType || 'click';
                         }
-                        setTimeout(update, 100);
+                        schedule();
                     }, true);
                 }
-                update();
-                let sampleCount = 0;
-                const sampler = setInterval(() => {
-                    update();
-                    if (++sampleCount >= 90) clearInterval(sampler);
-                }, 500);
+                const observer = new MutationObserver(changes => {
+                    if (changes.some(change => !marker.contains(change.target))) schedule();
+                });
+                observer.observe(document.body, {subtree: true, childList: true, attributes: true,
+                    attributeFilter: ['disabled', 'aria-expanded']});
+                document.addEventListener('input', schedule, true);
+                window.visualViewport?.addEventListener('resize', schedule);
+                document.addEventListener('scroll', schedule, {capture: true, passive: true});
+                window.addEventListener('pagehide', () => {
+                    observer.disconnect();
+                    if (pending !== null) cancelAnimationFrame(pending);
+                }, {once: true});
+                schedule();
                 """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
             configuration.userContentController.addUserScript(script)
             if ProcessInfo.processInfo.arguments.contains("-OMHInspectVisualParity") {
