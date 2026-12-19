@@ -40,6 +40,7 @@ const {server: dashboard} = await startDashboardServer(join(dir, 'harness-state'
 const companion = makeCompanion({...tls, token: runtimeToken, upstreamPort: dashboard.address().port});
 companion.on('request', (req, res) => {
  res.on('finish', () => {
+    if (req.url === '/') console.log('Runtime entry HTTP:', res.statusCode);
     if (res.statusCode === 200 && (req.url === '/api/chat' || req.url === '/api/state' || req.url.startsWith('/assets/'))) {
       void record({kind: 'openui', route: req.url.startsWith('/assets/') ? '/assets' : req.url}).catch(error => { console.error(error); process.exitCode = 1; });
     }

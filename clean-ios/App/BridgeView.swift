@@ -26,7 +26,10 @@ struct BridgeView: View {
                     TextField("https://bridge.example/mcp", text: $endpoint)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                         .disabled(work != nil || client != nil)
-                    SecureField("Bridge access token", text: $token).disabled(work != nil || client != nil)
+                    SecureField("Bridge access token", text: $token)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(.go).onSubmit { if work == nil && client == nil { connect() } }
+                        .disabled(work != nil || client != nil)
                     if client == nil { Button("Connect and list tools", action: connect).disabled(work != nil) }
                     else { Button("Disconnect", action: disconnect).disabled(work != nil) }
                 }

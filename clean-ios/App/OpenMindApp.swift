@@ -2,6 +2,7 @@ import SwiftUI
 import Security
 import WebKit
 import OMHMCP
+import OSLog
 
 @main
 struct OpenMindApp: App {
@@ -9,6 +10,7 @@ struct OpenMindApp: App {
 }
 
 enum Keys {
+    private static let log = Logger(subsystem: "app.jackfruit686.openmind-harness.clean", category: "Keychain")
     static let service = "app.jackfruit686.openmind-harness.clean"
     static func save(_ token: String, account: String) -> Bool {
         let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -16,11 +18,16 @@ enum Keys {
         let data = Data(token.utf8)
         let update = SecItemUpdate(key as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if update == errSecSuccess { return true }
-        if update != errSecItemNotFound { return false }
+        if update != errSecItemNotFound {
+            log.error("Keychain update failed with status \(update, privacy: .public)")
+            return false
+        }
         var insert = key
         insert[kSecValueData as String] = data
         insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+        let status = SecItemAdd(insert as CFDictionary, nil)
+        if status != errSecSuccess { log.error("Keychain add failed with status \(status, privacy: .public)") }
+        return status == errSecSuccess
     }
 
     static func get(_ account: String) -> String? {
@@ -87,8 +94,10 @@ private struct Workspace: View {
                         TextField("https://runtime.example", text: $entry)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                         SecureField("Runtime access token", text: $token)
-                        if let issue { Text(issue).foregroundStyle(.red) }
-                        Button("Connect") { connect() }
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.go).onSubmit(connect)
+                        if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
+                        Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
                         if runtime != nil { Button("Disconnect", role: .destructive) {
                             address = ""; runtime = nil; revision = UUID(); presentation = false
                         } }

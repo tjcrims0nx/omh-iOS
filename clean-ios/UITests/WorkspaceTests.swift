@@ -1,6 +1,8 @@
 import XCTest
 
 final class WorkspaceTests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
+
     func testFreshLaunchShowsOneWorkspaceAndNativeBridgeSettings() {
         let app = XCUIApplication()
         app.launch()
@@ -30,7 +32,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(token.exists)
         token.tap()
         token.typeText(String(repeating: "a", count: 32))
-        app.buttons["Connect"].tap()
+        submitRuntime(app)
         XCTAssertTrue(app.staticTexts["Enter a root HTTPS address and its runtime token."].waitForExistence(timeout: 5))
     }
 
@@ -40,10 +42,14 @@ final class WorkspaceTests: XCTestCase {
         app.buttons["Connection"].tap()
         fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
         fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
-        app.buttons["Connect"].tap()
+        submitRuntime(app)
 
+        let connection = app.navigationBars["Runtime connection"]
+        let dismissed = connection.waitForNonExistence(timeout: 8)
+        let reason = app.staticTexts["runtime-connect-error"]
+        XCTAssertTrue(dismissed, reason.exists ? reason.label : "The connection form did not dismiss")
         let web = app.webViews.firstMatch
-        XCTAssertTrue(web.waitForExistence(timeout: 30), "The real OpenUI WKWebView never showed up")
+        XCTAssertTrue(web.waitForExistence(timeout: 30), "The real OpenUI WKWebView never showed up (runtime unavailable alert: \(app.alerts["Runtime unavailable"].exists))")
         XCTAssertTrue(web.staticTexts["Keys stay on your server. Messages are sent only to the provider you select."].waitForExistence(timeout: 30))
         XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
         let composer = web.textViews.firstMatch
@@ -92,7 +98,7 @@ final class WorkspaceTests: XCTestCase {
         app.buttons["Connect runtime"].tap()
         fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
         fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
-        app.buttons["Connect"].tap()
+        submitRuntime(app)
         XCTAssertTrue(app.webViews.firstMatch.textViews.firstMatch.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
 
         app.buttons["Bridge"].tap()
@@ -139,9 +145,20 @@ final class WorkspaceTests: XCTestCase {
         tab.tap()
     }
 
+    private func submitRuntime(_ app: XCUIApplication) {
+        let submit = app.buttons["runtime-connect-submit"]
+        let go = app.keyboards.buttons["Go"]
+        if go.isHittable { go.tap() }
+        else {
+            XCTAssertTrue(submit.isHittable, "Runtime Connect button not reachable")
+            submit.tap()
+        }
+    }
+
     private func fill(_ field: XCUIElement, _ text: String) {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText(text)
+        if field.elementType == .textField { XCTAssertEqual(field.value as? String, text, "The URL was not entered verbatim") }
     }
 }
