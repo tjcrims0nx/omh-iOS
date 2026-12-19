@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class WorkspaceTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
@@ -100,7 +101,19 @@ final class WorkspaceTests: XCTestCase {
         if !found { attachOpenUI(web) }
         XCTAssertTrue(found, "The named attachment disclosure was not exposed")
         XCTAssertTrue(menu.isHittable)
-        menu.tap()
+        if scenario == "first-connect", UIDevice.current.userInterfaceIdiom == .phone {
+            // Exercise a single physical tap at the visible control's center.
+            // The element action can focus this WebKit AX node without delivering a touch.
+            let buttonFrame = menu.frame
+            let webFrame = web.frame
+            let center = CGPoint(x: buttonFrame.midX, y: buttonFrame.midY)
+            XCTAssertTrue(webFrame.contains(center), "The attachment button center is outside the visible workspace")
+            print("First attachment physical tap at \(center); button \(buttonFrame); workspace \(webFrame)")
+            web.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: center.x - webFrame.minX, dy: center.y - webFrame.minY)).tap()
+        } else {
+            menu.tap()
+        }
         let actions = ["Camera", "Photos", "Files"].map { web.buttons[$0] }
         if !actions[0].waitForExistence(timeout: 15) {
             capture("04-attachments-" + scenario + "-failure")
