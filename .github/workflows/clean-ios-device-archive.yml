@@ -1,4 +1,4 @@
-name: Verify universal iOS device archive
+name: Package and verify universal unsigned IPA
 on:
   push:
     branches: [test/ios-clean-rebuild]
@@ -46,3 +46,43 @@ jobs:
           assert not (app / "embedded.mobileprovision").exists()
           print("Verified one physical-device app for iPhone and iPad. Unsigned; no installable IPA exported.")
           PY
+      - name: Package and test one unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/OpenMind-unsigned.xcarchive/Products/Applications/OpenMind.app"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          mkdir -p "$stage/Payload" "$RUNNER_TEMP/unsigned-ipa"
+          ditto "$app" "$stage/Payload/OpenMind.app"
+          output="$RUNNER_TEMP/unsigned-ipa"
+          ditto -c -k --keepParent "$stage/Payload" "$output/OpenMind-unsigned.ipa"
+          python3 - "$output/OpenMind-unsigned.ipa" <<'PY'
+          import plistlib, re, subprocess, sys, tempfile, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as ipa:
+              assert ipa.testzip() is None
+              app = "Payload/OpenMind.app/"
+              names = ipa.namelist()
+              assert all(name == "Payload/" or name.startswith(app) for name in names)
+              assert not any("embedded.mobileprovision" in name or "_CodeSignature/" in name for name in names)
+              info = plistlib.loads(ipa.read(app + "Info.plist"))
+              assert info["UIDeviceFamily"] == [1, 2]
+              assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
+              assert info["CFBundleIdentifier"] == "app.jackfruit686.openmind-harness.clean"
+              executable = ipa.read(app + info["CFBundleExecutable"])
+              with tempfile.NamedTemporaryFile() as binary:
+                  binary.write(executable)
+                  binary.flush()
+                  platform = subprocess.check_output(["xcrun", "vtool", "-show-build", binary.name], text=True)
+                  assert re.search(r"^\s*platform\s+IOS\s*$", platform, re.MULTILINE), platform
+          print("Unsigned IPA passed: readable Payload, iPhone+iPad, iOS device executable, no provisioning profile.")
+          PY
+          (cd "$output" && shasum -a 256 OpenMind-unsigned.ipa > SHA256SUMS)
+          cat "$output/SHA256SUMS"
+      - name: Keep the unsigned test IPA for download
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: OpenMind-universal-unsigned-IPA
+          path: ${{ runner.temp }}/unsigned-ipa/
+          if-no-files-found: error
+          retention-days: 5
