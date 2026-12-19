@@ -18,8 +18,8 @@ cleanup() {
   if (( status != 0 )); then
     if [[ -f "$dir/server.log" ]]; then cat "$dir/server.log"; fi
     if [[ -f "$dir/observed.jsonl" ]]; then cat "$dir/observed.jsonl"; fi
-    xcrun simctl spawn "$sim" log show --last 25m --style compact \
-      --predicate 'subsystem == "app.jackfruit686.openmind-harness.clean" AND category == "TouchProbe"' || true
+    xcrun simctl spawn "$sim" log show --last 45m --style compact \
+      --predicate 'subsystem == "app.jackfruit686.openmind-harness.clean" AND (category == "TouchProbe" OR category == "BridgeCall")' || true
   fi
   rm -rf "$dir"
   exit "$status"
@@ -55,6 +55,7 @@ root = pathlib.Path(sys.argv[1])
 events = [json.loads(line) for line in (root / "observed.jsonl").read_text().splitlines()]
 assert {"/assets", "/api/chat", "/api/state"} <= {e["route"] for e in events if e["kind"] == "openui"}, events
 assert sum(e.get("route") == "/api/state" for e in events if e["kind"] == "openui") >= 10, events
+assert [e for e in events if e["kind"] == "mcp-call"] == [{"kind": "mcp-call", "tool": "omjb_status"}], events
 assert [e for e in events if e["kind"] == "mcp-status"] == [
     {"kind": "mcp-status", "configured": True, "runs": 2, "observations": 3, "read_only": True}
 ], events

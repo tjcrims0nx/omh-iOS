@@ -88,7 +88,7 @@ const startupDashboard = createHTTPServer(async (req, res) => {
     res.writeHead(204).end();
     return;
   }
-  if (req.method !== 'GET' || !(req.url?.startsWith('/assets/') || ['/api/chat', '/api/session', '/api/state'].includes(req.url))) {
+  if (req.method !== 'GET' || !(req.url?.startsWith('/assets/') || ['/app-icon.webp', '/api/chat', '/api/session', '/api/state'].includes(req.url))) {
     res.writeHead(404).end();
     return;
   }
@@ -110,6 +110,10 @@ const mcp = createServer(tls, async (req, res) => {
   try {
     if (req.url !== '/mcp' || req.method !== 'POST') { res.writeHead(404).end(); return; }
     if (req.headers.authorization !== 'Bearer ' + bridgeToken) { res.writeHead(401).end(); return; }
+    res.once('finish', () => console.log('Bridge HTTP:', res.statusCode));
+    res.once('close', () => {
+      if (!res.writableFinished) console.warn('Bridge HTTP: connection closed before response');
+    });
     let transport;
     if (req.headers['mcp-session-id']) {
       transport = sessions.get(req.headers['mcp-session-id']);
@@ -127,11 +131,17 @@ const mcp = createServer(tls, async (req, res) => {
       }));
       server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
         if (params.name !== 'omjb_status' || Object.keys(params.arguments ?? {}).length) throw new Error('Only the read-only status check is enabled in this runner');
-        const result = await evidence.call(params.name, params.arguments);
-        const counts = JSON.parse(result.content[0].text);
-        if (result.isError || counts.runs !== 2 || counts.observations !== 3 || counts.read_only !== true) throw new Error('Unexpected SQLite evidence result');
-        await record({kind: 'mcp-status', ...counts});
-        return result;
+        await record({kind: 'mcp-call', tool: 'omjb_status'});
+        try {
+          const result = await evidence.call(params.name, params.arguments);
+          const counts = JSON.parse(result.content[0].text);
+          if (result.isError || counts.runs !== 2 || counts.observations !== 3 || counts.read_only !== true) throw new Error('Unexpected SQLite evidence result');
+          await record({kind: 'mcp-status', ...counts});
+          return result;
+        } catch (error) {
+          console.error('Bridge fixture: approved status failed in the SQLite evidence service', error);
+          throw error;
+        }
       });
       await server.connect(transport);
     }
@@ -142,6 +152,9 @@ const mcp = createServer(tls, async (req, res) => {
     res.end();
   }
 });
+// The approval screen leaves the HTTPS session idle longer than Node's default five seconds.
+// Avoid a fixture-only idle close during the test; the production transport is unchanged.
+mcp.keepAliveTimeout = 60_000;
 const models = createServer(tls, async (req, res) => {
  try {
   if (req.url !== '/v1/chat/completions' || req.method !== 'POST') { res.writeHead(404).end(); return; }

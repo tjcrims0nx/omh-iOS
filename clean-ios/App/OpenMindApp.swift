@@ -92,7 +92,8 @@ private struct Workspace: View {
                     connectionForm
                 } else if let runtime {
                     let current = revision
-                    Dashboard(runtime: runtime, personalModelRevision: personalModelRevision, ready: {
+                    Dashboard(runtime: runtime, personalModelRevision: personalModelRevision,
+                              workspaceExposed: loadPhase == .ready, ready: {
                         if revision == current, loadPhase == .opening { loadPhase = .ready }
                     }, issue: {
                         if revision == current { loadPhase = .failed($0) }
@@ -367,6 +368,7 @@ private final class FixtureTouchWebView: WKWebView {
 private struct Dashboard: UIViewRepresentable {
     let runtime: Runtime
     let personalModelRevision: UUID
+    let workspaceExposed: Bool
     let ready: () -> Void
     let issue: (String) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(runtime, personalModelRevision, ready, issue) }
@@ -377,9 +379,10 @@ private struct Dashboard: UIViewRepresentable {
         configuration.userContentController.addScriptMessageHandler(context.coordinator.personalProvider,
                                                                     contentWorld: .page, name: "omhPersonalProvider")
         #if DEBUG && targetEnvironment(simulator)
+        let inspectFixture = ["https://[::1]:4443", "https://[::1]:4446"].contains(runtime.url.absoluteString)
+            && ProcessInfo.processInfo.arguments.contains("-OMHInspectSimulatorComposer")
         // Report only fixture categories, never the textarea's text.
-        if runtime.url.absoluteString == "https://[::1]:4443",
-           ProcessInfo.processInfo.arguments.contains("-OMHInspectSimulatorComposer") {
+        if inspectFixture {
             let script = WKUserScript(source: """
                 const marker = document.createElement('span');
                 marker.style.cssText = 'position:fixed;left:1px;top:1px;pointer-events:none;font-size:1px';
@@ -565,8 +568,7 @@ private struct Dashboard: UIViewRepresentable {
         #endif
         let web: WKWebView
         #if DEBUG && targetEnvironment(simulator)
-        if runtime.url.absoluteString == "https://[::1]:4443",
-           ProcessInfo.processInfo.arguments.contains("-OMHInspectSimulatorComposer") {
+        if inspectFixture {
             web = FixtureTouchWebView(frame: .zero, configuration: configuration)
         } else {
             web = WKWebView(frame: .zero, configuration: configuration)
@@ -574,11 +576,24 @@ private struct Dashboard: UIViewRepresentable {
         #else
         web = WKWebView(frame: .zero, configuration: configuration)
         #endif
+        applyWorkspaceExposure(to: web)
         web.navigationDelegate = context.coordinator
         context.coordinator.open(web)
         return web
     }
+    private func applyWorkspaceExposure(to web: WKWebView) {
+        // WebKit can publish a remote AX subtree before SwiftUI removes
+        // the sibling opening panel. Gate UIKit itself without hiding the
+        // WebView from rendering, which would impede the two-frame probe.
+        if web.accessibilityElementsHidden == workspaceExposed {
+            web.accessibilityElementsHidden = !workspaceExposed
+        }
+        if web.isUserInteractionEnabled != workspaceExposed {
+            web.isUserInteractionEnabled = workspaceExposed
+        }
+    }
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        applyWorkspaceExposure(to: uiView)
         guard context.coordinator.personalModelRevision != personalModelRevision else { return }
         context.coordinator.personalModelRevision = personalModelRevision
         context.coordinator.personalProvider.cancelPending()

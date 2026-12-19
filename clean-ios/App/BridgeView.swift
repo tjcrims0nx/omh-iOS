@@ -1,5 +1,6 @@
 import SwiftUI
 import OMHMCP
+import OSLog
 
 struct BridgeView: View {
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +18,7 @@ struct BridgeView: View {
     @State private var showingApproval = false
     @State private var result = ""
     private struct Call { let name: String; let json: String }
+    private let callLog = Logger(subsystem: "app.jackfruit686.openmind-harness.clean", category: "BridgeCall")
     private let allowed: Set<String> = ["omjb_status","omjb_list_runs","omjb_run_summary","omjb_pending_reviews","omjb_compare_runs"]
 
     var body: some View {
@@ -113,10 +115,33 @@ struct BridgeView: View {
                 result = String(String(decoding: bytes, as: UTF8.self).prefix(48_000))
             } catch {
                 guard active == generation else { return }
+                callLog.error("Approved read-only request failed: \(failureCode(error), privacy: .public)")
                 result = "Bridge call failed."
             }
             if active == generation { work = nil }
         }
+    }
+
+    // Only report categories and numeric codes, never remote messages, payloads or credentials.
+    private func failureCode(_ error: Error) -> String {
+        if let error = error as? MCPClientError {
+            switch error {
+            case .notInitialized: return "not-initialized"
+            case .transportError(let cause): return failureCode(cause)
+            case .protocolError: return "protocol"
+            case .cancelled: return "cancelled"
+            }
+        }
+        if let error = error as? MCPTransportError {
+            switch error {
+            case .invalidConfiguration: return "invalid-configuration"
+            case .invalidResponse: return "non-http-response"
+            case .authRequired: return "auth-required"
+            case .httpStatus(let status): return "http-\(status)"
+            }
+        }
+        if let error = error as? URLError { return "url-\(error.errorCode)" }
+        return error is CancellationError ? "cancelled" : "decode-or-encode"
     }
 
     private func cancel() {

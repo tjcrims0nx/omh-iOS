@@ -102,7 +102,7 @@ final class WorkspaceTests: XCTestCase {
         if !found { attachOpenUI(web) }
         XCTAssertTrue(found, "The named attachment disclosure was not exposed")
         XCTAssertTrue(menu.isHittable)
-        if scenario == "first-connect", UIDevice.current.userInterfaceIdiom == .phone {
+        if ["first-connect", "startup-retry"].contains(scenario), UIDevice.current.userInterfaceIdiom == .phone {
             // Exercise a single physical tap at the visible control's center.
             // The element action can focus this WebKit AX node without delivering a touch.
             let buttonFrame = menu.frame
@@ -245,6 +245,7 @@ final class WorkspaceTests: XCTestCase {
     @MainActor
     func testStartupFailureAndRetryWaitForMountedOpenUI() async throws {
         let app = XCUIApplication()
+        app.launchArguments.append("-OMHInspectSimulatorComposer")
         app.launch()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
         if app.buttons["Connection"].exists {
@@ -281,11 +282,22 @@ final class WorkspaceTests: XCTestCase {
         capture("startup-openui-not-yet-mounted")
         try await startupFixture("release")
 
-        XCTAssertTrue(composer.waitForExistence(timeout: 15), "The real OpenUI composer did not appear after mount")
-        XCTAssertFalse(status.exists, "The opening panel must be removed after the workspace is ready")
-        verifyAttachmentMenu(in: app.webViews.firstMatch, scenario: "first-connect")
+        // A WebKit AX element is not proof that the native opening panel
+        // has retired. Synchronize on the native transition before tapping.
+        guard status.waitForNonExistence(timeout: 15) else {
+            capture("startup-terminal-still-visible")
+            XCTFail("The opening terminal must disappear after OpenUI mounts; status: " + status.label)
+            return
+        }
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "The real OpenUI composer did not appear after mount")
+        XCTAssertTrue(composer.isHittable, "The mounted composer must receive user input")
+        XCTAssertFalse(error.exists)
+        capture("startup-openui-ready")
+        verifyAttachmentMenu(in: app.webViews.firstMatch, scenario: "startup-retry")
         app.buttons["Connection"].tap()
-        app.buttons["Disconnect"].tap()
+        let disconnect = app.buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
+        disconnect.tap()
         XCTAssertTrue(setup.waitForExistence(timeout: 10))
     }
 
@@ -372,7 +384,9 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(approval.waitForExistence(timeout: 10))
         approval.buttons["Allow once"].tap()
         let result = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "read_only", "observations")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 30), "Expected the actual SQLite read-only result on screen")
+        let resultReady = result.waitForExistence(timeout: 30)
+        if !resultReady { capture("15-bridge-call-failure") }
+        XCTAssertTrue(resultReady, "Expected the actual SQLite read-only result on screen")
         capture("15-bridge-result")
         let disconnect = app.buttons["Disconnect"]
         if !disconnect.isHittable { app.swipeDown() }
