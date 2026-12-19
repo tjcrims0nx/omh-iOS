@@ -1,5 +1,6 @@
 /* Test-only loopback services. No public listener or production credentials. */
 import {createServer} from 'node:https';
+import {createServer as createHTTPServer} from 'node:http';
 import {readFile, writeFile, appendFile} from 'node:fs/promises';
 import {createHash, randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
@@ -7,6 +8,7 @@ import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
 import {makeCompanion} from './https.mjs';
 
 const [harness, bridge, dir, python] = process.argv.slice(2).map(p => resolve(p));
@@ -46,6 +48,63 @@ companion.on('request', (req, res) => {
     }
  });
 });
+// A separate authenticated loopback companion serves exactly one 503,
+// then delays the real OpenUI module until the UI test releases it.
+const indexHTML = await readFile(join(harness, 'frontend-next/dist/index.html'), 'utf8');
+const moduleTag = /<script\s+type="module"[^>]*\ssrc="([^"]+)"[^>]*><\/script>/;
+const assetPath = indexHTML.match(moduleTag)?.[1];
+if (!assetPath?.startsWith('/assets/')) throw new Error('Missing mobile OpenUI entry module');
+const gatedHTML = indexHTML.replace(moduleTag, '<script defer src="/__omh_startup_bootstrap.js"></script>');
+let triedStartup = false;
+let markDocumentLoaded, releaseOpenUI;
+const documentLoaded = new Promise(resolve => { markDocumentLoaded = resolve; });
+const openUIReleased = new Promise(resolve => { releaseOpenUI = resolve; });
+const startupDashboard = createHTTPServer(async (req, res) => {
+ try {
+  switch (req.url) {
+   case '/':
+    if (!triedStartup) { triedStartup = true; res.writeHead(503).end(); return; }
+    res.writeHead(200, {'content-type':'text/html; charset=utf-8'}).end(gatedHTML);
+    return;
+   case '/__omh_startup_bootstrap.js':
+    res.writeHead(200, {'content-type':'text/javascript; charset=utf-8'}).end(`
+      window.addEventListener('load', async () => {
+        const response = await fetch('/__omh_startup_wait');
+        if (response.ok) await import(${JSON.stringify(assetPath)});
+      }, {once:true});
+    `);
+    return;
+   case '/__omh_startup_wait':
+    markDocumentLoaded();
+    await openUIReleased;
+    res.writeHead(204).end();
+    return;
+   case '/__omh_startup_loaded':
+    await documentLoaded;
+    res.writeHead(204).end();
+    return;
+   case '/__omh_startup_release':
+    releaseOpenUI();
+    res.writeHead(204).end();
+    return;
+  }
+  if (req.method !== 'GET' || !(req.url?.startsWith('/assets/') || ['/api/chat', '/api/session', '/api/state'].includes(req.url))) {
+    res.writeHead(404).end();
+    return;
+  }
+  const upstream = await fetch('http://127.0.0.1:' + dashboard.address().port + req.url);
+  res.writeHead(upstream.status, {'content-type':upstream.headers.get('content-type') ?? 'application/octet-stream'});
+  res.end(Buffer.from(await upstream.arrayBuffer()));
+ } catch (error) {
+  console.error(error);
+  if (!res.headersSent) res.writeHead(502);
+  res.end();
+ }
+});
+startupDashboard.listen(0, '127.0.0.1');
+await once(startupDashboard, 'listening');
+const startup = makeCompanion({...tls, token:runtimeToken, upstreamPort:startupDashboard.address().port});
+
 const sessions = new Map();
 const mcp = createServer(tls, async (req, res) => {
   try {
@@ -93,6 +152,8 @@ const models = createServer(tls, async (req, res) => {
   if (body.model !== 'fixture/model' || body.stream !== false ||
       body.messages?.at(-1)?.content !== 'Verify the custom API') { res.writeHead(400).end(); return; }
   await record({kind:'personal-provider', model:'fixture/model', bearer:true});
+  // Hold the fixture response long enough for both simulators to capture the live orb.
+  await delay(9000);
   res.writeHead(200, {'Content-Type':'application/json'});
   res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'Custom HTTPS model replied.'}}]}));
  } catch {
@@ -103,5 +164,6 @@ const models = createServer(tls, async (req, res) => {
 models.listen(4445, '::1');
 companion.listen(4443, '::1');
 mcp.listen(4444, '::1');
-await Promise.all([once(companion, 'listening'), once(mcp, 'listening'), once(models, 'listening')]);
+startup.listen(4446, '::1');
+await Promise.all([once(companion, 'listening'), once(mcp, 'listening'), once(models, 'listening'), once(startup, 'listening')]);
 await writeFile(join(dir, 'ready'), 'ready\n');

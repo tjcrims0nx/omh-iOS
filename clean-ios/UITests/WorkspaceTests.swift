@@ -198,7 +198,10 @@ final class WorkspaceTests: XCTestCase {
 
     func testLiveOpenUIUsesPersonalModelProvider() {
         let app = XCUIApplication()
+        app.launchArguments.append("-OMHInspectVisualParity")
         let web = launchRuntime(app, inspectComposer: true)
+        let motion = assertVisualParity(in: web, fields: ["palette=desktop", "chips=desktop"], animationField: "silver")
+        capture("17-desktop-purple-palette-and-composer")
         app.buttons["Custom model provider"].tap()
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 10))
         fill(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
@@ -225,14 +228,13 @@ final class WorkspaceTests: XCTestCase {
         if !send.isHittable { web.swipeUp() }
         XCTAssertTrue(send.isHittable, "Could not reach Send in the model test")
         send.tap()
+        _ = assertVisualParity(in: web, fields: ["palette=desktop"], animationField: "thinking", motion: motion)
+        capture("18-purple-chrome-thinking")
         let answer = web.staticTexts["Custom HTTPS model replied."]
         XCTAssertTrue(answer.waitForExistence(timeout: 30), "Custom model did not return a visible reply")
-        let chrome = web.staticTexts.matching(NSPredicate(
-            format: "label CONTAINS %@", "desktop palette: true; silver composer: true; purple reply: true"
-        )).firstMatch
-        XCTAssertTrue(chrome.waitForExistence(timeout: 10), "The desktop palette and both desktop chrome orbs must appear")
-        capture("18-desktop-purple-and-silver-chat")
-        capture("17-custom-model-reply")
+        _ = assertVisualParity(in: web, fields: ["palette=desktop", "silver=" + motion, "observed-thinking=true"],
+                               animationField: "reply", motion: motion)
+        capture("19-desktop-purple-reply-and-silver-composer")
         app.buttons["Custom model provider"].tap()
         let remove = app.buttons["Remove provider"]
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
@@ -240,14 +242,90 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
     }
 
+    @MainActor
+    func testStartupFailureAndRetryWaitForMountedOpenUI() async throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
+        if app.buttons["Connection"].exists {
+            app.buttons["Connection"].tap()
+            let disconnect = app.buttons["Disconnect"]
+            XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
+            disconnect.tap()
+        }
+        let setup = app.buttons["Connect runtime"]
+        XCTAssertTrue(setup.waitForExistence(timeout: 15))
+        setup.tap()
+        fill(app.textFields["https://runtime.example"], "https://[::1]:4446")
+        fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
+        submitRuntime(app)
+        XCTAssertTrue(app.navigationBars["Runtime connection"].waitForNonExistence(timeout: 15))
+
+        let status = app.staticTexts["workspace-startup-status"]
+        let error = app.staticTexts["workspace-startup-error"]
+        let composer = app.webViews.firstMatch.textViews["Message composer"]
+        XCTAssertTrue(error.waitForExistence(timeout: 10), "An HTTP failure needs a persistent recovery screen")
+        XCTAssertEqual(status.label, "Runtime unavailable")
+        XCTAssertTrue(error.label.contains("HTTP 503"))
+        XCTAssertFalse(composer.exists)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "The failure is a persistent screen, not a dismissible alert")
+        XCTAssertTrue(app.buttons["Edit connection"].exists)
+        capture("startup-https-failure")
+
+        app.buttons["Retry"].tap()
+        try await startupFixture("loaded") // The HTML load event fired, but the production module is still held.
+        XCTAssertTrue(status.waitForExistence(timeout: 5), "The native loading status must remain accessible")
+        XCTAssertEqual(status.label, "Opening the trusted HTTPS workspace…")
+        XCTAssertFalse(error.exists)
+        XCTAssertFalse(composer.exists)
+        capture("startup-openui-not-yet-mounted")
+        try await startupFixture("release")
+
+        XCTAssertTrue(composer.waitForExistence(timeout: 15), "The real OpenUI composer did not appear after mount")
+        XCTAssertFalse(status.exists, "The opening panel must be removed after the workspace is ready")
+        verifyAttachmentMenu(in: app.webViews.firstMatch, scenario: "first-connect")
+        app.buttons["Connection"].tap()
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(setup.waitForExistence(timeout: 10))
+    }
+
+    private func startupFixture(_ path: String) async throws {
+        var request = URLRequest(url: URL(string: "https://[::1]:4446/__omh_startup_" + path)!)
+        request.timeoutInterval = 10
+        let fixtureAuthorization = Data("omh:runtime-simulator-fixture-not-a-secret".utf8).base64EncodedString()
+        request.setValue("Basic " + fixtureAuthorization, forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, "Startup fixture did not complete " + path)
+    }
+
+    private func assertVisualParity(in web: XCUIElement, fields: [String], animationField: String,
+                                    motion: String? = nil) -> String {
+        let probe = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Visual parity: ")).firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 10), "The visual probe did not start")
+        let reportedMotion = probe.label.contains("motion=reduced") ? "static" : "animated"
+        let expectedMotion = motion ?? reportedMotion
+        let expectedFields = fields + [animationField + "=" + expectedMotion,
+                                       expectedMotion == "static" ? "motion=reduced" : "motion=full"]
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        var label = ""
+        repeat {
+            label = probe.label
+            let status = label.replacingOccurrences(of: "Visual parity: ", with: "").components(separatedBy: "; ")
+            if expectedFields.allSatisfy(status.contains) { return expectedMotion }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        attachOpenUI(web)
+        XCTFail("Expected \(expectedFields.joined(separator: ", ")); observed \(label)")
+        return expectedMotion
+    }
+
     private func launchRuntime(_ app: XCUIApplication, inspectComposer: Bool = false) -> XCUIElement {
         if inspectComposer { app.launchArguments.append("-OMHInspectSimulatorComposer") }
         app.launch()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
         let web = app.webViews.firstMatch
-        if !web.exists {
-            let connect = app.buttons["Connect runtime"]
-            XCTAssertTrue(connect.waitForExistence(timeout: 15), "First connection entry did not appear")
+        let connect = app.buttons["Connect runtime"]
+        if connect.exists {
             connect.tap()
             fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
             fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")

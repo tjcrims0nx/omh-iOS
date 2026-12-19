@@ -67,6 +67,9 @@ private struct Runtime: Equatable {
 
 private struct Workspace: View {
     private enum RuntimeField: Hashable { case address, token }
+    private enum LoadPhase: Equatable {
+        case opening, ready, failed(String)
+    }
     @FocusState private var runtimeField: RuntimeField?
     @AppStorage("runtimeAddress") private var address = ""
     @State private var runtime: Runtime?
@@ -76,12 +79,11 @@ private struct Workspace: View {
     @State private var entry = ""
     @State private var token = ""
     @State private var issue: String?
-    @State private var loadIssue: String?
+    @State private var loadPhase = LoadPhase.opening
     @State private var bridgeShowing = false
     @State private var personalModelShowing = false
     @State private var personalModelRevision = UUID()
     @State private var revision = UUID()
-    @State private var workspaceReady = false
 
     var body: some View {
         NavigationStack {
@@ -91,15 +93,24 @@ private struct Workspace: View {
                 } else if let runtime {
                     let current = revision
                     Dashboard(runtime: runtime, personalModelRevision: personalModelRevision, ready: {
-                        if revision == current { workspaceReady = true }
+                        if revision == current, loadPhase == .opening { loadPhase = .ready }
                     }, issue: {
-                        if revision == current { loadIssue = $0 }
+                        if revision == current { loadPhase = .failed($0) }
                     }).id(current)
+                        .accessibilityHidden(loadPhase != .ready)
                         .overlay {
-                            if !workspaceReady && loadIssue == nil {
+                            switch loadPhase {
+                            case .opening:
                                 startupPanel(connecting: true)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
+                                    .onAppear {
+                                        if UIAccessibility.isVoiceOverRunning {
+                                            UIAccessibility.post(notification: .announcement, argument: openingStatus)
+                                        }
+                                    }
+                            case .failed(let detail):
+                                startupPanel(connecting: false, failure: detail)
+                            case .ready:
+                                EmptyView()
                             }
                         }
                 } else {
@@ -127,10 +138,6 @@ private struct Workspace: View {
                     connectionForm.navigationTitle("Runtime connection")
                 }.onDisappear { token = "" }
             }
-            .alert("Runtime unavailable", isPresented: Binding(get: { loadIssue != nil }, set: { if !$0 { loadIssue = nil } })) {
-                Button("Dismiss", role: .cancel) { loadIssue = nil }
-                Button("Retry") { loadIssue = nil; workspaceReady = false; revision = UUID() }
-            } message: { Text(loadIssue ?? "") }
             .onAppear {
                 if runtime == nil, let url = Runtime.endpoint(address),
                    let token = Keys.get("runtime:" + url.absoluteString) {
@@ -145,31 +152,40 @@ private struct Workspace: View {
         guard let pendingRuntime else { return }
         self.pendingRuntime = nil
         // Mount the new web view only after the native form is dismissed.
-        workspaceReady = false
+        loadPhase = .opening
         runtime = pendingRuntime
         revision = UUID()
     }
-    private func startupPanel(connecting: Bool) -> some View {
+    private let openingStatus = "Opening the trusted HTTPS workspace…"
+
+    private func startupPanel(connecting: Bool, failure: String? = nil) -> some View {
         let surface = Color(red: 25.0 / 255, green: 20.0 / 255, blue: 33.0 / 255)
         let base = Color(red: 16.0 / 255, green: 13.0 / 255, blue: 23.0 / 255)
         let accent = Color(red: 213.0 / 255, green: 164.0 / 255, blue: 1)
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Image(systemName: "terminal").foregroundStyle(accent)
+                Image(systemName: "terminal").foregroundStyle(accent).accessibilityHidden(true)
                 Text("OpenMind Harness").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if connecting { ProgressView().tint(accent).accessibilityLabel("Opening workspace") }
+                if connecting { ProgressView().tint(accent).accessibilityHidden(true) }
             }
             VStack(alignment: .leading, spacing: 7) {
                 Text("> workspace").foregroundStyle(accent).accessibilityHidden(true)
-                Text(connecting ? "Opening the trusted HTTPS workspace…" : "Waiting for a trusted runtime connection.")
+                Text(failure != nil ? "Runtime unavailable" : connecting ? openingStatus : "Waiting for a trusted runtime connection.")
                     .accessibilityIdentifier("workspace-startup-status")
+                if let failure { Text(failure).accessibilityIdentifier("workspace-startup-error") }
             }
             .font(.callout.monospaced())
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .background(base, in: RoundedRectangle(cornerRadius: 8))
-            if !connecting {
+            if failure != nil {
+                HStack {
+                    Button("Retry") { loadPhase = .opening; revision = UUID() }
+                        .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(base)
+                    Button("Edit connection") { configure() }.tint(accent)
+                }
+            } else if !connecting {
                 Button("Connect runtime") { configure() }
                     .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(base)
             }
@@ -200,7 +216,7 @@ private struct Workspace: View {
             if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
             Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
             if runtime != nil { Button("Disconnect", role: .destructive) {
-                address = ""; workspaceReady = false; runtime = nil; revision = UUID(); presentation = false
+                address = ""; loadPhase = .opening; runtime = nil; revision = UUID(); presentation = false
             } }
         }
     }
@@ -384,10 +400,7 @@ private struct Dashboard: UIViewRepresentable {
                         '; attachment click/up/down: ' + [fileClicks,fileUps,fileDowns].join('/') +
                         '; target: ' + fileTarget + '; document event: ' + lastDocumentEvent + '; center hit: ' + centerHit +
                         '; expanded: ' + (button?.getAttribute('aria-expanded') ?? 'missing') +
-                        '; disabled: ' + Boolean(button?.disabled) + '; menu: ' + Boolean(panel?.getClientRects().length) +
-                        '; desktop palette: ' + Boolean(document.querySelector('.omh-shell.native-design')) +
-                        '; silver composer: ' + Boolean(document.querySelector('.composer .orb-black')) +
-                        '; purple reply: ' + Boolean(document.querySelector('.message.assistant .orb-purple'));
+                        '; disabled: ' + Boolean(button?.disabled) + '; menu: ' + Boolean(panel?.getClientRects().length);
                 };
                 for (const type of ['click', 'pointerup', 'pointerdown']) {
                     document.addEventListener(type, event => {
@@ -412,6 +425,136 @@ private struct Dashboard: UIViewRepresentable {
                 }, 500);
                 """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
             configuration.userContentController.addUserScript(script)
+            if ProcessInfo.processInfo.arguments.contains("-OMHInspectVisualParity") {
+                // Evidence only, in the isolated world of the local simulator fixture.
+                let visualProbe = WKUserScript(source: #"""
+                    (() => {
+                        const output = document.createElement('span');
+                        output.style.cssText = 'position:fixed;right:1px;top:1px;pointer-events:none;font-size:1px';
+                        document.body.appendChild(output);
+                        const motion = matchMedia('(prefers-reduced-motion: reduce)');
+                        let chipsSeen = false, thinkingSeen = false, frame = null, resample = null;
+                        let samples = new WeakMap();
+                        const samplingSurface = document.createElement('canvas');
+                        samplingSurface.width = samplingSurface.height = 16;
+                        const pixels = samplingSurface.getContext('2d', {willReadFrequently: true});
+
+                        const drawn = (element) => {
+                            if (!element) return false;
+                            const rect = element.getBoundingClientRect();
+                            const viewport = visualViewport;
+                            const left = viewport?.offsetLeft ?? 0;
+                            const top = viewport?.offsetTop ?? 0;
+                            const right = left + (viewport?.width ?? innerWidth);
+                            const bottom = top + (viewport?.height ?? innerHeight);
+                            if (!(rect.width > 0 && rect.height > 0 && rect.right > left && rect.left < right &&
+                                  rect.bottom > top && rect.top < bottom)) return false;
+                            for (let current = element; current; current = current.parentElement) {
+                                const style = getComputedStyle(current);
+                                if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) return false;
+                                if (current !== element && /hidden|clip|auto|scroll/.test(style.overflowY + style.overflowX)) {
+                                    const clip = current.getBoundingClientRect();
+                                    if (rect.right <= clip.left || rect.left >= clip.right ||
+                                        rect.bottom <= clip.top || rect.top >= clip.bottom) return false;
+                                }
+                            }
+                            return true;
+                        };
+                        const hasColor = (css, rgb) => css.replaceAll(' ', '').includes(rgb);
+                        const moving = (key, type, value) => {
+                            const previous = samples.get(key);
+                            if (previous?.type === type && (previous.moved || previous.value !== value)) {
+                                samples.set(key, {type, value, moved: true});
+                                return 'animated';
+                            }
+                            samples.set(key, {type, value, moved: false});
+                            return 'sampling';
+                        };
+                        const orb = (root, artColor, duration, layer) => {
+                            if (!drawn(root)) return 'hidden';
+                            if (root.dataset.renderer === 'webgpu') {
+                                const canvas = root.querySelector('canvas');
+                                if (motion.matches || !drawn(canvas) || !pixels) return 'incorrect';
+                                try {
+                                    pixels.clearRect(0, 0, 16, 16);
+                                    pixels.drawImage(canvas, 0, 0, 16, 16);
+                                    const rgba = pixels.getImageData(0, 0, 16, 16).data;
+                                    if (!rgba.some((value, index) => index % 4 === 3 && value > 0)) return 'sampling';
+                                    return moving(root, 'gpu', rgba.join(','));
+                                } catch {
+                                    return 'sampling';
+                                }
+                            }
+                            const art = root.querySelector('.composer-orb-fallback');
+                            if (!drawn(art)) return 'hidden';
+                            const gradient = getComputedStyle(art).backgroundImage;
+                            if (!gradient.includes('conic-gradient(') || !hasColor(gradient, artColor)) return 'incorrect';
+                            const style = getComputedStyle(art, layer);
+                            if (layer && (style.content === 'none' || style.content === 'normal' ||
+                                style.visibility !== 'visible' || Number(style.opacity) === 0 ||
+                                !style.backgroundImage.includes('conic-gradient('))) return 'incorrect';
+                            if (motion.matches) return style.animationName === 'none' ? 'static' : 'incorrect';
+                            if (style.animationName !== 'composer-orb-tide' || style.animationDuration !== duration ||
+                                style.animationPlayState !== 'running') return 'incorrect';
+                            return moving(art, layer ?? 'base', style.transform);
+                        };
+                        const correct = state => state === (motion.matches ? 'static' : 'animated');
+                        const measure = () => {
+                            frame = null;
+                            const shell = document.querySelector('.omh-shell');
+                            const stage = shell?.querySelector('.stage');
+                            const composer = shell?.querySelector('.composer');
+                            const stageStyled = stage && hasColor(getComputedStyle(stage).backgroundColor, '16,13,23') &&
+                                hasColor(getComputedStyle(stage, '::before').backgroundImage, '48,32,71') &&
+                                hasColor(getComputedStyle(stage, '::after').backgroundImage, '68,36,91');
+                            const composerStyled = composer &&
+                                hasColor(getComputedStyle(composer).backgroundImage, '27,24,36');
+                            const palette = stageStyled && composerStyled && hasColor(getComputedStyle(shell).color, '243,239,248');
+                            const chips = [...document.querySelectorAll('[aria-label="Prompt suggestions"] button')];
+                            chipsSeen ||= chips.length === 3 && chips.every(button => {
+                                const icon = button.querySelector('svg.suggestion-arrow[aria-hidden="true"]');
+                                return drawn(icon) && button.getBoundingClientRect().height >= 44 &&
+                                    icon.querySelector('path')?.getAttribute('d') === 'M3 9 9 3M4 3h5v5';
+                            });
+                            const silver = orb(composer?.querySelector('.liquid-compose-input .orb-black'), '106,116,132', '3.8s', '::after');
+                            const thinking = orb(shell?.querySelector('.assistant-waiting .orb-purple[data-active="true"]'),
+                                '203,115,255', '1.9s', '::after');
+                            const reply = orb(shell?.querySelector('.message.assistant .orb-purple[data-drifting="true"]'),
+                                '203,115,255', '5.2s', null);
+                            thinkingSeen ||= correct(thinking);
+                            const state = 'Visual parity: palette=' + (palette ? 'desktop' : 'incorrect') +
+                                '; chips=' + (chipsSeen ? 'desktop' : 'missing') +
+                                '; motion=' + (motion.matches ? 'reduced' : 'full') +
+                                '; silver=' + silver + '; thinking=' + thinking +
+                                '; observed-thinking=' + thinkingSeen + '; reply=' + reply;
+                            if (output.textContent !== state) output.textContent = state;
+                            if ([silver, thinking, reply].includes('sampling') && resample === null) {
+                                resample = setTimeout(() => { resample = null; schedule(); }, 80);
+                            }
+                        };
+                        const schedule = () => { if (frame === null) frame = requestAnimationFrame(measure); };
+                        const observer = new MutationObserver(changes => {
+                            if (changes.some(change => !output.contains(change.target))) schedule();
+                        });
+                        observer.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true,
+                            attributeFilter: ['class', 'data-active', 'data-drifting', 'data-renderer', 'style']});
+                        motion.addEventListener('change', () => {
+                            thinkingSeen = false;
+                            samples = new WeakMap();
+                            schedule();
+                        });
+                        visualViewport?.addEventListener('resize', schedule);
+                        document.addEventListener('scroll', schedule, {capture: true, passive: true});
+                        window.addEventListener('pagehide', () => {
+                            observer.disconnect();
+                            clearTimeout(resample);
+                            cancelAnimationFrame(frame);
+                        }, {once: true});
+                        schedule();
+                    })();
+                    """#, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+                configuration.userContentController.addUserScript(visualProbe)
+            }
         }
         #endif
         let web: WKWebView
@@ -426,7 +569,7 @@ private struct Dashboard: UIViewRepresentable {
         web = WKWebView(frame: .zero, configuration: configuration)
         #endif
         web.navigationDelegate = context.coordinator
-        web.load(URLRequest(url: runtime.url, cachePolicy: .reloadIgnoringLocalCacheData))
+        context.coordinator.open(web)
         return web
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {
@@ -436,9 +579,10 @@ private struct Dashboard: UIViewRepresentable {
         uiView.evaluateJavaScript("window.dispatchEvent(new Event('omh-ios-provider-change'))")
     }
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
-        coordinator.personalProvider.stop()
+        coordinator.stop()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "omhPersonalProvider", contentWorld: .page)
-        web.stopLoading(); web.navigationDelegate = nil
+        web.navigationDelegate = nil
+        web.stopLoading()
     }
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
         let runtime: Runtime
@@ -446,6 +590,11 @@ private struct Dashboard: UIViewRepresentable {
         let ready: () -> Void
         let personalProvider: PersonalProviderBridge
         var personalModelRevision: UUID
+        private var initialNavigation: WKNavigation?
+        private var watchdog: Task<Void, Never>?
+        private var opening = true
+        private var stopped = false
+
         init(_ runtime: Runtime, _ revision: UUID, _ ready: @escaping () -> Void, _ issue: @escaping (String) -> Void) {
             self.runtime = runtime
             self.issue = issue
@@ -453,13 +602,64 @@ private struct Dashboard: UIViewRepresentable {
             self.personalModelRevision = revision
             self.personalProvider = PersonalProviderBridge(trustedOrigin: runtime.accepts)
         }
+        func open(_ view: WKWebView) {
+            initialNavigation = view.load(URLRequest(url: runtime.url, cachePolicy: .reloadIgnoringLocalCacheData))
+            watchdog = Task { @MainActor [weak self, weak view] in
+                // Bound even a navigation that never returns or a suspended WebContent process.
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled, let self, self.opening else { return }
+                self.fail("The trusted HTTPS workspace did not open in time.")
+                view?.stopLoading()
+            }
+        }
+
+        func stop() {
+            guard !stopped else { return }
+            stopped = true
+            clearOpening()
+            personalProvider.stop()
+        }
+
+        private func clearOpening() {
+            opening = false
+            initialNavigation = nil
+            watchdog?.cancel()
+            watchdog = nil
+        }
+
+        private func fail(_ detail: String) {
+            guard !stopped else { return }
+            stop()
+            issue(detail)
+        }
+
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(action.targetFrame != nil && runtime.accepts(action.request.url) ? .allow : .cancel)
+            let allowed = !stopped && action.targetFrame != nil && runtime.accepts(action.request.url)
+            if !allowed, opening, action.targetFrame?.isMainFrame == true {
+                fail("The workspace tried to open an address outside the trusted HTTPS runtime.")
+            }
+            decisionHandler(allowed ? .allow : .cancel)
         }
+
         func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
                      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            decisionHandler(runtime.accepts(response.response.url) ? .allow : .cancel)
+            guard !stopped else { decisionHandler(.cancel); return }
+            guard runtime.accepts(response.response.url) else {
+                if opening, response.isForMainFrame {
+                    fail("The workspace responded from outside the trusted HTTPS runtime.")
+                }
+                decisionHandler(.cancel)
+                return
+            }
+            if opening, response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+               !(200..<300).contains(http.statusCode) {
+                let remedy = [401, 403].contains(http.statusCode) ? "Check the access token." : "Check the mobile OpenUI service."
+                fail("The trusted runtime returned HTTP \(http.statusCode). " + remedy)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
         }
         private func normalizedHost(_ host: String?) -> String? {
             guard let host else { return nil }
@@ -467,6 +667,7 @@ private struct Dashboard: UIViewRepresentable {
         }
         func webView(_ view: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            guard !stopped else { completionHandler(.cancelAuthenticationChallenge, nil); return }
             let p = challenge.protectionSpace
             if p.authenticationMethod == NSURLAuthenticationMethodServerTrust {
                 completionHandler(.performDefaultHandling, nil); return
@@ -478,10 +679,60 @@ private struct Dashboard: UIViewRepresentable {
             }
             completionHandler(.useCredential, URLCredential(user: "omh", password: runtime.token, persistence: .none))
         }
-        func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) { ready() }
+        func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+            guard opening, let navigation, initialNavigation === navigation, runtime.accepts(view.url) else { return }
+            // A successful document load is not a mounted OpenUI app. In an
+            // isolated world, give the actual visible React shell two frames
+            // before revealing it. This check sends no credentials or bridge messages.
+            view.callAsyncJavaScript("""
+                return await new Promise(resolve => {
+                    let frame = 0, visibleFrames = 0;
+                    const finish = (value) => {
+                        clearTimeout(timer);
+                        cancelAnimationFrame(frame);
+                        resolve(value);
+                    };
+                    const timer = setTimeout(() => finish(false), 15_000);
+                    const inspect = () => {
+                        const shell = document.querySelector('.omh-shell.native-design');
+                        const bounds = shell?.getBoundingClientRect();
+                        const visible = shell?.isConnected && bounds?.width > 0 && bounds?.height > 0
+                            && getComputedStyle(shell).visibility === 'visible';
+                        visibleFrames = visible ? visibleFrames + 1 : 0;
+                        if (visibleFrames === 2) finish(true);
+                        else frame = requestAnimationFrame(inspect);
+                    };
+                    frame = requestAnimationFrame(inspect);
+                });
+                """, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak view] result in
+                guard let self, let view, self.opening, self.initialNavigation === navigation,
+                      self.runtime.accepts(view.url) else { return }
+                if case .success(let value) = result, value as? Bool == true {
+                    self.clearOpening()
+                    self.ready()
+                } else {
+                    self.fail("The trusted runtime loaded, but OpenUI did not render. Check the mobile OpenUI build.")
+                }
+            }
+        }
+
         func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            guard (error as NSError).code != NSURLErrorCancelled else { return }
-            Task { @MainActor in self.issue("Check the HTTPS address, trusted certificate and runtime token.") }
+            guard opening, let navigation, initialNavigation === navigation else { return }
+            fail("The connection could not open. Check the HTTPS address, trusted certificate and access token.")
+        }
+
+        func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            guard !stopped else { return }
+            if opening {
+                guard let navigation, initialNavigation === navigation else { return }
+            } else if (error as NSError).domain == NSURLErrorDomain, (error as NSError).code == NSURLErrorCancelled {
+                return
+            }
+            fail("The workspace stopped loading. Retry this connection.")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+            fail("The workspace stopped responding. Retry this connection.")
         }
     }
 }
