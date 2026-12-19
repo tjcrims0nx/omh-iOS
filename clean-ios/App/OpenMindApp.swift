@@ -153,17 +153,34 @@ private struct Dashboard: UIViewRepresentable {
                 const marker = document.createElement('span');
                 marker.style.cssText = 'position:fixed;left:1px;top:1px;pointer-events:none;font-size:1px';
                 document.body.appendChild(marker);
-                let clicks = 0, pointerUps = 0;
+                let clicks = 0, pointerUps = 0, fileClicks = 0, fileUps = 0, fileDowns = 0;
+                let fileTarget = 'none';
+                const buttonSelector = 'button[aria-label="Add photos or files"]';
                 const update = () => {
                     const input = document.getElementById('message');
                     const status = !input ? 'missing' : !input.value ? 'empty' :
                         input.value === 'Plan a project' ? 'matches' : 'other';
-                    marker.textContent = 'Simulator draft: ' + status + '; clicks: ' + clicks + '; pointer releases: ' + pointerUps;
+                    const button = document.querySelector(buttonSelector);
+                    const rect = button?.getBoundingClientRect();
+                    const center = rect && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                    const centerHit = center?.closest(buttonSelector) ? 'button' : center?.tagName || 'none';
+                    const panel = document.getElementById('omh-ios-file-menu');
+                    marker.textContent = 'Simulator draft: ' + status + '; clicks: ' + clicks + '; pointer releases: ' + pointerUps +
+                        '; attachment click/up/down: ' + [fileClicks,fileUps,fileDowns].join('/') +
+                        '; target: ' + fileTarget + '; center hit: ' + centerHit +
+                        '; expanded: ' + (button?.getAttribute('aria-expanded') ?? 'missing') +
+                        '; disabled: ' + Boolean(button?.disabled) + '; menu: ' + Boolean(panel?.getClientRects().length);
                 };
-                for (const type of ['click', 'pointerup']) {
+                for (const type of ['click', 'pointerup', 'pointerdown']) {
                     document.addEventListener(type, event => {
                         if (event.target.closest?.('[aria-label="Prompt suggestions"] button')) {
-                            if (type === 'click') clicks++; else pointerUps++;
+                            if (type === 'click') clicks++; else if (type === 'pointerup') pointerUps++;
+                        }
+                        if (event.target.closest?.(buttonSelector)) {
+                            if (type === 'click') fileClicks++;
+                            if (type === 'pointerup') fileUps++;
+                            if (type === 'pointerdown') fileDowns++;
+                            fileTarget = event.pointerType || 'click';
                         }
                         setTimeout(update, 100);
                     }, true);
