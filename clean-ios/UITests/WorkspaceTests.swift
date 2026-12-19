@@ -15,7 +15,8 @@ final class WorkspaceTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["Connection"].exists)
+        XCTAssertTrue(app.buttons["Connect runtime"].exists)
+        XCTAssertFalse(app.buttons["Connection"].exists, "Only the primary connection entry should show before setup")
         capture("01-fresh-home")
         XCTAssertFalse(app.buttons["OpenCode"].exists)
         app.buttons["Bridge"].tap()
@@ -31,7 +32,8 @@ final class WorkspaceTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
-        app.buttons["Connection"].tap()
+        if app.buttons["Connection"].exists { app.buttons["Connection"].tap() }
+        else { app.buttons["Connect runtime"].tap() }
         let address = app.textFields["https://runtime.example"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.tap()
@@ -186,7 +188,9 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
         let web = app.webViews.firstMatch
         if !web.exists {
-            app.buttons["Connection"].tap()
+            let connect = app.buttons["Connect runtime"]
+            XCTAssertTrue(connect.waitForExistence(timeout: 15), "First connection entry did not appear")
+            connect.tap()
             fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
             fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
             submitRuntime(app)

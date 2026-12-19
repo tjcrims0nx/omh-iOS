@@ -93,7 +93,7 @@ private struct Workspace: View {
                 ToolbarItem(placement: .navigationBarTrailing) { Button("Bridge") { bridgeShowing = true } }
                 ToolbarItem(placement: .navigationBarLeading) {
                     if setupInWorkspace { Button("Cancel") { closeSetup() } }
-                    else { Button("Connection") { configure() } }
+                    else if runtime != nil { Button("Connection") { configure() } }
                 }
             }
             .sheet(isPresented: $bridgeShowing) { BridgeView() }
