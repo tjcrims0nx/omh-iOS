@@ -62,14 +62,16 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(suggestion.exists)
         if !suggestion.isHittable { web.swipeUp() }
         XCTAssertTrue(suggestion.isHittable, "Suggestion is not reachable on the mobile layout")
-        suggestion.tap()
-        awaitElement(composer, predicate: NSPredicate(format: "value == %@", "Plan a project"),
-                     message: "Tapping the suggestion did not fill the composer", web: web)
+        // Tap the onscreen box, not WebKit's accessibility activation point.
+        let frame = suggestion.frame
+        XCTAssertTrue(web.frame.contains(CGPoint(x: frame.midX, y: frame.midY)))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        awaitComposer(composer, equals: "Plan a project", message: "Tapping the suggestion did not fill the composer", web: web)
         let newChat = web.buttons.matching(NSPredicate(format: "label IN %@", ["+ New", "New chat"])).firstMatch
         XCTAssertTrue(newChat.exists)
         newChat.tap()
-        awaitElement(composer, predicate: NSPredicate(format: "value == %@", "Message OpenMind Harness…"),
-                     message: "New chat did not clear the composer", web: web)
+        awaitComposer(composer, equals: "Message OpenMind Harness…", message: "New chat did not clear the composer", web: web)
 
         web.buttons["Add photos or files"].tap()
         for label in ["Camera", "Photos", "Files"] {
@@ -144,6 +146,20 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(review.waitForExistence(timeout: 30), "Stored credential did not reconnect to the bridge")
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 10))
+    }
+
+    private func awaitComposer(_ element: XCUIElement, equals expected: String, message: String, web: XCUIElement) {
+        // Query the bridged Swift value directly. WebKit's accessibility snapshot
+        // can settle after an XCTest predicate's internal snapshot expires.
+        let deadline = ProcessInfo.processInfo.systemUptime + 25
+        var value: String?
+        repeat {
+            value = element.value as? String
+            if value == expected { return }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        print("OpenUI accessibility tree at composer failure:\n" + web.debugDescription)
+        XCTAssertEqual(value, expected, message)
     }
 
     private func awaitElement(_ element: XCUIElement, predicate: NSPredicate, message: String, web: XCUIElement) {
