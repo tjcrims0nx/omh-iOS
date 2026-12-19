@@ -83,7 +83,25 @@ const mcp = createServer(tls, async (req, res) => {
     res.end();
   }
 });
+const models = createServer(tls, async (req, res) => {
+ try {
+  if (req.url !== '/v1/chat/completions' || req.method !== 'POST') { res.writeHead(404).end(); return; }
+  if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
+  const chunks = [];
+  for await (const part of req) chunks.push(part);
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (body.model !== 'fixture/model' || body.stream !== false ||
+      body.messages?.at(-1)?.content !== 'Verify the custom API') { res.writeHead(400).end(); return; }
+  await record({kind:'personal-provider', model:'fixture/model', bearer:true});
+  res.writeHead(200, {'Content-Type':'application/json'});
+  res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'Custom HTTPS model replied.'}}]}));
+ } catch {
+  if (!res.headersSent) res.writeHead(500);
+  res.end();
+ }
+});
+models.listen(4445, '::1');
 companion.listen(4443, '::1');
 mcp.listen(4444, '::1');
-await Promise.all([once(companion, 'listening'), once(mcp, 'listening')]);
+await Promise.all([once(companion, 'listening'), once(mcp, 'listening'), once(models, 'listening')]);
 await writeFile(join(dir, 'ready'), 'ready\n');

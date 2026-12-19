@@ -195,6 +195,45 @@ final class WorkspaceTests: XCTestCase {
 
     }
 
+    func testLiveOpenUIUsesPersonalModelProvider() {
+        let app = XCUIApplication()
+        let web = launchRuntime(app)
+        app.buttons["Custom model provider"].tap()
+        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 10))
+        fill(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
+        fill(app.textFields["Model ID"], "fixture/model")
+        fill(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
+        let save = app.buttons["Save provider"]
+        if !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isHittable, "Could not reach Save provider")
+        save.tap()
+        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        let model = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Model")).firstMatch
+        XCTAssertTrue(model.waitForExistence(timeout: 15))
+        model.tap()
+        let custom = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Custom API")).firstMatch
+        XCTAssertTrue(custom.waitForExistence(timeout: 15), "Configured custom API option did not appear")
+        custom.tap()
+        let composer = web.textViews["Message composer"]
+        XCTAssertTrue(composer.isHittable)
+        composer.tap()
+        composer.typeText("Verify the custom API")
+        awaitComposer(composer, equals: "Verify the custom API", message: "The request was not entered verbatim", web: web)
+        let send = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch
+        if !send.isHittable { web.swipeUp() }
+        XCTAssertTrue(send.isHittable, "Could not reach Send in the model test")
+        send.tap()
+        let answer = web.staticTexts["Custom HTTPS model replied."]
+        XCTAssertTrue(answer.waitForExistence(timeout: 30), "Custom model did not return a visible reply")
+        capture("17-custom-model-reply")
+        app.buttons["Custom model provider"].tap()
+        let remove = app.buttons["Remove provider"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 10))
+        remove.tap()
+        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
+    }
+
     private func launchRuntime(_ app: XCUIApplication, inspectComposer: Bool = false) -> XCUIElement {
         if inspectComposer { app.launchArguments.append("-OMHInspectSimulatorComposer") }
         app.launch()

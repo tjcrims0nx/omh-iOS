@@ -31,6 +31,13 @@ enum Keys {
         return status == errSecSuccess
     }
 
+    static func remove(_ account: String) -> Bool {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                   kSecAttrService as String: service, kSecAttrAccount as String: account]
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
     static func get(_ account: String) -> String? {
         let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: account,
@@ -71,6 +78,8 @@ private struct Workspace: View {
     @State private var issue: String?
     @State private var loadIssue: String?
     @State private var bridgeShowing = false
+    @State private var personalModelShowing = false
+    @State private var personalModelRevision = UUID()
     @State private var revision = UUID()
 
     var body: some View {
@@ -79,7 +88,7 @@ private struct Workspace: View {
                 if setupInWorkspace {
                     connectionForm
                 } else if let runtime {
-                    Dashboard(runtime: runtime) { loadIssue = $0 }.id(revision)
+                    Dashboard(runtime: runtime, personalModelRevision: personalModelRevision) { loadIssue = $0 }.id(revision)
                 } else {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("OpenMind").font(.largeTitle.bold())
@@ -91,13 +100,19 @@ private struct Workspace: View {
             .navigationTitle(setupInWorkspace ? "Runtime connection" : "OpenMind")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) { Button("Bridge") { bridgeShowing = true } }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button("Model") { personalModelShowing = true }.accessibilityLabel("Custom model provider")
+                    Button("Bridge") { bridgeShowing = true }
+                }
                 ToolbarItem(placement: .navigationBarLeading) {
                     if setupInWorkspace { Button("Cancel") { closeSetup() } }
                     else if runtime != nil { Button("Connection") { configure() } }
                 }
             }
             .sheet(isPresented: $bridgeShowing) { BridgeView() }
+            .sheet(isPresented: $personalModelShowing) {
+                PersonalProviderSettings { personalModelRevision = UUID() }
+            }
             .sheet(isPresented: $presentation, onDismiss: finishConnection) {
                 NavigationStack {
                     connectionForm.navigationTitle("Runtime connection")
@@ -291,12 +306,15 @@ private final class FixtureTouchWebView: WKWebView {
 
 private struct Dashboard: UIViewRepresentable {
     let runtime: Runtime
+    let personalModelRevision: UUID
     let issue: (String) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(runtime, issue) }
+    func makeCoordinator() -> Coordinator { Coordinator(runtime, personalModelRevision, issue) }
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.userContentController.addScriptMessageHandler(context.coordinator.personalProvider,
+                                                                    contentWorld: .page, name: "omhPersonalProvider")
         #if DEBUG && targetEnvironment(simulator)
         // Report only fixture categories, never the textarea's text.
         if runtime.url.absoluteString == "https://[::1]:4443",
@@ -363,14 +381,28 @@ private struct Dashboard: UIViewRepresentable {
         web.load(URLRequest(url: runtime.url, cachePolicy: .reloadIgnoringLocalCacheData))
         return web
     }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        guard context.coordinator.personalModelRevision != personalModelRevision else { return }
+        context.coordinator.personalModelRevision = personalModelRevision
+        context.coordinator.personalProvider.cancelPending()
+        uiView.evaluateJavaScript("window.dispatchEvent(new Event('omh-ios-provider-change'))")
+    }
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.personalProvider.stop()
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "omhPersonalProvider", contentWorld: .page)
         web.stopLoading(); web.navigationDelegate = nil
     }
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
         let runtime: Runtime
         let issue: (String) -> Void
-        init(_ runtime: Runtime, _ issue: @escaping (String) -> Void) { self.runtime = runtime; self.issue = issue }
+        let personalProvider: PersonalProviderBridge
+        var personalModelRevision: UUID
+        init(_ runtime: Runtime, _ revision: UUID, _ issue: @escaping (String) -> Void) {
+            self.runtime = runtime
+            self.issue = issue
+            self.personalModelRevision = revision
+            self.personalProvider = PersonalProviderBridge(trustedOrigin: runtime.accepts)
+        }
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             decisionHandler(action.targetFrame != nil && runtime.accepts(action.request.url) ? .allow : .cancel)

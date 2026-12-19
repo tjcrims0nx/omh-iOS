@@ -59,5 +59,8 @@ assert [e for e in events if e["kind"] == "mcp-status"] == [
     {"kind": "mcp-status", "configured": True, "runs": 2, "observations": 3, "read_only": True}
 ], events
 assert hashlib.sha256((root / "evidence.sqlite").read_bytes()).hexdigest() == (root / "evidence.sha256").read_text()
-print("Verified simulator evidence: real OpenUI assets and API, one approved MCP status call, unchanged SQLite")
+assert [e for e in events if e["kind"] == "personal-provider"] == [
+    {"kind": "personal-provider", "model": "fixture/model", "bearer": True}
+], events
+print("Verified simulator evidence: real OpenUI assets and API, one approved MCP status call, unchanged SQLite, and one custom-model Bearer request")
 PY

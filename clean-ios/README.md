@@ -46,3 +46,7 @@ Start the pinned Harness dashboard on loopback. Launch `node companion/https.mjs
 Serve the mobile companion build, not the stock browser build. Enter the companion’s HTTPS origin and token in Connection. For real bridge acceptance, connect to a separately configured, authenticated Streamable HTTP MCP Bridge over HTTPS, deny a tool call and verify it did not execute, then approve a read-only call and verify the actual result. Test cancel, reconnect, invalid certificate and token denial on the device before release.
 
 This checkpoint exposes chat, state and analysis through the authenticated companion. It intentionally does not expose desktop-only privileged workflow mutations or direct browser-side MCP calls. Conversation persistence, full feature parity, live provider streaming, physical-device camera and file selection, and on-device MCP are not established by the simulator sweep. This is source, not an IPA.
+
+### Bring your own model provider
+
+In the iOS app, open **Model**, enter your provider's complete HTTPS URL ending in `/chat/completions`, its model ID, and its Bearer key. Save, then choose **Custom API** in the same OpenUI chat composer. The phone sends the selected chat directly to that URL. The key is stored in the device Keychain and is not sent to the Harness companion, the MCP Bridge, or the embedded webpage. The custom connection currently supports text chat only and does not send credentials on redirects. Removing the provider deletes its Keychain record.
