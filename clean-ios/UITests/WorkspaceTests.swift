@@ -260,8 +260,9 @@ final class WorkspaceTests: XCTestCase {
         if field.elementType == .textField {
             // A busy simulator can under-deliver synthesized key events. Finish
             // only a known prefix, then still require the complete exact URL.
-            if let entered = field.value as? String, !entered.isEmpty,
-               entered != text, text.hasPrefix(entered) {
+            for _ in 0..<4 {
+                guard let entered = field.value as? String, !entered.isEmpty,
+                      entered != text, text.hasPrefix(entered) else { break }
                 field.typeText(String(text.dropFirst(entered.count)))
             }
             XCTAssertEqual(field.value as? String, text, "The URL was not entered verbatim")
