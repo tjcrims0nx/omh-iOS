@@ -43,6 +43,27 @@ final class WorkspaceTests: XCTestCase {
         verifyAttachmentMenu(in: web)
     }
 
+    func testLiveOpenUIAttachmentMenuAfterExplicitConnect() {
+        let app = XCUIApplication()
+        _ = launchRuntime(app, inspectComposer: true)
+        app.buttons["Connection"].tap()
+        let disconnect = app.buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
+        disconnect.tap()
+        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 15))
+        app.buttons["Connect runtime"].tap()
+        fill(app.textFields["https://runtime.example"], "https://[::1]:4443")
+        fill(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
+        let done = app.buttons["runtime-keyboard-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "Expected a visible keyboard dismiss control")
+        done.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15))
+        app.buttons["runtime-connect-submit"].tap()
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.textViews["Message composer"].waitForExistence(timeout: 30))
+        verifyAttachmentMenu(in: web)
+    }
+
     func testLiveOpenUIAttachmentMenuAfterRelaunch() {
         let app = XCUIApplication()
         _ = launchRuntime(app, inspectComposer: true)
