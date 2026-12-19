@@ -43,13 +43,13 @@ final class WorkspaceTests: XCTestCase {
         let menu = web.buttons["Add photos or files"]
         XCTAssertTrue(menu.waitForExistence(timeout: 15))
         XCTAssertTrue(menu.isHittable)
-        menu.tap()
+        tapVisible(menu, in: web, app: app)
         let actions = ["Camera", "Photos", "Files"].map { web.buttons[$0] }
         if !actions[0].waitForExistence(timeout: 15) { attachOpenUI(web) }
         for action in actions {
             XCTAssertTrue(action.exists, "Attachment menu did not show all three actions")
         }
-        menu.tap()
+        tapVisible(menu, in: web, app: app)
         XCTAssertTrue(actions[0].waitForNonExistence(timeout: 10))
     }
 
@@ -100,11 +100,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(suggestion.exists)
         if !suggestion.isHittable { reconnectedWeb.swipeUp() }
         XCTAssertTrue(suggestion.isHittable, "Suggestion is not reachable on the mobile layout")
-        // Tap the onscreen box, not WebKit's accessibility activation point.
-        let frame = suggestion.frame
-        XCTAssertTrue(reconnectedWeb.frame.contains(CGPoint(x: frame.midX, y: frame.midY)))
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        tapVisible(suggestion, in: reconnectedWeb, app: app)
         awaitComposer(reconnectedComposer, equals: "Plan a project", message: "Tapping the suggestion did not fill the composer", web: reconnectedWeb)
         let newChat = reconnectedWeb.buttons.matching(NSPredicate(format: "label IN %@", ["+ New", "New chat"])).firstMatch
         XCTAssertTrue(newChat.exists)
@@ -127,6 +123,7 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Runtime connection"].waitForNonExistence(timeout: 15),
                           reason.exists ? reason.label : "The connection form did not dismiss")
         }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15), "The connection keyboard still covers the workspace")
         XCTAssertTrue(web.waitForExistence(timeout: 30), "The OpenUI WKWebView did not show up")
         XCTAssertTrue(web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30))
         XCTAssertTrue(web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch.exists)
@@ -233,10 +230,26 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    private func tapVisible(_ element: XCUIElement, in web: XCUIElement, app: XCUIApplication) {
+        XCTAssertTrue(element.isHittable)
+        let frame = element.frame
+        XCTAssertTrue(web.frame.contains(CGPoint(x: frame.midX, y: frame.midY)))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+    }
+
     private func fill(_ field: XCUIElement, _ text: String) {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText(text)
-        if field.elementType == .textField { XCTAssertEqual(field.value as? String, text, "The URL was not entered verbatim") }
+        if field.elementType == .textField {
+            // A busy simulator can under-deliver synthesized key events. Finish
+            // only a known prefix, then still require the complete exact URL.
+            if let entered = field.value as? String, !entered.isEmpty,
+               entered != text, text.hasPrefix(entered) {
+                field.typeText(String(text.dropFirst(entered.count)))
+            }
+            XCTAssertEqual(field.value as? String, text, "The URL was not entered verbatim")
+        }
     }
 }

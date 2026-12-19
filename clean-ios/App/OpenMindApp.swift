@@ -58,6 +58,8 @@ private struct Runtime: Equatable {
 }
 
 private struct Workspace: View {
+    private enum RuntimeField: Hashable { case address, token }
+    @FocusState private var runtimeField: RuntimeField?
     @AppStorage("runtimeAddress") private var address = ""
     @State private var runtime: Runtime?
     @State private var presentation = false
@@ -93,8 +95,10 @@ private struct Workspace: View {
                     Form {
                         TextField("https://runtime.example", text: $entry)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                            .focused($runtimeField, equals: .address)
                         SecureField("Runtime access token", text: $token)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .focused($runtimeField, equals: .token)
                             .submitLabel(.go).onSubmit(connect)
                         if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("runtime-connect-error") }
                         Button("Connect") { connect() }.accessibilityIdentifier("runtime-connect-submit")
@@ -126,6 +130,7 @@ private struct Workspace: View {
         guard Keys.save(token, account: "runtime:" + url.absoluteString) else {
             issue = "Could not save the token in Keychain."; return
         }
+        runtimeField = nil
         address = url.absoluteString
         runtime = Runtime(url: url, token: token)
         revision = UUID(); presentation = false
@@ -164,6 +169,11 @@ private struct Dashboard: UIViewRepresentable {
                     }, true);
                 }
                 update();
+                let sampleCount = 0;
+                const sampler = setInterval(() => {
+                    update();
+                    if (++sampleCount >= 90) clearInterval(sampler);
+                }, 500);
                 """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
             configuration.userContentController.addUserScript(script)
         }
