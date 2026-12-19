@@ -543,6 +543,12 @@ private struct Dashboard: UIViewRepresentable {
                             samples = new WeakMap();
                             schedule();
                         });
+                        // A new message enters at zero opacity; style changes do not emit DOM mutations.
+                        const afterMessageEntrance = event => {
+                            if (event.animationName === 'omh-message-in') schedule();
+                        };
+                        document.addEventListener('animationend', afterMessageEntrance);
+                        document.addEventListener('animationcancel', afterMessageEntrance);
                         visualViewport?.addEventListener('resize', schedule);
                         document.addEventListener('scroll', schedule, {capture: true, passive: true});
                         window.addEventListener('pagehide', () => {
