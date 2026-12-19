@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 import Security
 import WebKit
 import OMHMCP
@@ -72,8 +71,6 @@ private struct Workspace: View {
     @State private var loadIssue: String?
     @State private var bridgeShowing = false
     @State private var revision = UUID()
-    @State private var workspaceNavigationID = UUID()
-    @State private var hasOpenedRuntime = false
 
     var body: some View {
         NavigationStack {
@@ -112,24 +109,16 @@ private struct Workspace: View {
             .onAppear {
                 if runtime == nil, let url = Runtime.endpoint(address),
                    let token = Keys.get("runtime:" + url.absoluteString) {
-                    hasOpenedRuntime = true
                     runtime = Runtime(url: url, token: token)
                 }
             }
         }
-        .id(workspaceNavigationID)
     }
 
     private func finishConnection() {
         guard let pendingRuntime else { return }
         self.pendingRuntime = nil
-        // On iPhone, start the first web workspace with a fresh navigation
-        // container rather than reusing the one that hosted native text input.
-        // Keep the existing container on reconnect and on iPad.
-        if UIDevice.current.userInterfaceIdiom == .phone && !hasOpenedRuntime {
-            workspaceNavigationID = UUID()
-        }
-        hasOpenedRuntime = true
+        // Mount the new web view only after the native form is dismissed.
         runtime = pendingRuntime
         revision = UUID()
     }
@@ -184,6 +173,53 @@ private struct Workspace: View {
 #if DEBUG && targetEnvironment(simulator)
 private final class FixtureTouchWebView: WKWebView {
     private let touchLog = Logger(subsystem: "app.jackfruit686.openmind-harness.clean", category: "TouchProbe")
+
+    private var scheduledWindowSamples = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Observe app-owned native hit paths without intercepting or injecting input.
+        guard window != nil, !scheduledWindowSamples,
+              UIDevice.current.userInterfaceIdiom == .phone else { return }
+        scheduledWindowSamples = true
+        for delay in [3.0, 6.0, 10.0, 15.0, 21.0, 28.0, 37.0, 48.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.sampleAttachmentWindow()
+            }
+        }
+    }
+
+    private func sampleAttachmentWindow() {
+        guard window != nil else { return }
+        evaluateJavaScript("""
+            (() => {
+                const rect = document.querySelector('button[aria-label="Add photos or files"]')?.getBoundingClientRect();
+                return rect && rect.width > 0 && rect.height > 0
+                    ? [rect.x + rect.width / 2, rect.y + rect.height / 2] : null;
+            })()
+            """) { [weak self] value, _ in
+            guard let self, let values = value as? [NSNumber], values.count == 2,
+                  let host = self.window, let scene = host.windowScene else { return }
+            let point = CGPoint(x: values[0].doubleValue, y: values[1].doubleValue)
+            guard self.bounds.contains(point) else { return }
+            let location = host.convert(point, from: self)
+            let windows = scene.windows.filter { !$0.isHidden && $0.alpha > 0.01 }
+            let paths = windows.map { candidate in
+                let position = candidate.convert(location, from: host)
+                var target = candidate.hitTest(position, with: nil)
+                let reachesWeb = target?.isDescendant(of: self) == true || target === self
+                var names: [String] = []
+                while let view = target, names.count < 5 {
+                    names.append(String(describing: type(of: view)))
+                    target = view.superview
+                }
+                let windowName = String(describing: type(of: candidate))
+                let path = names.joined(separator: "/")
+                return "\(windowName) key=\(candidate.isKeyWindow) web=\(reachesWeb) hit=\(path)"
+            }.joined(separator: " | ")
+            self.touchLog.notice("UIKit window sample x=\(Int(location.x), privacy: .public) y=\(Int(location.y), privacy: .public) \(paths, privacy: .public)")
+        }
+    }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let target = super.hitTest(point, with: event)
