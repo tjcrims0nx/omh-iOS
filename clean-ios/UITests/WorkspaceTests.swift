@@ -151,6 +151,11 @@ final class WorkspaceTests: XCTestCase {
         let result = XCTWaiter.wait(for: [waiter], timeout: 15)
         if result != .completed {
             // These tests only use a disposable runtime with synthetic records and no provider keys.
+            print("OpenUI accessibility tree at failure:\n" + web.debugDescription)
+            let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screen.name = "OpenUI simulator at failure"
+            screen.lifetime = .keepAlways
+            add(screen)
             let snapshot = XCTAttachment(string: web.debugDescription)
             snapshot.name = "OpenUI accessibility tree at failure"
             snapshot.lifetime = .keepAlways

@@ -16,6 +16,9 @@ def edit(file, changes):
 # The iOS host authenticates with Basic at the same-origin companion over TLS,
 # not with the desktop web console's second, Bearer-token login.
 edit("App.tsx", [
+    # Mobile suggestions stay with the composer, outside the clipping conversation scroller.
+    ("       <div className=\"suggestions\">{['Plan a project','Review some code','Explain a concept'].map(x=><button key={x} onClick={()=>setDraft(x)}>{x}{nativeDesign&&<svg className=\"suggestion-arrow\" aria-hidden=\"true\" viewBox=\"0 0 12 12\" fill=\"none\" stroke=\"currentColor\" strokeWidth=\"1.15\"><path d=\"M3 9 9 3M4 3h5v5\"/></svg>}</button>)}</div>\n", ""),
+    ("    <div className=\"chat-bottom\">\n", "    <div className=\"chat-bottom\">\n     {history.length===0&&<div className=\"suggestions\" role=\"group\" aria-label=\"Prompt suggestions\">\n      {['Plan a project','Review some code','Explain a concept'].map(prompt=>\n       <button key={prompt} type=\"button\" onClick={()=>setDraft(prompt)} style={{minHeight:44,touchAction:'manipulation'}}>{prompt}</button>)}\n     </div>}\n"),
     ('<textarea id="message"', '<textarea id="message" aria-label="Message composer"'),
     ("function sameOriginChat(){\n const host=window.location.hostname;\n return host==='127.0.0.1'||host==='localhost';\n}\n", ""),
     ("const local=sameOriginChat();", "const local=true; // Mobile HTTPS companion authenticates the web view."),
