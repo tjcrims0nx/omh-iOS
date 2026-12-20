@@ -1,0 +1,992 @@
+diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
+index a4457c856a69051a83496c49af1303d97071be65..d2d0ee0f9aa03f284cfb600300ce4fb7a31eb51b 100644
+--- a/clean-ios/App/EmbeddedWorkspace.swift
++++ b/clean-ios/App/EmbeddedWorkspace.swift
+@@ -213,0 +214 @@ private struct EmbeddedRuntimeInfo: View {
++    @State private var showingSavedChats = false
+@@ -236,0 +238,3 @@ private struct EmbeddedRuntimeInfo: View {
++                Button("Saved chats") { showingSavedChats = true }
++                    .accessibilityIdentifier("embedded-saved-chats")
++
+@@ -239,0 +244 @@ private struct EmbeddedRuntimeInfo: View {
++            .sheet(isPresented: $showingSavedChats) { LocalChatHistoryView(model: model) }
+diff --git a/clean-ios/App/LocalChatArchive.swift b/clean-ios/App/LocalChatArchive.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9bdd2a919f51269cfd44da58488ca6dbf665b18
+--- /dev/null
++++ b/clean-ios/App/LocalChatArchive.swift
+@@ -0,0 +1,171 @@
++#if OMH_EMBEDDED_GUEST
++import CryptoKit
++import Darwin
++import Foundation
++
++enum ChatArchiveFailure: Error, Equatable { case disabled, invalid, unavailable, full }
++struct ChatArchiveLine: Codable, Identifiable, Equatable {
++    let id: UUID
++    let role: NativeChatRole
++    let text: String
++}
++struct SavedNativeChat: Codable, Identifiable {
++    let id: UUID
++    let scope: String
++    let savedAt: Date
++    let lines: [ChatArchiveLine]
++}
++/// Not a chat data source. Only the local human-facing history sheet may read this.
++@MainActor
++final class LocalChatArchive {
++    static let shared = LocalChatArchive()
++    private let fs = FileManager.default
++    private let root: URL
++    private let keyAccount: String
++    private let pref: String
++    private let defaults: UserDefaults
++    nonisolated static let maxItems = 32
++    nonisolated static let maxLines = 64
++    nonisolated static let maxLineBytes = 16_384
++    nonisolated static let maxEntryBytes = 96*1024
++    private static let maxCiphertext = 2*1024*1024
++    private struct Box: Codable { let version: UInt8; let entries: [SavedNativeChat] }
++    // Injectable sandbox/name for hosted tests, still uses actual CryptoKit and Keychain.
++    init(parent: URL? = nil, namespace: String = "v1", defaults: UserDefaults = .standard) {
++        let support = parent ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
++        self.root = support.appendingPathComponent("OMHLocalChat-"+namespace, isDirectory: true)
++        self.pref = "omh.localChat.enabled."+namespace
++        self.keyAccount = "local-chat-history-key."+namespace
++        self.defaults = defaults
++    }
++    var enabled: Bool { defaults.bool(forKey: pref) }
++    func enable() { defaults.set(true, forKey: pref) }
++    nonisolated static func scope(_ id: String, _ model: String, _ endpoint: String, _ generation: String = "") -> String {
++        // Length-prefixed canonical UTF-8, independent of Foundation JSON escaping.
++        var bytes = Data("OMHLocalChatScope/v1".utf8)
++        for component in [id,model,endpoint,generation] {
++            let data = Data(component.utf8)
++            var count = UInt64(data.count).bigEndian
++            withUnsafeBytes(of:&count) { bytes.append(contentsOf:$0) }
++            bytes.append(data)
++        }
++        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
++    }
++    // Known credential formats are blocked even when pasted into visible text.
++    // An unlabelled, arbitrary secret cannot be recognized reliably: the human
++    // reviews the exact content before choosing what may be saved.
++    nonisolated static func isEligible(_ text: String) -> Bool {
++        guard (1...maxLineBytes).contains(text.utf8.count),
++              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
++        let denied = #"(?i)(-----BEGIN [^-\r\n]{0,50}PRIVATE KEY-----|\b(?:bearer|basic)\s+[a-z0-9_./+~=\-]{4,}|\b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|hf_|AIza|AKIA|ASIA)[a-z0-9_\-]{8,}|(?:api[ _-]?key|(?:access|refresh|bearer)[ _-]?token|token|cookie|authorization|password|client[ _-]?secret)\s*["']?\s*[:=]\s*\S|https?://[^\s/@]+:[^\s/@]+@|\beyJ[a-z0-9_\-]{3,}\.eyJ[a-z0-9_\-]{3,}\.[a-z0-9_\-]{4,})"#
++        return text.range(of: denied, options:.regularExpression) == nil
++    }
++    nonisolated static func eligible(_ messages: [NativeChatMessage], containedFiles: Bool) -> [ChatArchiveLine] {
++        guard !containedFiles, !messages.contains(where: { !$0.attachments.isEmpty }) else { return [] }
++        return messages.filter { !$0.incomplete && isEligible($0.text) }.map {
++            ChatArchiveLine(id:$0.id, role:$0.role, text:$0.text)
++        }
++    }
++    private var blob: URL { root.appendingPathComponent("chats.aesgcm") }
++    private static let aad = Data("OMH/app/embedded/local-chat/1".utf8)
++    private func kind(_ path: URL) throws -> mode_t? {
++        var info = stat()
++        if lstat(path.path, &info) != 0 {
++            if errno == ENOENT { return nil }; throw ChatArchiveFailure.unavailable
++        }
++        if info.st_nlink != 1 && (info.st_mode & S_IFMT) == S_IFREG { throw ChatArchiveFailure.invalid }
++        return info.st_mode & S_IFMT
++    }
++    private func ensureDirectory() throws {
++        if let type = try kind(root) {
++            guard type == S_IFDIR else { throw ChatArchiveFailure.invalid }
++        } else {
++            try fs.createDirectory(at:root, withIntermediateDirectories:false, attributes:[
++                .posixPermissions:0o700, .protectionKey:FileProtectionType.complete
++            ])
++        }
++        var location = root; var attributes=URLResourceValues()
++        attributes.isExcludedFromBackup = true; try location.setResourceValues(attributes)
++        try fs.setAttributes([.protectionKey:FileProtectionType.complete], ofItemAtPath:root.path)
++    }
++    private func key(create: Bool) throws -> SymmetricKey {
++        if let stored = Keys.get(keyAccount) {
++            guard let bytes=Data(base64Encoded:stored), bytes.count == 32 else { throw ChatArchiveFailure.invalid }
++            return SymmetricKey(data:bytes)
++        }
++        guard create else { throw ChatArchiveFailure.unavailable }
++        let generated=SymmetricKey(size:.bits256)
++        let encoded=generated.withUnsafeBytes { Data($0).base64EncodedString() }
++        guard Keys.save(encoded,account:keyAccount) else { throw ChatArchiveFailure.unavailable }
++        return generated
++    }
++    private func load() throws -> [SavedNativeChat] {
++        guard enabled else { throw ChatArchiveFailure.disabled }
++        guard let dirType = try kind(root) else { return [] }
++        guard dirType == S_IFDIR else { throw ChatArchiveFailure.invalid }
++        guard let fileType = try kind(blob) else { return [] }
++        guard fileType == S_IFREG else { throw ChatArchiveFailure.invalid }
++        let fd = open(blob.path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)
++        guard fd >= 0 else { throw ChatArchiveFailure.unavailable }
++        let file=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
++        var statbuf=stat()
++        guard fstat(fd,&statbuf)==0, statbuf.st_nlink==1,
++              statbuf.st_mode & S_IFMT == S_IFREG,
++              statbuf.st_size > 0, statbuf.st_size <= Int64(Self.maxCiphertext),
++              let data=try file.read(upToCount:Int(statbuf.st_size)+1),
++              data.count==Int(statbuf.st_size) else { throw ChatArchiveFailure.invalid }
++        let sealed = try AES.GCM.SealedBox(combined:data)
++        let decoded = try AES.GCM.open(sealed,using:key(create:false),authenticating:Self.aad)
++        let box=try JSONDecoder().decode(Box.self,from:decoded)
++        guard box.version==1, box.entries.count<=Self.maxItems,
++              Set(box.entries.map(\.id)).count==box.entries.count else { throw ChatArchiveFailure.invalid }
++        for entry in box.entries { try validate(entry) }
++        return box.entries
++    }
++    private func validate(_ value: SavedNativeChat) throws {
++        guard value.scope.range(of:#"^[0-9a-f]{64}$"#,options:.regularExpression) != nil,
++              (1...Self.maxLines).contains(value.lines.count),
++              Set(value.lines.map(\.id)).count == value.lines.count,
++              value.lines.allSatisfy({ Self.isEligible($0.text) }),
++              value.lines.reduce(0, {$0+$1.text.utf8.count}) <= Self.maxEntryBytes else { throw ChatArchiveFailure.invalid }
++    }
++    private func commit(_ entries:[SavedNativeChat]) throws {
++        try ensureDirectory()
++        let fresh = try kind(blob) == nil
++        let data=try JSONEncoder().encode(Box(version:1, entries:entries))
++        guard data.count + 28 <= Self.maxCiphertext else { throw ChatArchiveFailure.full }
++        guard let sealed=try AES.GCM.seal(data,using:key(create:fresh),authenticating:Self.aad).combined else { throw ChatArchiveFailure.invalid }
++        try sealed.write(to:blob,options:[.atomic,.completeFileProtection])
++    }
++    func list(scope:String?) throws -> [SavedNativeChat] {
++        guard let scope else { return [] }
++        return try load().filter { $0.scope==scope }.sorted { $0.savedAt>$1.savedAt }
++    }
++    func save(scope:String,lines:[ChatArchiveLine]) throws {
++        var entries=try load(); let item=SavedNativeChat(id:UUID(),scope:scope,savedAt:Date(),lines:lines)
++        try validate(item)
++        if entries.contains(where: { $0.scope==scope && $0.lines==lines }) { return }
++        guard entries.count < Self.maxItems else { throw ChatArchiveFailure.full }
++        entries.append(item); try commit(entries)
++    }
++    func delete(_ id:UUID,scope:String) throws {
++        var entries=try load()
++        guard let i=entries.firstIndex(where: { $0.id==id && $0.scope==scope }) else { throw ChatArchiveFailure.invalid }
++        entries.remove(at:i); try commit(entries)
++    }
++    func eraseAndDisable() throws {
++        // The original guest, Keychain provider credential, app settings and
++        // live transcript are never touched. Explicit erasure can also recover
++        // from a corrupt archive, without treating it as empty during a save.
++        if let type=try kind(root) {
++            guard type==S_IFDIR else { throw ChatArchiveFailure.invalid }
++            if let fileType=try kind(blob) {
++                guard fileType==S_IFREG else { throw ChatArchiveFailure.invalid }
++                try fs.removeItem(at:blob)
++            }
++        }
++        guard Keys.remove(keyAccount) else { throw ChatArchiveFailure.unavailable }
++        defaults.set(false,forKey:pref)
++    }
++}
++#endif
+diff --git a/clean-ios/App/LocalChatHistoryView.swift b/clean-ios/App/LocalChatHistoryView.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..12187ae3f9bf8fa9de57dcf74cbc33153542b8b2
+--- /dev/null
++++ b/clean-ios/App/LocalChatHistoryView.swift
+@@ -0,0 +1,181 @@
++#if OMH_EMBEDDED_GUEST
++import SwiftUI
++/// This sheet displays snapshots as literal text, never as links, runnable
++/// OpenUI, tools, or a conversation that could be passed back to the model.
++@MainActor
++struct LocalChatHistoryView: View {
++    @ObservedObject var model: NativeChatModel
++    @Environment(\.dismiss) private var dismiss
++    @Environment(\.scenePhase) private var phase
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    @State private var enabled = false
++    @State private var entries = [SavedNativeChat]()
++    @State private var preview = [ChatArchiveLine]()
++    @State private var chosen = Set<UUID>()
++    @State private var reviewing = false
++    @State private var reviewScope: String?
++    @State private var presented: SavedNativeChat?
++    @State private var issue = ""
++    @State private var decision: Decision?
++    private enum Decision: Identifiable {
++        case enable, erase, delete(UUID)
++        var id:String {
++            switch self { case .enable:return "enable"; case .erase:return "erase"; case .delete(let id):return id.uuidString }
++        }
++    }
++    private let store=LocalChatArchive.shared
++    var body: some View {
++        NavigationStack {
++            List {
++                Section("Device-only saved chats") {
++                    Text("Saving is off by default. Only messages you select and confirm are kept, encrypted on this device. Saved chats are read-only and are never added to a model request.")
++                    if enabled {
++                        Button("Turn off and erase all saved chats",role:.destructive) { decision = .erase }
++                            .accessibilityIdentifier("local-history-erase")
++                    } else {
++                        Button("Enable private chat history") { decision = .enable }
++                            .accessibilityIdentifier("local-history-enable")
++                    }
++                }
++                if enabled {
++                    Section("Current conversation") {
++                        if model.submittedFilesInConversation {
++                            Text("Chats that used attachments cannot be saved, including their replies.")
++                        } else {
++                            Button("Review messages to save") { preparePreview() }
++                                .disabled(model.busy || model.archiveScope == nil || model.messages.isEmpty)
++                                .accessibilityIdentifier("local-history-review")
++                        }
++                        Text("The draft, attachments, incomplete replies, recognized credentials, model configuration and tool approvals are not included. Check your wording for private details before you save.")
++                    }
++                    Section("Saved for the selected model") {
++                        if model.archiveScope == nil {
++                            Text("Select the same provider and model in chat to view its snapshots.")
++                        } else if entries.isEmpty { Text("No saved chats for this model.") }
++                        ForEach(entries) { entry in
++                            HStack {
++                                Button { presented = entry } label: {
++                                    VStack(alignment:.leading) {
++                                        Text(entry.savedAt,format:.dateTime.month().day().year().hour().minute())
++                                        Text("\(entry.lines.count) selected messages").font(.caption)
++                                    }
++                                }.buttonStyle(.borderless)
++                                    .accessibilityIdentifier("local-history-open-entry")
++                                Spacer()
++                                Button(role:.destructive) { decision = .delete(entry.id) } label: {
++                                    Image(systemName:"trash").frame(minWidth:44,minHeight:44)
++                                }.buttonStyle(.borderless)
++                                    .accessibilityLabel("Delete this saved chat")
++                                    .accessibilityIdentifier("local-history-delete-entry")
++                            }
++                        }
++                    }
++                }
++                if !issue.isEmpty { Text(issue).accessibilityIdentifier("local-history-status") }
++            }
++            .navigationTitle("Saved chats")
++            .safeAreaInset(edge:.bottom) {
++                Button("Close saved chats") { dismiss() }.frame(maxWidth:.infinity,minHeight:44).background(.regularMaterial)
++            }
++            .alert(item:$decision) { d in
++                switch d {
++                case .enable:
++                    return Alert(title:Text("Enable private chat history?"),
++                        message:Text("Nothing is saved automatically. Only explicitly selected text will be encrypted on this device."),
++                        primaryButton:.default(Text("Enable")) { store.enable(); refresh() },secondaryButton:.cancel())
++                case .erase:
++                    return Alert(title:Text("Erase all saved chats on this device?"),
++                        message:Text("This deletes every model’s saved snapshots and their local encryption key. Your current chat and provider settings stay untouched."),
++                        primaryButton:.destructive(Text("Erase and turn off")) {
++                            do { try store.eraseAndDisable(); clearDisplayed(); refresh() } catch { showError(error) }
++                        },secondaryButton:.cancel())
++                case .delete(let id):
++                    return Alert(title:Text("Delete this saved chat?"),
++                        primaryButton:.destructive(Text("Delete")) {
++                            guard let scope=model.archiveScope else { return }
++                            do { try store.delete(id,scope:scope); refresh() } catch { showError(error) }
++                        },secondaryButton:.cancel())
++                }
++            }
++            .sheet(isPresented:$reviewing,onDismiss:clearPreview) {
++                NavigationStack {
++                    List {
++                        Text("Select only text you want stored. Do not save secrets, personal credentials, or data you do not want on this device.")
++                        ForEach(preview) { line in
++                            Button {
++                                if !chosen.insert(line.id).inserted { chosen.remove(line.id) }
++                            } label: {
++                                HStack(alignment:.top) {
++                                    Image(systemName:chosen.contains(line.id) ? "checkmark.circle.fill" : "circle")
++                                        .accessibilityHidden(true)
++                                    message(line)
++                                }
++                            }.accessibilityValue(chosen.contains(line.id) ? "Selected" : "Not selected")
++                                .accessibilityIdentifier("local-history-pick-"+line.id.uuidString)
++                        }
++                        if preview.isEmpty { Text("No eligible completed text messages.") }
++                        if !issue.isEmpty { Text(issue) }
++                    }
++                    .navigationTitle("Review exact text")
++                    .safeAreaInset(edge:.bottom) {
++                        HStack {
++                            Button("Cancel") { reviewing=false }.frame(minHeight:44)
++                            Spacer()
++                            Button("Save selected text") { save() }.disabled(chosen.isEmpty || model.busy)
++                                .frame(minHeight:44).accessibilityIdentifier("local-history-save")
++                        }.padding(.horizontal).background(.regularMaterial)
++                    }
++                }.privacySensitive()
++            }
++            .sheet(item:$presented) { entry in
++                NavigationStack {
++                    List(entry.lines) { message($0) }
++                        .navigationTitle("Saved snapshot")
++                        .safeAreaInset(edge:.bottom) {
++                            Button("Close snapshot") { presented=nil }.frame(maxWidth:.infinity,minHeight:44)
++                                .background(.regularMaterial)
++                        }
++                }.privacySensitive()
++            }
++        }
++        .privacySensitive()
++        .redacted(reason: phase == .active ? [] : .privacy)
++        .transaction { if reduceMotion { $0.disablesAnimations = true } }
++        .onAppear { refresh() }
++        .onChange(of:model.archiveScope) { _ in clearDisplayed(); refresh() }
++        .onChange(of:phase) { next in
++            if next == .active { refresh() }
++            else { clearDisplayed() }
++        }
++    }
++    private func message(_ line:ChatArchiveLine) -> some View {
++        VStack(alignment:.leading,spacing:4) {
++            Text(line.role == .user ? "You" : "Assistant").font(.caption)
++            Text(verbatim:line.text).fixedSize(horizontal:false,vertical:true)
++        }.accessibilityElement(children:.combine)
++    }
++    private func preparePreview() {
++        guard enabled,let scope=model.archiveScope,!model.busy,!model.submittedFilesInConversation else { return }
++        preview=LocalChatArchive.eligible(model.messages,containedFiles:model.submittedFilesInConversation)
++        reviewScope=scope; chosen=[]; issue=""; reviewing=true
++    }
++    private func save() {
++        guard let scope=reviewScope,scope==model.archiveScope,!model.busy,!model.submittedFilesInConversation else { clearDisplayed(); return }
++        let selected=preview.filter { chosen.contains($0.id) }
++        let eligible=LocalChatArchive.eligible(model.messages,containedFiles:model.submittedFilesInConversation)
++        guard !selected.isEmpty, selected.allSatisfy(eligible.contains) else { issue="The conversation changed. Review it again."; return }
++        do { try store.save(scope:scope,lines:selected); reviewing=false; refresh() } catch { showError(error) }
++    }
++    private func refresh() {
++        enabled=store.enabled
++        do { entries=enabled ? try store.list(scope:model.archiveScope) : []; issue="" } catch { entries=[]; showError(error) }
++    }
++    private func clearPreview() { preview=[]; chosen=[]; reviewScope=nil }
++    private func clearDisplayed() { reviewing=false; presented=nil; decision=nil; clearPreview(); entries=[]; issue="" }
++    private func showError(_ error:Error) {
++        issue=(error as? ChatArchiveFailure) == .full
++            ? "Local history is full. Delete a snapshot or select less text."
++            : "Local history is unavailable. Unlock this device and retry; nothing was sent to a model."
++    }
++}
++#endif
+diff --git a/clean-ios/App/NativeChatModel.swift b/clean-ios/App/NativeChatModel.swift
+index c66ad89f12862dd721a11dc6707fca8cfc1b620f..b62a8dfd30ac2a7da0d282f3e35d0236fc5116da 100644
+--- a/clean-ios/App/NativeChatModel.swift
++++ b/clean-ios/App/NativeChatModel.swift
+@@ -10,0 +11 @@ final class NativeChatModel: ObservableObject {
++    private(set) var submittedFilesInConversation = false
+@@ -19,0 +21 @@ final class NativeChatModel: ObservableObject {
++            submittedFilesInConversation = false
+@@ -42,0 +45 @@ final class NativeChatModel: ObservableObject {
++    private var catalogArchiveIdentity: UUID?
+@@ -65,0 +69,10 @@ final class NativeChatModel: ObservableObject {
++    // No key or configuration is read from Keychain here. The opaque scope only
++    // separates already-selected provider/model/endpoint conversations locally.
++    var archiveScope: String? {
++        guard let provider = selected else { return nil }
++        if provider.id == NativeChatProvider.personalID && catalogCustomEndpoint == nil { return nil }
++        return LocalChatArchive.scope(provider.id, provider.model,
++            provider.id == NativeChatProvider.personalID ? catalogCustomEndpoint?.absoluteString ?? "" : "",
++            provider.id == NativeChatProvider.personalID ? catalogArchiveIdentity?.uuidString ?? "legacy" : "")
++    }
++
+@@ -120 +133 @@ final class NativeChatModel: ObservableObject {
+-                self.catalogCustomMode = nil
++                self.catalogCustomMode = nil; catalogArchiveIdentity = nil
+@@ -133,0 +147 @@ final class NativeChatModel: ObservableObject {
++        catalogArchiveIdentity = personal?.archiveIdentity
+@@ -154 +168 @@ final class NativeChatModel: ObservableObject {
+-        catalogCustomMode = nil
++        catalogCustomMode = nil; catalogArchiveIdentity = nil
+@@ -169 +183 @@ final class NativeChatModel: ObservableObject {
+-        catalogCustomMode = nil
++        catalogCustomMode = nil; catalogArchiveIdentity = nil
+@@ -172,0 +187 @@ final class NativeChatModel: ObservableObject {
++        submittedFilesInConversation = false
+@@ -207,0 +223 @@ final class NativeChatModel: ObservableObject {
++        if !question.attachments.isEmpty { submittedFilesInConversation = true }
+@@ -291,0 +308 @@ final class NativeChatModel: ObservableObject {
++        submittedFilesInConversation = false
+diff --git a/clean-ios/App/PersonalProvider.swift b/clean-ios/App/PersonalProvider.swift
+index f3aabfc97bdcc54c9c1b05e8134dab7714001d56..804282aed1fd75415bb5bd15c7ff402980c09e99 100644
+--- a/clean-ios/App/PersonalProvider.swift
++++ b/clean-ios/App/PersonalProvider.swift
+@@ -11,0 +12 @@ struct PersonalProvider {
++    private(set) var archiveIdentity: UUID? = nil
+@@ -32,0 +34 @@ struct PersonalProvider {
++        let archiveIdentity: UUID?
+@@ -35,0 +38,8 @@ struct PersonalProvider {
++        // Separate histories across credential replacement even when the model
++        // and HTTPS URL are unchanged; the bearer never enters an archive scope.
++        let previous = Self.stored()
++        let generation: UUID
++        if let previous, previous.endpoint == endpoint, previous.model == model,
++           previous.bearer == bearer, let prior = previous.archiveIdentity {
++            generation = prior
++        } else { generation = UUID() }
+@@ -37 +47 @@ struct PersonalProvider {
+-                            responseMode: responseMode)
++                            responseMode: responseMode, archiveIdentity: generation)
+@@ -46,2 +56,4 @@ struct PersonalProvider {
+-        return parse(value.address, model: value.model, bearer: value.bearer,
+-                     responseMode: value.responseMode ?? .completeJSON)
++        guard var loaded = parse(value.address, model: value.model, bearer: value.bearer,
++                                 responseMode: value.responseMode ?? .completeJSON) else { return nil }
++        loaded.archiveIdentity = value.archiveIdentity
++        return loaded
+diff --git a/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..20b19fcdac0fba53e94298296575425201c20ce2
+--- /dev/null
++++ b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
+@@ -0,0 +1,99 @@
++import Foundation
++import Security
++import XCTest
++@testable import OpenMind
++
++@MainActor
++final class LocalChatArchiveTests: XCTestCase {
++    // Hosted by the real iOS app process: real sandbox files, platform Data
++    // Protection, Apple's Keychain, CryptoKit. No production credential is used.
++    private func fixture(_ test: (LocalChatArchive,URL,String,UserDefaults) throws -> Void) throws {
++        let ns=UUID().uuidString.lowercased()
++        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("archive-"+ns,isDirectory:true)
++        let prefs=try XCTUnwrap(UserDefaults(suiteName:"archive-test-"+ns))
++        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
++        let archive=LocalChatArchive(parent:folder,namespace:ns,defaults:prefs)
++        defer {
++            try? archive.eraseAndDisable()
++            prefs.removePersistentDomain(forName:"archive-test-"+ns)
++            try? FileManager.default.removeItem(at:folder)
++        }
++        try test(archive,folder,ns,prefs)
++    }
++    private func line(_ s:String)->ChatArchiveLine { ChatArchiveLine(id:UUID(),role:.assistant,text:s) }
++    func testDefaultOffPersistsNothingAndProviderScopesStaySeparate() throws {
++        try fixture { archive,folder,ns,prefs in
++            let a=LocalChatArchive.scope("p","one","https://local.invalid/v1/chat/completions")
++            let b=LocalChatArchive.scope("p","two","https://local.invalid/v1/chat/completions")
++            XCTAssertNotEqual(a,LocalChatArchive.scope("p","one","https://other.invalid/v1/chat/completions"))
++            XCTAssertNotEqual(LocalChatArchive.scope("p","one","https://local.invalid","generation-1"),
++                              LocalChatArchive.scope("p","one","https://local.invalid","generation-2"))
++            let text="TEST-TRANSCRIPT-"+UUID().uuidString
++            let msg=line(text)
++            XCTAssertFalse(archive.enabled)
++            XCTAssertThrowsError(try archive.save(scope:a,lines:[msg]))
++            let root=folder.appendingPathComponent("OMHLocalChat-"+ns,isDirectory:true)
++            XCTAssertFalse(FileManager.default.fileExists(atPath:root.path))
++            archive.enable(); try archive.save(scope:a,lines:[msg]); try archive.save(scope:a,lines:[msg])
++            XCTAssertEqual(try archive.list(scope:a).count,1)
++            XCTAssertTrue(try archive.list(scope:b).isEmpty)
++            let decoded=LocalChatArchive(parent:folder,namespace:ns,defaults:prefs)
++            XCTAssertEqual(try decoded.list(scope:a).first?.lines,[msg])
++            var item:CFTypeRef?
++            let keyAttrs:[String:Any] = [kSecClass as String:kSecClassGenericPassword,
++                kSecAttrService as String:Keys.service, kSecAttrAccount as String:"local-chat-history-key."+ns,
++                kSecReturnAttributes as String:true, kSecMatchLimit as String:kSecMatchLimitOne]
++            XCTAssertEqual(SecItemCopyMatching(keyAttrs as CFDictionary,&item),errSecSuccess)
++            let attrs=try XCTUnwrap(item as? [String:Any])
++            XCTAssertEqual(attrs[kSecAttrAccessible as String] as? String,kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
++            let file=root.appendingPathComponent("chats.aesgcm")
++            let data=try Data(contentsOf:file)
++            XCTAssertNil(data.range(of:Data(text.utf8)))
++            XCTAssertNil(data.range(of:Data(a.utf8)))
++            XCTAssertEqual(try root.resourceValues(forKeys:[.isExcludedFromBackupKey]).isExcludedFromBackup,true)
++            let protection=try FileManager.default.attributesOfItem(atPath:file.path)[.protectionKey] as? FileProtectionType
++            XCTAssertEqual(protection,FileProtectionType.complete)
++            let one=try XCTUnwrap(archive.list(scope:a).first)
++            XCTAssertThrowsError(try archive.delete(one.id,scope:b))
++            try archive.delete(one.id,scope:a)
++            XCTAssertTrue(try archive.list(scope:a).isEmpty)
++            try archive.eraseAndDisable()
++            XCTAssertFalse(archive.enabled); XCTAssertFalse(FileManager.default.fileExists(atPath:file.path))
++            XCTAssertNil(Keys.get("local-chat-history-key."+ns))
++        }
++    }
++    func testCorruptCiphertextIsNotSilentlyReplaced() throws {
++        try fixture { a,folder,ns,_ in
++            let scope=LocalChatArchive.scope("p","model","")
++            a.enable();try a.save(scope:scope,lines:[line("Safe sample")])
++            let file=folder.appendingPathComponent("OMHLocalChat-"+ns).appendingPathComponent("chats.aesgcm")
++            var bytes=try Data(contentsOf:file);bytes[bytes.startIndex] ^= 1
++            try bytes.write(to:file,options:[.atomic,.completeFileProtection])
++            XCTAssertThrowsError(try a.list(scope:scope))
++            XCTAssertThrowsError(try a.save(scope:scope,lines:[line("Another sample")]))
++            XCTAssertEqual(try Data(contentsOf:file),bytes)
++        }
++    }
++    func testFiltersKnownCredentialsAttachmentsAndIncompleteReplies() throws {
++        let privateLine=NativeChatMessage(role:.user,text:"Authorization: Bearer fixture-only-fake-test-key")
++        let accepted=NativeChatMessage(role:.user,text:"Plain synthetic question")
++        let notDone=NativeChatMessage(role:.assistant,text:"partial",incomplete:true)
++        let file=NativeChatAttachment(name:"not-for-archive",type:"text/plain",contents:Data("not-for-archive".utf8))
++        let withFile=NativeChatMessage(role:.user,text:"Summarize",attachments:[file])
++        XCTAssertEqual(LocalChatArchive.eligible([accepted,privateLine,notDone],containedFiles:false).map(\.text),[accepted.text])
++        XCTAssertTrue(LocalChatArchive.eligible([accepted,withFile],containedFiles:false).isEmpty)
++        XCTAssertTrue(LocalChatArchive.eligible([accepted],containedFiles:true).isEmpty)
++    }
++    func testLimitsAndMissingKeyNeverTruncateExistingHistory() throws {
++        try fixture { a,folder,ns,_ in
++            let scope=LocalChatArchive.scope("p","model","")
++            a.enable();try a.save(scope:scope,lines:[line("Synthetic text")])
++            let file=folder.appendingPathComponent("OMHLocalChat-"+ns).appendingPathComponent("chats.aesgcm")
++            let bytes=try Data(contentsOf:file)
++            XCTAssertThrowsError(try a.save(scope:scope,lines:[line(String(repeating:"x",count:16_385))]))
++            XCTAssertTrue(Keys.remove("local-chat-history-key."+ns))
++            XCTAssertThrowsError(try a.save(scope:scope,lines:[line("New text")]))
++            XCTAssertEqual(try Data(contentsOf:file),bytes)
++        }
++    }
++}
+diff --git a/clean-ios/ChatArchiveAcceptance/LocalChatHistoryUXTests.swift b/clean-ios/ChatArchiveAcceptance/LocalChatHistoryUXTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d833c9d5ca1
+--- /dev/null
++++ b/clean-ios/ChatArchiveAcceptance/LocalChatHistoryUXTests.swift
+@@ -0,0 +1,243 @@
++import XCTest
++import UIKit
++
++@MainActor
++final class LocalChatHistoryUXTests: XCTestCase {
++    private func screen(_ name: String) {
++        let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
++        item.name = "Embedded-Beta-" + name
++        item.lifetime = .keepAlways
++        add(item)
++    }
++
++    private func namedControl(_ app: XCUIApplication, id: String) {
++        let target = app.buttons[id]
++        if !target.isHittable {
++            let menu = app.buttons["native-chat-navigation"]
++            XCTAssertTrue(menu.waitForExistence(timeout: 12))
++            menu.tap()
++        }
++        XCTAssertTrue(target.waitForExistence(timeout: 12))
++        XCTAssertTrue(target.isHittable)
++        target.tap()
++    }
++
++    private func type(_ control: XCUIElement, text: String) {
++        XCTAssertTrue(control.waitForExistence(timeout: 12))
++        control.tap()
++        control.typeText(text)
++    }
++
++    private func expectEndpoint(_ control: XCUIElement, equals expected: String) throws {
++        let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
++        guard XCTWaiter.wait(for: [value], timeout: 8) == .completed else {
++            XCTFail("Provider endpoint did not contain the full expected URL after editing")
++            throw URLError(.badURL)
++        }
++    }
++
++    private func fixtureControl(_ suffix: String, expected: Int) async throws {
++        let url = try XCTUnwrap(URL(string: "https://[::1]:4445/__embedded-test/" + suffix))
++        var request = URLRequest(url: url)
++        request.httpMethod = "POST"
++        request.setValue("Bearer embedded-provider-fixture-key", forHTTPHeaderField: "Authorization")
++        let session = URLSession(configuration: .ephemeral)
++        defer { session.invalidateAndCancel() }
++        let deadline = ProcessInfo.processInfo.systemUptime + 20
++        repeat {
++            let (_, response) = try await session.data(for: request)
++            let code = (response as? HTTPURLResponse)?.statusCode
++            if code == expected { return }
++            guard code == 409 else {
++                XCTFail("Unexpected provider test-control HTTP status")
++                throw URLError(.badServerResponse)
++            }
++            try await Task.sleep(nanoseconds: 120_000_000)
++        } while ProcessInfo.processInfo.systemUptime < deadline
++        XCTFail("The expected real HTTPS provider request did not reach its required state")
++        throw URLError(.timedOut)
++    }
++
++    private func expose(_ e: XCUIElement, in app: XCUIApplication) {
++        for _ in 0..<4 { if e.isHittable { break }; app.swipeUp() }
++        XCTAssertTrue(e.wait(for: \.isHittable,toEqual:true,timeout:10))
++        XCTAssertTrue(e.wait(for: \.isEnabled,toEqual:true,timeout:10))
++    }
++    private func openArchive(_ app:XCUIApplication) {
++        namedControl(app,id:"native-chat-connection")
++        let action=app.buttons["embedded-saved-chats"]; expose(action,in:app); action.tap()
++        XCTAssertTrue(app.navigationBars["Saved chats"].waitForExistence(timeout:10))
++    }
++    private func closeArchive(_ app:XCUIApplication) {
++        app.buttons["Close saved chats"].tap()
++        XCTAssertTrue(app.navigationBars["On-device Harness"].waitForExistence(timeout:10))
++        app.buttons["Done"].tap()
++    }
++    func testLargestDynamicTypeArchiveOffStateControls() {
++        continueAfterFailure=false
++        let app=XCUIApplication(); app.launch()
++        XCTAssertTrue(app.textViews["native-chat-composer"].waitForExistence(timeout:200))
++        openArchive(app)
++        let action=app.buttons["local-history-enable"]; expose(action,in:app); action.tap()
++        let a=app.alerts["Enable private chat history?"]; XCTAssertTrue(a.waitForExistence(timeout:10))
++        a.buttons["Cancel"].tap()
++        XCTAssertTrue(action.waitForExistence(timeout:10))
++        screen("largest-Dynamic-Type-off-state")
++        let close=app.buttons["Close saved chats"]; XCTAssertTrue(close.isHittable); close.tap()
++    }
++
++    func testSelectSaveReadAfterRelaunchDeleteWithoutModelReplay() async throws {
++        continueAfterFailure = false
++        executionTimeAllowance = 15 * 60
++        let app = XCUIApplication()
++        app.launchArguments = ["-runtimeAddress", "https://not-a-harness.invalid"]
++        XCUIDevice.shared.orientation = .portrait
++        app.launch()
++        let composer = app.textViews["native-chat-composer"]
++        XCTAssertTrue(composer.waitForExistence(timeout: 200))
++        XCTAssertFalse(app.webViews.firstMatch.exists)
++        if UIDevice.current.userInterfaceIdiom == .pad {
++            XCUIDevice.shared.orientation = .landscapeLeft
++            XCTAssertTrue(app.buttons["native-chat-provider-settings"].waitForExistence(timeout: 12))
++            screen("iPad-landscape")
++        }
++
++        let plan = app.buttons["native-chat-suggestion-plan"]
++        XCTAssertTrue(plan.waitForExistence(timeout: 12))
++        plan.tap()
++        XCTAssertEqual(composer.value as? String, "Plan a project")
++        XCTAssertFalse(app.keyboards.firstMatch.exists)
++        type(composer, text: " mobile")
++        let actualDraft = try XCTUnwrap(composer.value as? String)
++        XCTAssertTrue(actualDraft.contains("Plan a project") && actualDraft.contains("mobile"))
++        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
++        screen("visible-keyboard-and-header")
++        let header = app.buttons["native-chat-new"]
++        XCTAssertTrue(header.isHittable)
++        header.tap()
++        let alert = app.alerts["Start a new chat?"]
++        XCTAssertTrue(alert.waitForExistence(timeout: 8))
++        alert.buttons["Cancel"].tap()
++        XCTAssertEqual(composer.value as? String, actualDraft)
++        XCTAssertTrue(header.isHittable)
++        header.tap()
++        XCTAssertTrue(alert.waitForExistence(timeout: 8))
++        alert.buttons["Discard chat and draft"].tap()
++        XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
++
++        namedControl(app, id: "native-chat-provider-settings")
++        let provider = app.navigationBars["Custom model provider"]
++        XCTAssertTrue(provider.waitForExistence(timeout: 10))
++        let endpoint = app.textFields["HTTPS chat completions URL"]
++        let model = app.textFields["Model ID"]
++        let key = app.secureTextFields["Bearer key"]
++        let save = app.buttons["personal-provider-save"]
++        let insecureEndpoint = "http://[::1]:4445/v1/chat/completions"
++        let secureEndpoint = "https://[::1]:4445/v1/chat/completions"
++        type(endpoint, text: insecureEndpoint)
++        try expectEndpoint(endpoint, equals: insecureEndpoint)
++        type(model, text: "fixture/local")
++        type(key, text: "embedded-provider-fixture-key")
++        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
++        save.tap()
++        let rejected = app.staticTexts["personal-provider-error"]
++        XCTAssertTrue(rejected.waitForExistence(timeout: 8))
++        XCTAssertTrue(provider.exists)
++        screen("own-provider-rejected-http")
++
++        // A normal tap inside an existing URL does not place the caret at its end.
++        // Use the actual clear control and verify the replacement, not a backspace count.
++        let clearEndpoint = app.buttons["personal-provider-clear-url"]
++        XCTAssertTrue(clearEndpoint.wait(for: \.isHittable, toEqual: true, timeout: 10))
++        clearEndpoint.tap()
++        XCTAssertTrue(clearEndpoint.waitForNonExistence(timeout: 8))
++        type(endpoint, text: secureEndpoint)
++        try expectEndpoint(endpoint, equals: secureEndpoint)
++        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
++        save.tap()
++        guard provider.waitForNonExistence(timeout: 12) else {
++            screen("own-provider-valid-save-failure")
++            XCTFail(rejected.exists ? "The corrected HTTPS settings were rejected" : "Save provider did not close the settings form")
++            throw URLError(.cannotWriteToFile)
++        }
++
++        let picker = app.buttons["native-chat-model"]
++        XCTAssertTrue(picker.waitForExistence(timeout: 12))
++        picker.tap()
++        let custom = app.buttons["Custom API"]
++        XCTAssertTrue(custom.waitForExistence(timeout: 12))
++        custom.tap()
++        type(composer, text: "Embedded provider proof")
++        let sendReplyProof = app.buttons["native-chat-send"]
++        XCTAssertTrue(sendReplyProof.isHittable)
++        sendReplyProof.tap()
++        XCTAssertTrue(app.staticTexts["Embedded provider proof"].waitForExistence(timeout: 12))
++        try await fixtureControl("awaiting", expected: 204)
++        XCTAssertTrue(app.descendants(matching: .any)["native-chat-thinking"].waitForExistence(timeout: 12))
++        XCTAssertFalse(app.staticTexts["Verified own HTTPS provider reply."].exists)
++        screen("awaiting-own-https-model")
++        try await fixtureControl("release", expected: 204)
++        XCTAssertTrue(app.staticTexts["Verified own HTTPS provider reply."].waitForExistence(timeout: 15))
++        XCTAssertTrue(app.descendants(matching: .any)["native-chat-reply-complete"].waitForExistence(timeout: 10))
++        XCTAssertFalse(app.webViews.firstMatch.exists)
++        screen("own-https-model-responded")
++        openArchive(app)
++        let enable=app.buttons["local-history-enable"]
++        XCTAssertTrue(enable.waitForExistence(timeout:12)); enable.tap()
++        let opt=app.alerts["Enable private chat history?"]
++        XCTAssertTrue(opt.waitForExistence(timeout:10)); opt.buttons["Cancel"].tap()
++        XCTAssertTrue(enable.exists); enable.tap(); opt.buttons["Enable"].tap()
++        let review=app.buttons["local-history-review"]; expose(review,in:app); review.tap()
++        XCTAssertTrue(app.navigationBars["Review exact text"].waitForExistence(timeout:10))
++        let options=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "local-history-pick-"))
++        XCTAssertEqual(options.count,2)
++        let selected=options.matching(NSPredicate(format:"label CONTAINS %@", "Verified own HTTPS provider reply.")).firstMatch
++        let saveHistory=app.buttons["local-history-save"]
++        XCTAssertFalse(saveHistory.isEnabled)
++        selected.tap(); XCTAssertTrue(saveHistory.isEnabled); saveHistory.tap()
++        XCTAssertTrue(app.buttons["local-history-open-entry"].waitForExistence(timeout:10))
++        closeArchive(app)
++
++
++        header.tap()
++        XCTAssertTrue(alert.waitForExistence(timeout: 8))
++        alert.buttons["Discard chat and draft"].tap()
++        XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
++        type(composer, text: "Embedded provider stop proof")
++        let sendStopProof = app.buttons["native-chat-send"]
++        XCTAssertTrue(sendStopProof.isHittable)
++        sendStopProof.tap()
++        XCTAssertTrue(app.staticTexts["Embedded provider stop proof"].waitForExistence(timeout: 12))
++        try await fixtureControl("awaiting-stop", expected: 204)
++        let stop = app.buttons["native-chat-stop"]
++        XCTAssertTrue(stop.waitForExistence(timeout: 12))
++        stop.tap()
++        try await fixtureControl("cancelled", expected: 204)
++        let status = app.staticTexts["native-chat-status"]
++        XCTAssertTrue(status.wait(for: \.label, toEqual: "Reply stopped.", timeout: 10))
++        XCTAssertFalse(app.descendants(matching: .any)["native-chat-reply-complete"].exists)
++        screen("own-model-stopped")
++
++        app.terminate()
++        app.launch()
++        XCTAssertTrue(composer.waitForExistence(timeout: 120))
++        picker.tap()
++        XCTAssertTrue(custom.waitForExistence(timeout: 12), "Saved app-local provider did not survive real app relaunch")
++        custom.tap()
++        openArchive(app)
++        let reopen=app.buttons["local-history-open-entry"]; expose(reopen,in:app); reopen.tap()
++        XCTAssertTrue(app.navigationBars["Saved snapshot"].waitForExistence(timeout:10))
++        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "Verified own HTTPS provider reply.")).firstMatch.exists)
++        XCTAssertFalse(app.staticTexts["Embedded provider proof"].exists)
++        screen("retained-selected-nonreplayable-text")
++        app.buttons["Close snapshot"].tap()
++        let eraseOne=app.buttons["local-history-delete-entry"]; expose(eraseOne,in:app); eraseOne.tap()
++        app.alerts["Delete this saved chat?"].buttons["Delete"].tap()
++        XCTAssertTrue(reopen.waitForNonExistence(timeout:10))
++        let turnOff=app.buttons["local-history-erase"]; expose(turnOff,in:app); turnOff.tap()
++        app.alerts["Erase all saved chats on this device?"].buttons["Erase and turn off"].tap()
++        XCTAssertTrue(enable.waitForExistence(timeout:10))
++        closeArchive(app)
++        XCTAssertFalse(app.buttons["Connect runtime"].exists)
++    }
++}
+diff --git a/clean-ios/ChatArchiveAcceptance/README.md b/clean-ios/ChatArchiveAcceptance/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..4cd6d4e316dee14de69a4deedb842f130abb3e88
+--- /dev/null
++++ b/clean-ios/ChatArchiveAcceptance/README.md
+@@ -0,0 +1,40 @@
++# Forward-only private chat history
++
++This candidate does not recover chats closed in older builds. Their native
++model held at most 64 messages in memory and did not write a transcript to
++the guest. The separate Workspace history screen deals with completed public
++example receipts, not conversations.
++
++On-device Harness → Saved chats is off by default. Enable requires a decision,
++then every save requires checking exact visible messages. The app encrypts just
++selected text and roles with CryptoKit AES-GCM and a dedicated
++WhenUnlockedThisDeviceOnly Keychain key, and writes atomically to a stable
++app-owned directory using Complete protection, excluded from backup. No
++configuration, credentials, files or tool capability is serialized; sessions
++that sent files cannot be saved at all. Known credential patterns are blocked.
++No recognizer can identify an arbitrary unlabelled secret a human includes in
++selected message text. The review prompt explicitly asks to exclude such text.
++Limits fail closed, with no silent truncation. Published guest bytes are untouched.
++
++View snapshots only after selecting the same provider and model (and configured
++endpoint and credential generation for a custom provider). Saving the same model URL with a replacement credential creates a fresh local scope; no credential is hashed into the transcript. A previously configured provider without a generation uses the legacy scope until next saved. Built-in provider scope is its visible ID and model, not a claim to know an invisible upstream account. The view renders the archived text literally;
++it cannot resume, execute, or forward a conversation. Delete one or erase all
++and turn off; corruption or missing encryption keys are never handled as an
++empty archive during saving. Reinstall and device replacement are not recovery
++methods. Previously active chats, attachments, and drafts are not auto-saved.
++
++## Real checks
++
++On separate fresh Apple Silicon macOS runner jobs, materialize the candidate
++and the exact V2 guest just as in the existing expanded simulator gate. From
++the prepared disposable source run
++`bash clean-ios/ChatArchiveAcceptance/run-on-simulator.sh iPhone "$WRAPPER/embedded-ios/native-expanded"`
++and substitute `iPad` for the other family. The script boots a new simulator,
++installs only the synthetic fixture CA there, builds a real app, drives
++HTTPS provider/configuration/chat/archive/relaunch/delete and cancellation,
++uses real Keychain and protected files, and checks all five test IDs and the
++exact upstream events, then a sixth genuine UI check at the verified largest system Dynamic Type. Reduce Motion is respected without imposing custom animations; hardware lock/unlock remains unverified by these checks. The 6 verifier unit tests need no simulator:
++`python3 -m unittest discover -s clean-ios/ChatArchiveAcceptance -p test_verify.py`.
++No physical lock/unlock, physical signing, retained-device upgrade, or public
++beta is certified by static or Linux checks. Do not push this candidate over
++the independently running retained-install challenge or reuse its green counts.
+diff --git a/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh b/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..ba1819f476d5e2441d221cf2a8c96bd7ace42ee4
+--- /dev/null
++++ b/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh
+@@ -0,0 +1,81 @@
++#!/usr/bin/env bash
++# Run from a disposable, materialized forward-candidate source. Environment:
++# exact V2 build files in build/, brew build deps per normal expanded workflow,
++# exact baseline expanded fixture directory as arg 2. Never use a user's phone.
++set -euo pipefail
++test "$(uname -sm)" = 'Darwin arm64'
++family="${1:?iPhone or iPad}"; case "$family" in iPhone|iPad) ;; *) exit 2 ;; esac
++proof=$(cd "${2:?wrapper embedded-ios/native-expanded}" && pwd)
++app=$(cd "$(dirname "$0")/../.." && pwd)
++cd "$app"
++test "$(shasum -a 256 build/omh-mobile-root.tar.gz | cut -d' ' -f1)" = c234f3479dc2736258006128d40532d0209754497784dbfd2aae28f1b9983ec9
++test "$(shasum -a 256 "$proof/test-model-json.mjs" | cut -d' ' -f1)" = c02290d3e42982341bb3e169bf0bd2a5f225f4438696c9140a11bd34d0a2828e
++d=$(mktemp -d "${TMPDIR:-/tmp}/chat-history-$family.XXXXXXXX"); echo "Source-scoped test evidence: $d"
++sim=; pid=
++cleanup(){ if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi;
++ if [[ -n "$sim" ]]; then xcrun simctl shutdown "$sim" || true; xcrun simctl delete "$sim"; fi;
++ rm -f "$d/ca.key" "$d/server.key"; }
++trap cleanup EXIT
++xcrun simctl list devices available -j > "$d/devices.json"
++read -r type runtime <<< "$(python3 - "$d/devices.json" "$family" <<'PY'
++import json,sys
++d=json.load(open(sys.argv[1]))['devices']
++p='com.apple.CoreSimulator.SimRuntime.iOS-'
++for r in sorted((r for r in d if r.startswith(p)),key=lambda r:tuple(map(int,r[len(p):].split('-'))),reverse=True):
++    valid=[s for s in d[r] if s['isAvailable'] and s['name'].startswith(sys.argv[2]+' ')]
++    if valid: print(valid[0]['deviceTypeIdentifier'],r);break
++else:sys.exit('No simulator family found')
++PY
++)"
++test -n "$type"; test -n "$runtime"
++sim=$(xcrun simctl create "OMH archive $family" "$type" "$runtime")
++xcrun simctl boot "$sim"; xcrun simctl bootstatus "$sim" -b
++openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 1 -subj '/CN=OMH Archive Simulator CA' \
++ -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$d/ca.key" -out "$d/ca.crt" >/dev/null 2>&1
++openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout "$d/server.key" -out "$d/server.csr" >/dev/null 2>&1
++printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:localhost,IP:::1' > "$d/server.ext"
++openssl x509 -req -in "$d/server.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -CAcreateserial -sha256 -days 1 -extfile "$d/server.ext" -out "$d/server.crt" >/dev/null 2>&1
++xcrun simctl keychain "$sim" add-root-cert "$d/ca.crt"
++node "$proof/test-model-json.mjs" "$d" > "$d/provider.log" 2>&1 & pid=$!
++ready=0
++for n in {1..20}; do kill -0 "$pid"; code=$(curl --noproxy '*' --globoff -s --max-time 2 --cacert "$d/ca.crt" -o /dev/null -w '%{http_code}' 'https://[::1]:4445/' || true); if [[ "$code" = 405 ]]; then ready=1; break; fi; sleep 1; done
++test "$ready" = 1
++export PATH="$(brew --prefix lld)/bin:$PATH"
++bash clean-ios/scripts/build-embedded-ios-libraries.sh iphonesimulator
++cd clean-ios
++test ! -e NativeChatTests/LocalChatArchiveTests.swift; test ! -e EmbeddedUITests/LocalChatHistoryUXTests.swift
++cp ChatArchiveAcceptance/LocalChatArchiveTests.swift NativeChatTests/
++cp ChatArchiveAcceptance/LocalChatHistoryUXTests.swift EmbeddedUITests/
++xcodegen generate --spec project-embedded.yml
++xcodebuild -project OpenMindEmbedded.xcodeproj -scheme OpenMindEmbedded -destination "platform=iOS Simulator,id=$sim" \
++ -derivedDataPath "$d/DerivedData" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 1200 \
++ -only-testing:OpenMindEmbeddedUnitTests/LocalChatArchiveTests -only-testing:OpenMindEmbeddedUITests/LocalChatHistoryUXTests/testSelectSaveReadAfterRelaunchDeleteWithoutModelReplay \
++ -resultBundlePath "$d/archive.xcresult" CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- test
++xcrun xcresulttool get test-results summary --path "$d/archive.xcresult" > "$d/summary.json"
++xcrun xcresulttool get test-results tests --path "$d/archive.xcresult" > "$d/tests.json"
++python3 ChatArchiveAcceptance/verify.py "$d/summary.json" "$d/tests.json" "$d/observed.jsonl"
++
++xcrun simctl ui "$sim" content_size accessibility-extra-extra-extra-large
++case "$(xcrun simctl ui "$sim" content_size)" in *accessibility-extra-extra-extra-large*|*UICTContentSizeCategoryAccessibilityXXXL*) ;; *) exit 1 ;; esac
++xcodebuild -project OpenMindEmbedded.xcodeproj -scheme OpenMindEmbedded -destination "platform=iOS Simulator,id=$sim" \
++ -derivedDataPath "$d/DerivedData" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 1200 \
++ -only-testing:OpenMindEmbeddedUITests/LocalChatHistoryUXTests/testLargestDynamicTypeArchiveOffStateControls \
++ -resultBundlePath "$d/largest.xcresult" CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- test-without-building
++xcrun xcresulttool get test-results summary --path "$d/largest.xcresult" > "$d/largest-summary.json"
++xcrun xcresulttool get test-results tests --path "$d/largest.xcresult" > "$d/largest-tests.json"
++python3 - "$d" <<'PYTEST'
++import json,sys,pathlib
++d=pathlib.Path(sys.argv[1]); s=json.loads((d/'largest-summary.json').read_text())
++if any(type(s.get(k))!=int or s[k]!=v for k,v in [('totalTestCount',1),('passedTests',1),('failedTests',0),('skippedTests',0),('expectedFailures',0)]) or s.get('result')!='Passed':raise ValueError('large text check did not pass exactly once')
++t=json.loads((d/'largest-tests.json').read_text()); q=list(t['testNodes']); found=[]
++while q:
++ n=q.pop();q.extend(n.get('children',[]))
++ if n.get('nodeType')=='Test Case':found.append((n['nodeIdentifier'].removesuffix('()'),n['result']))
++suffix='LocalChatHistoryUXTests/testLargestDynamicTypeArchiveOffStateControls'
++if len(found)!=1 or found[0][1]!='Passed' or not (found[0][0]==suffix or found[0][0].endswith('/'+suffix) or found[0][0].endswith('.'+suffix)):raise ValueError('unexpected large text test')
++print('Largest native Dynamic Type proven by system setting, native control tap, dismiss and intact off state.')
++PYTEST
++if [[ -n "${CHAT_HISTORY_EVIDENCE:-}" ]]; then
++ mkdir -p "$CHAT_HISTORY_EVIDENCE"
++ cp "$d/summary.json" "$d/tests.json" "$d/largest-summary.json" "$d/largest-tests.json" "$d/observed.jsonl" "$CHAT_HISTORY_EVIDENCE/"
++fi
+diff --git a/clean-ios/ChatArchiveAcceptance/test_verify.py b/clean-ios/ChatArchiveAcceptance/test_verify.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cf630b50f81db79495658e2263743d2be92c2c6
+--- /dev/null
++++ b/clean-ios/ChatArchiveAcceptance/test_verify.py
+@@ -0,0 +1,22 @@
++import unittest
++from verify import names,verify
++class V(unittest.TestCase):
++    def setUp(self):
++        self.s={'totalTestCount':5,'passedTests':5,'failedTests':0,'skippedTests':0,'expectedFailures':0,'result':'Passed'}
++        self.r={'testNodes':[{'nodeType':'Test Case','nodeIdentifier':i+'()','result':'Passed'} for i in sorted(names)]}
++        self.e=[{'kind':'authenticated-own-provider','scenario':'reply','synthetic':True},{'kind':'authenticated-own-provider','scenario':'stop','synthetic':True},{'kind':'authenticated-own-provider-cancelled','scenario':'stop','synthetic':True}]
++    def test_report_shape(self):verify(self.s,self.r,self.e)
++    def test_skip(self):
++        with self.assertRaises(ValueError):verify(dict(self.s,skippedTests=1),self.r,self.e)
++    def test_missing(self):
++        self.r['testNodes'].pop()
++        with self.assertRaises(ValueError):verify(self.s,self.r,self.e)
++    def test_rename(self):
++        self.r['testNodes'][0]['nodeIdentifier']='whatever'
++        with self.assertRaises(ValueError):verify(self.s,self.r,self.e)
++    def test_duplicate(self):
++        self.r['testNodes'][0]=self.r['testNodes'][-1]
++        with self.assertRaises(ValueError):verify(self.s,self.r,self.e)
++    def test_replay(self):
++        self.e.append(dict(self.e[0]))
++        with self.assertRaises(ValueError):verify(self.s,self.r,self.e)
+diff --git a/clean-ios/ChatArchiveAcceptance/verify.py b/clean-ios/ChatArchiveAcceptance/verify.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9816bd5e9fa539d551f1bc569655f15021ac9dad
+--- /dev/null
++++ b/clean-ios/ChatArchiveAcceptance/verify.py
+@@ -0,0 +1,30 @@
++import collections,json,pathlib,sys
++names={
++'LocalChatArchiveTests/testDefaultOffPersistsNothingAndProviderScopesStaySeparate',
++'LocalChatArchiveTests/testCorruptCiphertextIsNotSilentlyReplaced',
++'LocalChatArchiveTests/testFiltersKnownCredentialsAttachmentsAndIncompleteReplies',
++'LocalChatArchiveTests/testLimitsAndMissingKeyNeverTruncateExistingHistory',
++'LocalChatHistoryUXTests/testSelectSaveReadAfterRelaunchDeleteWithoutModelReplay'}
++def verify(summary,report,events):
++    def req(ok,detail):
++        if not ok:raise ValueError(detail)
++    req(all(type(summary.get(k)) is int and summary[k]==n for k,n in [('totalTestCount',5),('passedTests',5),('failedTests',0),('skippedTests',0),('expectedFailures',0)]),'incorrect XCTest pass/skip counts')
++    req(summary.get('result')=='Passed','XCTest not passed')
++    nodes=list(report['testNodes']); seen=collections.Counter()
++    while nodes:
++        r=nodes.pop();nodes.extend(r.get('children',[]))
++        if r.get('nodeType')!='Test Case':continue
++        got=r['nodeIdentifier'].removesuffix('()')
++        match=[n for n in names if got==n or got.endswith('/'+n) or got.endswith('.'+n)]
++        req(len(match)==1 and r.get('result')=='Passed','unexpected XCTest identity/outcome')
++        seen[match[0]]+=1
++    req(seen==collections.Counter(names),'wrong or repeated tests')
++    req(events==[
++        {'kind':'authenticated-own-provider','scenario':'reply','synthetic':True},
++        {'kind':'authenticated-own-provider','scenario':'stop','synthetic':True},
++        {'kind':'authenticated-own-provider-cancelled','scenario':'stop','synthetic':True}
++    ],'unexpected provider request, failed real transfer, or replay')
++if __name__=='__main__':
++    summary,report,events=map(pathlib.Path,sys.argv[1:])
++    verify(json.loads(summary.read_text()),json.loads(report.read_text()),[json.loads(s) for s in events.read_text().splitlines()])
++    print('Verified 4 hosted and 1 app-UI test, no skips; only the two intended provider requests.')

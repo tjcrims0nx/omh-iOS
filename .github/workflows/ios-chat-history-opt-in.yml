@@ -1,0 +1,60 @@
+name: Isolated Apple opt-in native chat history
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - .github/workflows/ios-chat-history-opt-in.yml
+      - chat-history-ci/**
+permissions:
+  contents: read
+  actions: read
+jobs:
+  history:
+    if: github.event.repository.private == false && github.repository == 'tjcrims0nx/omh-iOS' && github.ref == 'refs/heads/test/ios-native-chat'
+    name: Private chat history / ${{ matrix.family }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
+    timeout-minutes: 65
+    runs-on: macos-26
+    env:
+      FAMILY: ${{ matrix.family }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Materialize exact source independently of any later branch changes
+        shell: bash
+        run: bash chat-history-ci/materialize.sh
+      - name: Retrieve only the existing reviewed V2 guest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pack="$RUNNER_TEMP/chat-history-guest.zip"
+          gh api "repos/tjcrims0nx/omh-iOS/actions/artifacts/17354846518/zip" > "$pack"
+          proof="$RUNNER_TEMP/chat-history-pins/embedded-ios/retained-install"
+          python3 "$proof/pins.py" unpack new "$pack" "$RUNNER_TEMP/chat-history-forward-app/build"
+          test "$(shasum -a 256 "$RUNNER_TEMP/chat-history-forward-app/build/omh-mobile-root.tar.gz" | cut -d' ' -f1)" = c234f3479dc2736258006128d40532d0209754497784dbfd2aae28f1b9983ec9
+      - name: Check actual Keychain, protected files, TLS chat UI, deletion and largest text
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = 'Darwin arm64'
+          brew install meson ninja lld libarchive xcodegen
+          cd "$RUNNER_TEMP/chat-history-forward-app"
+          export CHAT_HISTORY_EVIDENCE="$RUNNER_TEMP/chat-history-evidence"
+          bash clean-ios/ChatArchiveAcceptance/run-on-simulator.sh "$FAMILY" "$RUNNER_TEMP/chat-history-pins/embedded-ios/native-expanded"
+          cp "$RUNNER_TEMP/chat-history-source-receipt.txt" "$CHAT_HISTORY_EVIDENCE/SOURCE.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: private-chat-history-${{ matrix.family }}-proof
+          path: ${{ runner.temp }}/chat-history-evidence
+          if-no-files-found: error
+          retention-days: 5
