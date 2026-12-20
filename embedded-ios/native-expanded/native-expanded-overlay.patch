@@ -1125,7 +1125,7 @@ index fd3ece4..16a8a72 100644
 @@ -9,0 +14 @@ struct OpenMindApp: App {
 +#endif
 diff --git a/clean-ios/App/PersonalProvider.swift b/clean-ios/App/PersonalProvider.swift
-index 6fb00b7..5876073 100644
+index 6fb00b7..f3aabfc 100644
 --- a/clean-ios/App/PersonalProvider.swift
 +++ b/clean-ios/App/PersonalProvider.swift
 @@ -10,0 +11 @@ struct PersonalProvider {
@@ -1157,7 +1157,7 @@ index 6fb00b7..5876073 100644
 +        return parse(value.address, model: value.model, bearer: value.bearer,
 +                     responseMode: value.responseMode ?? .completeJSON)
 @@ -47,0 +57 @@ struct PersonalProviderSettings: View {
-+    @State private var streamReplies = PersonalProvider.stored()?.responseMode == .streaming
++    @State private var responseMode = PersonalProvider.stored()?.responseMode ?? .completeJSON
 @@ -48,0 +59 @@ struct PersonalProviderSettings: View {
 +    @FocusState private var bearerFocused: Bool
 @@ -54,2 +65,16 @@ struct PersonalProviderSettings: View {
@@ -1179,25 +1179,31 @@ index 6fb00b7..5876073 100644
 +                        }
 +                    }
 +                    .frame(minHeight: 44)
-@@ -60 +85,14 @@ struct PersonalProviderSettings: View {
+@@ -60 +85,6 @@ struct PersonalProviderSettings: View {
 -                    Text("Use the full HTTPS URL ending in /chat/completions. Your key stays in this device’s Keychain.")
 +                        .focused($bearerFocused)
 +                        .submitLabel(.done)
 +                        .onSubmit { bearerFocused = false }
-+                    HStack(spacing: 12) {
-+                        Text("Stream replies")
-+                            .accessibilityHidden(true) // The switch retains this same label.
-+                        Spacer()
-+                        Toggle("Stream replies", isOn: $streamReplies)
-+                            .toggleStyle(.switch)
-+                            .labelsHidden()
-+                            .fixedSize()
-+                            .accessibilityIdentifier("personal-provider-streaming")
-+                    }
-+                    Text("Your key is stored in Keychain and sent only to this HTTPS endpoint. Turn on streaming if the provider supports Server-Sent Events (SSE).")
-@@ -63 +100,0 @@ struct PersonalProviderSettings: View {
++                    Text("Your key is stored in Keychain and sent only to this HTTPS endpoint.")
++                        .font(.footnote)
++                        .foregroundStyle(.secondary)
+@@ -63 +93,14 @@ struct PersonalProviderSettings: View {
 -                Button("Save provider") { save() }
-@@ -74,0 +112,8 @@ struct PersonalProviderSettings: View {
++                Section("Response mode") {
++                    responseOption(.completeJSON, title: "Complete JSON",
++                                   identifier: "personal-provider-mode-json")
++                    responseOption(.streaming, title: "Stream replies",
++                                   identifier: "personal-provider-mode-sse")
++                    Text(responseMode == .streaming
++                         ? LocalizedStringKey("Selected: Stream replies")
++                         : LocalizedStringKey("Selected: Complete JSON"))
++                        .font(.footnote)
++                        .accessibilityIdentifier("personal-provider-mode-selection")
++                    Text("Choose Stream replies only if the provider supports Server-Sent Events (SSE).")
++                        .font(.footnote)
++                        .foregroundStyle(.secondary)
++                }
+@@ -74,0 +118,24 @@ struct PersonalProviderSettings: View {
 +                ToolbarItem(placement: .confirmationAction) {
 +                    Button("Save") {
 +                        bearerFocused = false
@@ -1206,10 +1212,33 @@ index 6fb00b7..5876073 100644
 +                    .accessibilityLabel("Save provider")
 +                    .accessibilityIdentifier("personal-provider-save")
 +                }
-@@ -86 +131,2 @@ struct PersonalProviderSettings: View {
++            }
++        }
++    }
++
++    private func responseOption(_ mode: PersonalProviderResponseMode, title: LocalizedStringKey,
++                                identifier: String) -> some View {
++        let selected = responseMode == mode
++        return Button {
++            responseMode = mode
++        } label: {
++            HStack(spacing: 12) {
++                Text(title)
++                Spacer(minLength: 8)
++                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
++                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
++                    .accessibilityHidden(true)
+@@ -75,0 +143,2 @@ struct PersonalProviderSettings: View {
++            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
++            .contentShape(Rectangle())
+@@ -76,0 +146,3 @@ struct PersonalProviderSettings: View {
++        .buttonStyle(.plain)
++        .accessibilityAddTraits(selected ? .isSelected : [])
++        .accessibilityIdentifier(identifier)
+@@ -86 +158,2 @@ struct PersonalProviderSettings: View {
 -        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token) else {
 +        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token,
-+                                                     responseMode: streamReplies ? .streaming : .completeJSON) else {
++                                                     responseMode: responseMode) else {
 diff --git a/clean-ios/EMBEDDED-IOS.md b/clean-ios/EMBEDDED-IOS.md
 new file mode 100644
 index 0000000..cf285f1

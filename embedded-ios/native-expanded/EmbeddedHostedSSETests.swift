@@ -92,23 +92,27 @@ final class EmbeddedHostedSSETests: XCTestCase {
 
     private func configureStreamingProvider(_ app: XCUIApplication) throws {
         openProviderSettings(app)
-        let identifier = "personal-provider-streaming"
-        let toggle = app.switches[identifier]
-        guard toggle.waitForExistence(timeout: 8) else { throw SetupFailure("Stream replies switch missing") }
-        if !toggle.isHittable { app.swipeUp() }
-        guard toggle.isHittable else { throw SetupFailure("Stream replies switch is not tappable") }
-        if toggle.value as? String != "1" { toggle.tap() }
-        let enabled = app.switches.matching(identifier: identifier)
-            .matching(NSPredicate(format: "value == %@", "1")).firstMatch
-        guard enabled.waitForExistence(timeout: 8) else {
-            shot("failure-stream-switch-still-off")
-            throw SetupFailure("One real tap did not enable Stream replies")
+        let json = app.buttons["personal-provider-mode-json"]
+        let stream = app.buttons["personal-provider-mode-sse"]
+        let selection = app.staticTexts["personal-provider-mode-selection"]
+        if !stream.isHittable { app.swipeUp() }
+        guard json.waitForExistence(timeout: 8), stream.waitForExistence(timeout: 8),
+              stream.isHittable,
+              selection.wait(for: \.label, toEqual: "Selected: Complete JSON", timeout: 8) else {
+            shot("failure-response-mode-default")
+            throw SetupFailure("Response mode controls did not offer Complete JSON as the default")
+        }
+        stream.tap()
+        guard selection.wait(for: \.label, toEqual: "Selected: Stream replies", timeout: 8) else {
+            shot("failure-response-mode-selection")
+            throw SetupFailure("One tap on the Stream replies button did not change the visible selection")
         }
         shot("00-stream-mode-enabled-before-key-entry")
 
         let address = endpoint + "/v1/chat/completions"
         let urlField = app.textFields["HTTPS chat completions URL"]
         let modelField = app.textFields["Model ID"]
+        if !urlField.isHittable { app.swipeDown() }
         type(address, into: urlField)
         guard urlField.value as? String == address else {
             throw SetupFailure("Settings did not retain the exact fixture HTTPS URL")
