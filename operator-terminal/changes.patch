@@ -1,5 +1,5 @@
 diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
-index fe7ec2a..5036e0f 100644
+index fe7ec2a455246566c10fa166b8a19256062feffa..5036e0f457e2399f2c6484f2020e7b09b8830345 100644
 --- a/clean-ios/App/EmbeddedWorkspace.swift
 +++ b/clean-ios/App/EmbeddedWorkspace.swift
 @@ -218,6 +218,10 @@ private struct EmbeddedRuntimeInfo: View {
@@ -15,7 +15,7 @@ index fe7ec2a..5036e0f 100644
                      Button("Review workspace check") { confirming = true }
 diff --git a/clean-ios/App/OperatorTerminalFiles.swift b/clean-ios/App/OperatorTerminalFiles.swift
 new file mode 100644
-index 0000000..3739f48
+index 0000000000000000000000000000000000000000..3739f48f3cc08d90e635448b50ea8dfc1a088c4b
 --- /dev/null
 +++ b/clean-ios/App/OperatorTerminalFiles.swift
 @@ -0,0 +1,136 @@
@@ -157,7 +157,7 @@ index 0000000..3739f48
 +}
 diff --git a/clean-ios/OPERATOR-TERMINAL.md b/clean-ios/OPERATOR-TERMINAL.md
 new file mode 100644
-index 0000000..0ff5e02
+index 0000000000000000000000000000000000000000..0ff5e02da1e59ab9d42286cf22d01fa9e17c622b
 --- /dev/null
 +++ b/clean-ios/OPERATOR-TERMINAL.md
 @@ -0,0 +1,21 @@
@@ -184,10 +184,10 @@ index 0000000..0ff5e02
 +The optional workflow is `apple-operator-terminal-proof.yml` on the existing approved `test/ios-native-chat` branch. Only pushes changing its unique workflow file or `operator-terminal/**` can start it. It builds the follow-on app from the immutable delivered iPad wrapper `16262178f3814e85e7df02faa5f0962c38386dee` plus exactly this overlay, builds the genuine separate iSH fixture from official source, and runs an independent one-test gate on iPhone and iPad. No packages are exported, signed for devices, deployed, or released. Green proves only external iSH and the explicit import path on the tested simulators; it neither proves manual hardware use nor satisfies an in-Harness terminal requirement.
 diff --git a/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
 new file mode 100644
-index 0000000..6252a11
+index 0000000000000000000000000000000000000000..efc62bbaca8563b8efdab5c2081bf3408d32b168
 --- /dev/null
 +++ b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,187 @@
 +import XCTest
 +
 +// Disposable simulators only. The test runner types through the genuine iSH UI,
@@ -220,6 +220,37 @@ index 0000000..6252a11
 +        if let value = toggle.value as? String, value == "0" { toggle.tap() }
 +        guard (toggle.value as? String) == "1", select("Done", in: app) else { return false }
 +        return select("iSH", in: app, p: 15)
++    }
++
++    // Fresh, disposable simulators ask for explicit consent after selecting
++    // iSH under Locations. This is a real user tap in XCTest, never an app
++    // permission grant. A different application or permission prompt must not
++    // be accepted. The picker may already be enabled on subsequent visits.
++    private func enableSelectedIshLocationIfPrompted(in app: XCUIApplication) -> Bool {
++        let titles = ["Turn On “iSH”?", "Turn On \"iSH\"?"]
++        let subtitle = "To browse and add files, turn on iSH."
++        let deadline = Date().addingTimeInterval(7)
++        let owners = [app, XCUIApplication(bundleIdentifier: "com.apple.springboard")]
++        repeat {
++            for owner in owners {
++                let title = owner.descendants(matching: .any)
++                    .matching(NSPredicate(format: "label IN %@", titles)).firstMatch
++                guard title.exists else { continue }
++                let body = owner.staticTexts.matching(NSPredicate(format: "label == %@", subtitle)).firstMatch
++                let cancel = owner.buttons["Cancel"]
++                let confirm = owner.buttons["Turn On"]
++                guard body.exists, cancel.exists, cancel.isHittable,
++                      confirm.exists, confirm.isEnabled, confirm.isHittable else { return false }
++                confirm.tap()
++                let dismissed = XCTNSPredicateExpectation(
++                    predicate: NSPredicate(format: "exists == false"), object: title)
++                return XCTWaiter.wait(for: [dismissed], timeout: 12) == .completed
++            }
++            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
++        } while Date() < deadline
++        // If there was no matching prompt, this cannot count as a pass: the
++        // independent nonce folder, file, imported text, and clear must follow.
++        return true
 +    }
 +
 +    private func pickerItem(_ basename: String, in app: XCUIApplication,
@@ -304,6 +335,10 @@ index 0000000..6252a11
 +            pickerFailure("Official iSH location was not selectable", in: harness)
 +            return
 +        }
++        guard enableSelectedIshLocationIfPrompted(in: harness) else {
++            pickerFailure("Could not explicitly confirm the iSH Files location", in: harness)
++            return
++        }
 +        // Prefer the root listing reached from the visible iSH location. Some
 +        // Files layouts expose the registered "default" domain as a directory.
 +        var guestFolder = pickerItem(folder, in: harness, timeout: 8)
@@ -341,7 +376,7 @@ index 0000000..6252a11
 +    }
 +}
 diff --git a/clean-ios/project-embedded.yml b/clean-ios/project-embedded.yml
-index b68beb4..7193af6 100644
+index b68beb4e00ed65ba8afa738d20c684423cf32ab0..7193af62b032e1e46e12e2a4510bce5ca2d07cbd 100644
 --- a/clean-ios/project-embedded.yml
 +++ b/clean-ios/project-embedded.yml
 @@ -72,6 +72,18 @@ targets:
@@ -377,7 +412,7 @@ index b68beb4..7193af6 100644
 +      targets: [OperatorTerminalUITests]
 diff --git a/clean-ios/scripts/build-external-ish-fixture.sh b/clean-ios/scripts/build-external-ish-fixture.sh
 new file mode 100755
-index 0000000..d5b3085
+index 0000000000000000000000000000000000000000..d5b3085807304f4a7c26b744a32f867571aed3de
 --- /dev/null
 +++ b/clean-ios/scripts/build-external-ish-fixture.sh
 @@ -0,0 +1,67 @@
