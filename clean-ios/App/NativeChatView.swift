@@ -262,7 +262,9 @@ struct NativeChatView: View {
         .opacity(model.busy || model.readingAttachments ? 0.47 : 1)
         .accessibilityLabel("New chat")
         .accessibilityIdentifier("native-chat-new")
-        .confirmationDialog("Start a new chat?", isPresented: $confirmingNewChat, titleVisibility: .visible) {
+        // A confirmationDialog becomes a popover on iPad and removes the Cancel
+        // button. Both choices must be explicit, including for VoiceOver users.
+        .alert("Start a new chat?", isPresented: $confirmingNewChat) {
             Button("Discard chat and draft", role: .destructive) { beginNewChat() }
             Button("Cancel", role: .cancel) {}
         } message: {

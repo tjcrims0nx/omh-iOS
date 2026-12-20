@@ -56,10 +56,21 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(target)
     }
 
+    private func cancelNewChat(_ app: XCUIApplication) throws {
+        let alert = app.alerts["Start a new chat?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.buttons["Discard chat and draft"].isHittable)
+        try press(alert.buttons["Cancel"])
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
+    }
+
     private func discardChat(_ app: XCUIApplication) throws {
         try press(app.buttons["native-chat-new"])
-        try press(app.buttons["Discard chat and draft"])
-        XCTAssertFalse(app.buttons["Discard chat and draft"].exists)
+        let alert = app.alerts["Start a new chat?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.buttons["Cancel"].isHittable)
+        try press(alert.buttons["Discard chat and draft"])
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
     }
 
     private func signalFixture(_ path: String = "/__native/release") async throws {
@@ -169,7 +180,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(suggested, "Plan a project")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "A suggestion should fill the composer without forcing keyboard focus")
         try press(app.buttons["native-chat-new"])
-        try press(app.buttons["Cancel"])
+        try cancelNewChat(app)
         XCTAssertEqual(composer.value as? String, "Plan a project", "Cancel must preserve the existing draft")
 
         // This is a separate real input path, not a dismissal workaround. The
@@ -180,7 +191,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
         photo("11-keyboard-and-header")
         try press(app.buttons["native-chat-new"])
-        try press(app.buttons["Cancel"])
+        try cancelNewChat(app)
         XCTAssertEqual(composer.value as? String, typed, "Cancel after keyboard entry lost text")
         try discardChat(app)
         let afterDiscard = composer.value as? String
