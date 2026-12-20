@@ -17,6 +17,7 @@ tests.add_argument("extra_reports", type=Path, nargs="*")
 screenshots = sub.add_parser("export")
 screenshots.add_argument("attachments", type=Path)
 screenshots.add_argument("output", type=Path)
+screenshots.add_argument("--large-text-audit", action="store_true")
 require = sub.add_parser("require")
 require.add_argument("output", type=Path)
 require.add_argument("family", choices=("iPhone", "iPad"))
@@ -44,7 +45,39 @@ elif args.operation == "export":
         for item in test.get("attachments", []):
             source = args.attachments / Path(item["exportedFileName"]).name
             name = Path(item.get("suggestedHumanReadableName") or "").stem
-            if source.suffix.lower() in {".png", ".jpg", ".jpeg"} and name.startswith("Embedded-"):
+            if name.startswith("Embedded-Audit-"):
+                # Capture only the structured, allowlisted issue summary made
+                # by our unfiltered test callback; never the raw hierarchy.
+                matched = re.fullmatch(r"Embedded-Audit-(chat|harness)-[1-6]-issue(?:_[A-Za-z0-9_-]{1,100})?", name)
+                if not (args.large_text_audit and matched and source.is_file()
+                        and source.suffix.lower() == ".txt" and 64 <= source.stat().st_size <= 512):
+                    continue
+                try:
+                    contents = source.read_text()
+                except UnicodeError:
+                    continue
+                if not re.fullmatch(
+                    r"Apple audit: (?:Text clipped|Dynamic Type|Insufficient element description|Other Apple audit finding)\n"
+                    r"Screen: (?:chat|harness)\nLabel: [A-Za-z0-9 .?…-]{1,120}\n"
+                    r"Identifier: [a-z0-9-]{1,70}\n", contents
+                ):
+                    continue
+                target = args.output / (re.sub("[^a-zA-Z0-9-]", "-", name)[:180] + ".txt")
+                assert not target.exists(), ("Duplicate exported audit filename", target.name)
+                shutil.copyfile(source, target)
+            elif args.large_text_audit and re.fullmatch(r"Element Screenshot_[0-9]{1,2}_[0-9A-Fa-f-]{36}", name):
+                # Apple emits this cropped element only in the synthetic
+                # Dynamic Type result. Do not upload its full App Screenshot,
+                # recording, raw description or any arbitrary attachments.
+                if source.suffix.lower() != ".png" or not source.is_file() or not 50 <= source.stat().st_size <= 3_000_000:
+                    continue
+                with source.open("rb") as handle:
+                    if handle.read(8) != b"\x89PNG\r\n\x1a\n":
+                        continue
+                target = args.output / ("Embedded-Audit-apple-" + re.sub("[^a-zA-Z0-9-]", "-", name)[19:] + ".png")
+                assert not target.exists(), ("Duplicate exported audit filename", target.name)
+                shutil.copyfile(source, target)
+            elif source.suffix.lower() in {".png", ".jpg", ".jpeg"} and name.startswith("Embedded-"):
                 target = args.output / (re.sub("[^a-zA-Z0-9-]", "-", name)[:180] + source.suffix)
                 assert not target.exists(), ("Duplicate exported filename", target.name)
                 shutil.copyfile(source, target)

@@ -13,9 +13,9 @@ permissions:
 
 env:
   EMBEDDED_BASE_SHA: '8cc285b3ffead598baae3f8536141b80ce4174c8'
-  EMBEDDED_APP_TREE: '2ffee4ccf2bb5afcf095516c0c484e2f475b4fbd'
-  EMBEDDED_CLEAN_TREE: '8e33cec6abee24f65e9918d04e730315914d39e9'
-  EMBEDDED_OVERLAY_SHA256: '9ef487244beb026188d00974e7ec20d3fa994e4b57738b88b162240b675fe0d6'
+  EMBEDDED_APP_TREE: 'fb6287588f7744e021245c9ac6542ed349a6a037'
+  EMBEDDED_CLEAN_TREE: '05b111b3f4dd5f366176014c41fa82947c253ea4'
+  EMBEDDED_OVERLAY_SHA256: '74d32419030b7d0da371d32fd6e5d35f40cc837bb31dbbc02e530e8430425b27'
   EMBEDDED_GUEST_SOURCE_TREE: 'ae74f6b6e15d78111ffba5037c2caf8ac07ace97'
   EMBEDDED_GUEST_RUN: '50580575799'
   EMBEDDED_GUEST_WORKFLOW_SHA: '16262178f3814e85e7df02faa5f0962c38386dee'
@@ -210,8 +210,13 @@ jobs:
             [[ -d "$RUNNER_TEMP/$result.xcresult" ]] || continue
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$result.xcresult" \
               --output-path "$RUNNER_TEMP/$result-attachments"
-            python3 embedded-ios/native-expanded/verify-proof.py export \
-              "$RUNNER_TEMP/$result-attachments" "$RUNNER_TEMP/expanded-evidence"
+            if [[ "$result" == OpenMindExpandedLargeText ]]; then
+              python3 embedded-ios/native-expanded/verify-proof.py export \
+                "$RUNNER_TEMP/$result-attachments" "$RUNNER_TEMP/expanded-evidence" --large-text-audit
+            else
+              python3 embedded-ios/native-expanded/verify-proof.py export \
+                "$RUNNER_TEMP/$result-attachments" "$RUNNER_TEMP/expanded-evidence"
+            fi
           done
       - name: Require real proof screenshots and motion frames
         shell: bash

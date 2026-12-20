@@ -504,13 +504,325 @@ index 9713e1c..8948fb2 100644
 +                    return (try encoder.encode(PersonalBody(model: provider.model, messages: messages,
 +                                                            stream: personalMode == .streaming)), false)
 diff --git a/clean-ios/App/NativeChatView.swift b/clean-ios/App/NativeChatView.swift
-index ce1c831..c7a591d 100644
+index ce1c831..3cf9f3d 100644
 --- a/clean-ios/App/NativeChatView.swift
 +++ b/clean-ios/App/NativeChatView.swift
-@@ -488 +488,2 @@ struct NativeChatView: View {
+@@ -36 +36 @@ struct NativeChatView: View {
+-        case bottom
++        case top, bottom
+@@ -42,0 +43 @@ struct NativeChatView: View {
++        let notice: String?
+@@ -69 +70,2 @@ struct NativeChatView: View {
+-        .init(message: model.messages.last?.id, bytes: model.messages.last?.text.utf8.count ?? 0, waiting: waitingForReply)
++        .init(message: model.messages.last?.id, bytes: model.messages.last?.text.utf8.count ?? 0,
++              waiting: waitingForReply, notice: typeSize.isAccessibilitySize ? model.status : nil)
+@@ -74 +76,3 @@ struct NativeChatView: View {
+-            let wide = horizontalSize == .regular && geometry.size.width >= 760
++            // A fixed-width tablet rail cannot fit system accessibility fonts.
++            // Keep the same destinations in a scrollable, adaptive native sheet.
++            let wide = !typeSize.isAccessibilitySize && horizontalSize == .regular && geometry.size.width >= 760
+@@ -134,25 +138,12 @@ struct NativeChatView: View {
+-        HStack(spacing: 10) {
+-            if showsDrawerButton {
+-                Button {
+-                    composerFocused = false
+-                    drawerOpen = true
+-                } label: {
+-                    Image(systemName: "sidebar.left")
+-                        .font(.body.weight(.semibold))
+-                        .frame(width: 44, height: 44)
+-                        .foregroundStyle(NativeChatPalette.primary)
+-                        .contentShape(Rectangle())
+-                }
+-                .buttonStyle(.plain)
+-                .accessibilityLabel("Open navigation")
+-                .accessibilityIdentifier("native-chat-navigation")
+-            }
+-            VStack(alignment: .leading, spacing: 2) {
+-                Text("OpenMind")
+-                    .font(.headline.weight(.semibold))
+-                    .foregroundStyle(NativeChatPalette.primary)
+-                    .accessibilityAddTraits(.isHeader)
+-                if !typeSize.isAccessibilitySize {
+-                    Text("Chat workspace")
+-                        .font(.caption)
+-                        .foregroundStyle(NativeChatPalette.muted)
++        Group {
++            if typeSize.isAccessibilitySize {
++                ViewThatFits(in: .horizontal) {
++                    headerRow(showsDrawerButton: showsDrawerButton, unbrokenTitle: true)
++                    VStack(alignment: .leading, spacing: 4) {
++                        headerTitle.fixedSize(horizontal: false, vertical: true)
++                        HStack(spacing: 10) {
++                            if showsDrawerButton { navigationButton }
++                            Spacer(minLength: 0)
++                            newChatButton(iconOnly: true)
++                        }
++                    }
+@@ -159,0 +151,2 @@ struct NativeChatView: View {
++            } else {
++                headerRow(showsDrawerButton: showsDrawerButton, unbrokenTitle: false)
+@@ -161,2 +153,0 @@ struct NativeChatView: View {
+-            Spacer(minLength: 4)
+-            newChatButton(iconOnly: typeSize.isAccessibilitySize)
+@@ -175,0 +167,45 @@ struct NativeChatView: View {
++    private func headerRow(showsDrawerButton: Bool, unbrokenTitle: Bool) -> some View {
++        HStack(spacing: 10) {
++            if showsDrawerButton { navigationButton }
++            headerTitle.fixedSize(horizontal: unbrokenTitle, vertical: true)
++            Spacer(minLength: 4)
++            newChatButton(iconOnly: typeSize.isAccessibilitySize)
++        }
++    }
++
++    private var headerTitle: some View {
++        VStack(alignment: .leading, spacing: 2) {
++            Text("OpenMind")
++                .font(.headline.weight(.semibold))
++                .foregroundStyle(NativeChatPalette.primary)
++                .accessibilityAddTraits(.isHeader)
++            if !typeSize.isAccessibilitySize {
++                Text("Chat workspace")
++                    .font(.caption)
++                    .foregroundStyle(NativeChatPalette.muted)
++            }
++        }
++    }
++
++    private var navigationButton: some View {
++        Button {
++            composerFocused = false
++            drawerOpen = true
++        } label: {
++            Image(systemName: "sidebar.left")
++                .font(controlGlyph(.body.weight(.semibold)))
++                .frame(width: 44, height: 44)
++                .foregroundStyle(NativeChatPalette.primary)
++                .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++        .accessibilityLabel("Open navigation")
++        .accessibilityIdentifier("native-chat-navigation")
++    }
++
++    // Scale real labels with Dynamic Type; keep decorative symbols inside
++    // their independently sized hit regions instead of overflowing them.
++    private func controlGlyph(_ regular: Font, size: CGFloat = 23) -> Font {
++        typeSize.isAccessibilitySize ? .system(size: size, weight: .semibold) : regular
++    }
++
+@@ -179,15 +215,18 @@ struct NativeChatView: View {
+-                HStack(spacing: 10) {
+-                    Image(systemName: "square.stack.3d.up")
+-                        .font(.title3.weight(.medium))
+-                        .foregroundStyle(NativeChatPalette.accent)
+-                        .accessibilityHidden(true)
+-                    Text("OpenMind Harness")
+-                        .font(.subheadline.weight(.semibold))
+-                        .foregroundStyle(NativeChatPalette.primary)
+-                        .accessibilityAddTraits(.isHeader)
+-                    Spacer(minLength: 0)
+-                    if inDrawer {
+-                        Button("Done") { drawerOpen = false }
+-                            .font(.subheadline.weight(.semibold))
+-                            .foregroundStyle(NativeChatPalette.accent)
+-                            .frame(minWidth: 44, minHeight: 44)
++                Group {
++                    if typeSize.isAccessibilitySize {
++                        VStack(alignment: .leading, spacing: 6) {
++                            if inDrawer {
++                                HStack { Spacer(minLength: 0); sidebarDone }
++                            }
++                            sidebarTitle.fixedSize(horizontal: false, vertical: true)
++                        }
++                    } else {
++                        HStack(spacing: 10) {
++                            Image(systemName: "square.stack.3d.up")
++                                .font(.title3.weight(.medium))
++                                .foregroundStyle(NativeChatPalette.accent)
++                                .accessibilityHidden(true)
++                            sidebarTitle
++                            Spacer(minLength: 0)
++                            if inDrawer { sidebarDone }
++                        }
+@@ -217,0 +257,14 @@ struct NativeChatView: View {
++    private var sidebarTitle: some View {
++        Text("OpenMind Harness")
++            .font(.subheadline.weight(.semibold))
++            .foregroundStyle(NativeChatPalette.primary)
++            .accessibilityAddTraits(.isHeader)
++    }
++
++    private var sidebarDone: some View {
++        Button("Done") { drawerOpen = false }
++            .font(.subheadline.weight(.semibold))
++            .foregroundStyle(NativeChatPalette.accent)
++            .frame(minWidth: 44, minHeight: 44)
++    }
++
+@@ -222,0 +276 @@ struct NativeChatView: View {
++                    .font(controlGlyph(.body, size: 19))
+@@ -226 +280,4 @@ struct NativeChatView: View {
+-                Text(title).font(.subheadline.weight(selected ? .semibold : .medium))
++                Text(title)
++                    .font(.subheadline.weight(selected ? .semibold : .medium))
++                    .fixedSize(horizontal: false, vertical: true)
++                    .multilineTextAlignment(.leading)
+@@ -250,0 +308 @@ struct NativeChatView: View {
++                    .font(controlGlyph(.subheadline.weight(.semibold)))
+@@ -291,0 +350,3 @@ struct NativeChatView: View {
++                        if typeSize.isAccessibilitySize {
++                            Color.clear.frame(height: 1).id(TranscriptMarker.top).accessibilityHidden(true)
++                        }
+@@ -301,0 +363 @@ struct NativeChatView: View {
++                        if typeSize.isAccessibilitySize && hasComposerNotices { composerNotices }
+@@ -343,0 +406,5 @@ struct NativeChatView: View {
++                .onChange(of: model.messages.isEmpty) { empty in
++                    if empty && typeSize.isAccessibilitySize {
++                        proxy.scrollTo(TranscriptMarker.top, anchor: .top)
++                    }
++                }
+@@ -375 +442,2 @@ struct NativeChatView: View {
+-        guard followsLatest, !draggingTranscript, followTask == nil else { return }
++        guard followsLatest, !draggingTranscript, followTask == nil,
++              !(typeSize.isAccessibilitySize && model.messages.isEmpty) else { return }
+@@ -381 +449,2 @@ struct NativeChatView: View {
+-            guard followsLatest, !draggingTranscript else { return }
++            guard followsLatest, !draggingTranscript,
++                  !(typeSize.isAccessibilitySize && model.messages.isEmpty) else { return }
+@@ -395,3 +464,9 @@ struct NativeChatView: View {
+-            ViewThatFits(in: .horizontal) {
+-                HStack(spacing: 8) { suggestionButtons(multiline: false) }
+-                VStack(alignment: .leading, spacing: 6) { suggestionButtons(multiline: true) }
++            Group {
++                if typeSize.isAccessibilitySize {
++                    VStack(alignment: .leading, spacing: 8) { suggestionButtons(multiline: true) }
++                } else {
++                    ViewThatFits(in: .horizontal) {
++                        HStack(spacing: 8) { suggestionButtons(multiline: false) }
++                        VStack(alignment: .leading, spacing: 6) { suggestionButtons(multiline: true) }
++                    }
++                }
+@@ -413 +488,3 @@ struct NativeChatView: View {
+-                    Image(systemName: suggestion.icon).accessibilityHidden(true)
++                    Image(systemName: suggestion.icon)
++                        .font(controlGlyph(.subheadline.weight(.medium), size: 21))
++                        .accessibilityHidden(true)
+@@ -414,0 +492 @@ struct NativeChatView: View {
++                        .multilineTextAlignment(.leading)
+@@ -416 +494 @@ struct NativeChatView: View {
+-                        .font(.caption2.weight(.semibold))
++                        .font(controlGlyph(.caption2.weight(.semibold), size: 17))
+@@ -423,0 +502 @@ struct NativeChatView: View {
++                .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
+@@ -488 +567,2 @@ struct NativeChatView: View {
 -                    rendersOpenUI: entry.role == .assistant && !entry.incomplete,
 +                    interrupted: entry.role == .assistant && entry.incomplete && !streaming,
 +                    rendersOpenUI: entry.role == .assistant && (streaming || !entry.incomplete),
+@@ -548,3 +628,18 @@ struct NativeChatView: View {
+-    private var composer: some View {
+-        VStack(alignment: .leading, spacing: 8) {
+-            if let notice = model.status, !notice.isEmpty {
++    private var hasComposerNotices: Bool {
++        (model.status?.isEmpty == false) || importProblem || model.readingAttachments || !model.attachments.isEmpty
++    }
++
++    @ViewBuilder private var composerNotices: some View {
++        if let notice = model.status, !notice.isEmpty {
++            if typeSize.isAccessibilitySize {
++                HStack(alignment: .firstTextBaseline, spacing: 7) {
++                    Image(systemName: "info.circle")
++                        .font(controlGlyph(.footnote, size: 19))
++                        .accessibilityHidden(true)
++                    Text(notice).fixedSize(horizontal: false, vertical: true)
++                }
++                .font(.footnote)
++                .foregroundStyle(NativeChatPalette.muted)
++                .accessibilityElement(children: .combine)
++                .accessibilityIdentifier("native-chat-status")
++            } else {
+@@ -556,2 +651,16 @@ struct NativeChatView: View {
+-            if importProblem {
+-                Text("Couldn’t open the document picker. Try again.")
++        }
++        if importProblem {
++            Text("Couldn’t open the document picker. Try again.")
++                .font(.footnote)
++                .foregroundStyle(NativeChatPalette.attention)
++                .fixedSize(horizontal: false, vertical: true)
++        }
++        if model.readingAttachments {
++            ProgressView("Preparing attachments")
++                .font(.footnote)
++                .tint(NativeChatPalette.accent)
++        }
++        if !model.attachments.isEmpty {
++            attachmentStrip
++            if model.attachmentTypes.isEmpty {
++                Text("Remove the attachments or select a model that accepts them.")
+@@ -559,0 +669 @@ struct NativeChatView: View {
++                    .fixedSize(horizontal: false, vertical: true)
+@@ -561,13 +671,8 @@ struct NativeChatView: View {
+-            if model.readingAttachments {
+-                ProgressView("Preparing attachments")
+-                    .font(.footnote)
+-                    .tint(NativeChatPalette.accent)
+-            }
+-            if !model.attachments.isEmpty {
+-                attachmentStrip
+-                if model.attachmentTypes.isEmpty {
+-                    Text("Remove the attachments or select a model that accepts them.")
+-                        .font(.footnote)
+-                        .foregroundStyle(NativeChatPalette.attention)
+-                }
+-            }
++        }
++    }
++
++    private var composer: some View {
++        VStack(alignment: .leading, spacing: 8) {
++            // At system accessibility sizes these notices belong to the
++            // scrollable workspace; they must not squeeze out the editor.
++            if !typeSize.isAccessibilitySize { composerNotices }
+@@ -582,0 +688,5 @@ struct NativeChatView: View {
++            if typeSize.isAccessibilitySize {
++                providerMenu
++                    .frame(maxWidth: .infinity, alignment: .leading)
++                    .padding(.horizontal, 10)
++            }
+@@ -585 +695 @@ struct NativeChatView: View {
+-                providerMenu
++                if !typeSize.isAccessibilitySize { providerMenu }
+@@ -605 +715,3 @@ struct NativeChatView: View {
+-        let sizingText = model.draft.isEmpty ? " " : String(model.draft.prefix(800)) + " "
++        let large = typeSize.isAccessibilitySize
++        let placeholder = large ? "Message" : "Message OpenMind Harness…"
++        let sizingText = model.draft.isEmpty ? (large ? placeholder : " ") : String(model.draft.prefix(800)) + " "
+@@ -609 +721 @@ struct NativeChatView: View {
+-                .lineLimit(5)
++                .lineLimit(large ? 2 : 5)
+@@ -627 +739 @@ struct NativeChatView: View {
+-                            Text("Message OpenMind Harness…")
++                            Text(placeholder)
+@@ -629,0 +742 @@ struct NativeChatView: View {
++                                .fixedSize(horizontal: false, vertical: true)
+@@ -680 +793 @@ struct NativeChatView: View {
+-                .font(.body.weight(.semibold))
++                .font(controlGlyph(.body.weight(.semibold)))
+@@ -720 +833,3 @@ struct NativeChatView: View {
+-                    .lineLimit(1)
++                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
++                    .fixedSize(horizontal: false, vertical: true)
++                    .multilineTextAlignment(.leading)
+@@ -722 +837 @@ struct NativeChatView: View {
+-                    .font(.caption2.weight(.medium))
++                    .font(controlGlyph(.caption2.weight(.medium), size: 17))
+@@ -757 +872 @@ struct NativeChatView: View {
+-                .font(.body.weight(.medium))
++                .font(controlGlyph(.body.weight(.medium)))
+@@ -778 +893 @@ struct NativeChatView: View {
+-                .font(.body.weight(.bold))
++                .font(controlGlyph(.body.weight(.bold)))
 diff --git a/clean-ios/App/NativeOpenAIReplyStream.swift b/clean-ios/App/NativeOpenAIReplyStream.swift
 new file mode 100644
 index 0000000..0fc13a4

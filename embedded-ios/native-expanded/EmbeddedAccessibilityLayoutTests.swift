@@ -276,7 +276,7 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         try requireOnScreen(composer, in: app)
         XCTAssertEqual(composer.label, "Message composer")
         evidence("06-system-large-chat")
-        try audit(app)
+        try audit(app, screen: "chat")
 
         try navigate("native-chat-connection", in: app)
         XCTAssertTrue(app.navigationBars["On-device Harness"].waitForExistence(timeout: 12))
@@ -285,19 +285,68 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         XCTAssertFalse(identity.frame.isEmpty)
         XCTAssertTrue(identity.frame.intersects(app.frame))
         evidence("07-system-large-harness-settings")
-        try audit(app)
+        try audit(app, screen: "harness")
         try visibleButton("Done", in: app)
         XCTAssertTrue(identity.waitForNonExistence(timeout: 10))
         try requireOnScreen(composer, in: app)
     }
 
-    private func audit(_ app: XCUIApplication) throws {
+    private func audit(_ app: XCUIApplication, screen: String) throws {
         guard #available(iOS 17.0, *) else {
             XCTFail("An iOS simulator with Apple's XCTest Accessibility Audit is required for this lane")
             throw LayoutFailure.unsupportedAudit
         }
-        // Do not suppress issues based on element or audit type. This automated
-        // check is not a substitute for a VoiceOver session on a device.
-        try app.performAccessibilityAudit(for: [.dynamicType, .textClipped, .sufficientElementDescription])
+        // The handler adds diagnostics only. Returning false for every finding
+        // preserves Apple's exact audit and does not treat any finding as passed.
+        var index = 0
+        try app.performAccessibilityAudit(for: [.dynamicType, .textClipped, .sufficientElementDescription]) { issue in
+            index += 1
+            if index <= 6 { self.attachAuditIssue(issue, screen: screen, index: index) }
+            return false
+        }
+    }
+
+    @available(iOS 17.0, *)
+    private func attachAuditIssue(_ issue: XCUIAccessibilityAuditIssue, screen: String, index: Int) {
+        // These two audit screens are synthetic empty chat and local runtime
+        // info. Export no free-form Apple description, AX value or hierarchy:
+        // only a fixed issue kind and public UI labels. Apple captures a
+        // separate element crop where available; don't request a nested UI
+        // automation call while the audit is invoking this failure handler.
+        let labels: Set<String> = ["OpenMind", "OpenMind Harness", "Chat", "New chat",
+            "Open navigation", "Workspace", "Connection", "Model provider", "MCP Bridge",
+            "What can I help you build?", "Ask a question or bring work from your device.",
+            "Plan a project", "Review some code", "Explain a concept", "Message composer",
+            "Message", "Message OpenMind Harness…", "Model", "Select a model", "Add files",
+            "Send message", "On-device Harness", "Bundled Harness", "Read-only workspace check",
+            "Review workspace check", "Stop on-device Harness", "Done",
+            "No external Harness host is required.", "Connected. Choose a model provider.",
+            "Connected. No model is configured. Add a custom API or configure a provider on your runtime.",
+            "Reads one example included in the app. No personal file or model service is used."]
+        let identifiers: Set<String> = ["native-chat-workspace", "native-chat-navigation",
+            "native-chat-new", "native-chat-transcript", "native-chat-sidebar-chat",
+            "native-chat-connection", "native-chat-provider-settings", "native-chat-bridge",
+            "native-chat-status", "native-chat-composer", "native-chat-attach", "native-chat-model",
+            "native-chat-send", "native-chat-suggestion-plan", "native-chat-suggestion-review",
+            "native-chat-suggestion-explain", "embedded-runtime-identity",
+            "embedded-review-workspace", "embedded-workspace-result", "embedded-stop"]
+        let element = issue.element
+        let rawLabel = element?.label ?? ""
+        let rawID = element?.identifier ?? ""
+        let label = labels.contains(rawLabel) ? rawLabel : "unlisted"
+        let identifier = identifiers.contains(rawID) ? rawID : "unlisted"
+        let kind: String
+        switch issue.auditType {
+        case .textClipped: kind = "Text clipped"
+        case .dynamicType: kind = "Dynamic Type"
+        case .sufficientElementDescription: kind = "Insufficient element description"
+        default: kind = "Other Apple audit finding"
+        }
+        let attachment = XCTAttachment(string: "Apple audit: \(kind)\nScreen: \(screen)\n"
+            + "Label: \(label)\nIdentifier: \(identifier)\n")
+        let prefix = "Embedded-Audit-\(screen)-\(index)"
+        attachment.name = prefix + "-issue"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }
