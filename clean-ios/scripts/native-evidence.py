@@ -1,0 +1,32 @@
+"""Fail the native acceptance run unless the real companion, model TLS and bridge were exercised."""
+from hashlib import sha256
+from pathlib import Path
+import json
+import sys
+
+
+def verify(root):
+    events = [json.loads(row) for row in (root / "observed.jsonl").read_text().splitlines()]
+    def by(kind):
+        return [item for item in events if item["kind"] == kind]
+    requests = by("native-runtime")
+    assert sum(r["route"] == "/api/chat" and r["status"] == 401 and r["hasAuthorization"] for r in requests) >= 2, "Bad credential and explicit retry not observed"
+    assert sum(r["route"] == "/api/chat" and r["status"] == 200 and r["hasAuthorization"] for r in requests) >= 2, "Initial and subsequent authenticated catalogs missing"
+    assert not any(r["route"] == "/" and r["status"] == 200 for r in requests), "A web workspace document was opened"
+    assert not any(r["route"] == "/assets" for r in by("openui")), "Web assets were loaded"
+    assert by("personal-provider") == [{"kind": "personal-provider", "model": "fixture/model", "bearer": True}], "Missing or duplicate model request"
+    assert by("mcp-call") == [{"kind": "mcp-call", "tool": "omjb_status"}], "Wrong read-only approval call count"
+    assert by("mcp-status") == [{"kind": "mcp-status", "configured": True, "runs": 2, "observations": 3, "read_only": True}], "Real read-only SQLite result mismatch"
+    assert by("native-card") == [{"kind": "native-card", "format": "pinned-harness-table"}], "Missing native table program response"
+    motion = by("motion")
+    assert len(motion) == 12, "Unexpected number of real upstream lifecycle events"
+    for mode in ["full", "reduced"]:
+        for request, final in [("complete", "finish"), ("stop", "cancelled")]:
+            steps = [e["step"] for e in motion if e["key"] == mode + "-" + request]
+            assert steps == ["accepted", "first", final], "SSE request did not finish/cancel as expected"
+    assert sha256((root / "evidence.sqlite").read_bytes()).hexdigest() == (root / "evidence.sha256").read_text(), "SQLite changed"
+
+
+if __name__ == "__main__":
+    verify(Path(sys.argv[1]))
+    print("Native route, authenticated catalog, custom provider, approved read-only SQLite call and zero web workspace requests verified.")

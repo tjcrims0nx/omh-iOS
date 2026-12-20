@@ -1,0 +1,777 @@
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The view owns presentation and the native document picker. The model owns
+/// credentials, file validation, request cancellation, and the transcript.
+@MainActor
+struct NativeChatView: View {
+    @ObservedObject var model: NativeChatModel
+    let onSettings: () -> Void
+    let onProviderSettings: () -> Void
+    let onBridge: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var composerFocused: Bool
+    @State private var drawerOpen = false
+    @State private var deferredNavigation: (() -> Void)?
+    @State private var importOpen = false
+    @State private var importTypes: [UTType] = [.plainText]
+    @State private var importProblem = false
+    @State private var proposedProviderID: String?
+    @State private var confirmingProviderSwitch = false
+    @State private var followsLatest = true
+    @State private var nearTail = true
+    @State private var draggingTranscript = false
+    @State private var followTask: Task<Void, Never>?
+    @State private var activeReplyID: UUID?
+    @State private var completedReplyID: UUID?
+    @State private var settlingReplyID: UUID?
+    @State private var settleTask: Task<Void, Never>?
+
+    private enum TranscriptMarker: Hashable {
+        case bottom
+    }
+
+    private struct TailStamp: Equatable {
+        let message: UUID?
+        let bytes: Int
+        let waiting: Bool
+    }
+
+    private let suggestions: [(id: String, title: String, icon: String)] = [
+        ("plan", "Plan a project", "list.bullet.rectangle"),
+        ("review", "Review some code", "chevron.left.forwardslash.chevron.right"),
+        ("explain", "Explain a concept", "lightbulb"),
+    ]
+
+    private var selectedProvider: NativeChatProvider? {
+        model.providers.first { $0.id == model.providerID && $0.available }
+    }
+
+    private var canSend: Bool {
+        guard selectedProvider != nil, !model.busy, !model.readingAttachments else { return false }
+        if !model.attachments.isEmpty && model.attachmentTypes.isEmpty { return false }
+        return !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.attachments.isEmpty
+    }
+
+    private var reduceMotion: Bool { systemReduceMotion || NativeChatMotionEvidence.forceReducedMotion }
+
+    private var waitingForReply: Bool {
+        guard model.busy else { return false }
+        return model.waiting || (model.messages.last?.role == .assistant && model.messages.last?.text.isEmpty == true)
+    }
+
+    private var tail: TailStamp {
+        .init(message: model.messages.last?.id, bytes: model.messages.last?.text.utf8.count ?? 0, waiting: waitingForReply)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let wide = horizontalSize == .regular && geometry.size.width >= 760
+            HStack(spacing: 0) {
+                if wide {
+                    sidebar(inDrawer: false)
+                        .frame(width: 222)
+                    Rectangle()
+                        .fill(NativeChatPalette.divider)
+                        .frame(width: 1)
+                        .accessibilityHidden(true)
+                }
+                VStack(spacing: 0) {
+                    header(showsDrawerButton: !wide)
+                    transcript
+                    composer
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background { NativeChatBackdrop().ignoresSafeArea() }
+        .preferredColorScheme(.dark)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("native-chat-workspace")
+        .sheet(isPresented: $drawerOpen, onDismiss: runDeferredNavigation) {
+            sidebar(inDrawer: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background { NativeChatBackdrop().ignoresSafeArea() }
+                .presentationDragIndicator(.visible)
+        }
+        .fileImporter(isPresented: $importOpen, allowedContentTypes: importTypes,
+                      allowsMultipleSelection: true, onCompletion: completeImport)
+        .confirmationDialog("Switch model and start a new chat?", isPresented: $confirmingProviderSwitch,
+                            titleVisibility: .visible) {
+            Button("Switch model", role: .destructive) {
+                let next = proposedProviderID
+                proposedProviderID = nil
+                if let next { applyProvider(next) }
+            }
+            Button("Cancel", role: .cancel) { proposedProviderID = nil }
+        } message: {
+            Text("Switching clears this conversation, draft, and attachments. Nothing from this chat is sent to the new model.")
+        }
+        .onChange(of: model.busy) { updateReplyMotion(isBusy: $0) }
+        .onChange(of: reduceMotion) { reduced in
+            if reduced { clearSettling() }
+        }
+        .onAppear {
+            if model.busy { updateReplyMotion(isBusy: true) }
+        }
+        .onDisappear {
+            followTask?.cancel()
+            followTask = nil
+            clearSettling()
+        }
+    }
+
+    private func header(showsDrawerButton: Bool) -> some View {
+        HStack(spacing: 10) {
+            if showsDrawerButton {
+                Button {
+                    composerFocused = false
+                    drawerOpen = true
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .foregroundStyle(NativeChatPalette.primary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open navigation")
+                .accessibilityIdentifier("native-chat-navigation")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("OpenMind")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(NativeChatPalette.primary)
+                    .accessibilityAddTraits(.isHeader)
+                if !typeSize.isAccessibilitySize {
+                    Text("Chat workspace")
+                        .font(.caption)
+                        .foregroundStyle(NativeChatPalette.muted)
+                }
+            }
+            Spacer(minLength: 4)
+            newChatButton(iconOnly: typeSize.isAccessibilitySize)
+        }
+        .padding(.horizontal, showsDrawerButton ? 12 : 24)
+        .padding(.vertical, 8)
+        .background(NativeChatPalette.surface.opacity(0.89))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(NativeChatPalette.divider).frame(height: 1).accessibilityHidden(true)
+        }
+    }
+
+    private func sidebar(inDrawer: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "square.stack.3d.up")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(NativeChatPalette.accent)
+                        .accessibilityHidden(true)
+                    Text("OpenMind Harness")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(NativeChatPalette.primary)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if inDrawer {
+                        Button("Done") { drawerOpen = false }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(NativeChatPalette.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+                .padding(.bottom, 16)
+                sidebarRow("Chat", icon: "bubble.left.and.bubble.right", id: "native-chat-sidebar-chat", selected: true) {
+                    if inDrawer { drawerOpen = false }
+                }
+                Text("Workspace")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NativeChatPalette.muted)
+                    .padding(.top, 16)
+                    .accessibilityAddTraits(.isHeader)
+                sidebarRow("Connection", icon: "network", id: "native-chat-connection") { navigate(onSettings) }
+                sidebarRow("Model provider", icon: "slider.horizontal.3", id: "native-chat-provider-settings") {
+                    navigate(onProviderSettings)
+                }
+                sidebarRow("MCP Bridge", icon: "point.3.connected.trianglepath.dotted", id: "native-chat-bridge") {
+                    navigate(onBridge)
+                }
+            }
+            .padding(inDrawer ? 22 : 16)
+        }
+        .background(NativeChatPalette.surface.opacity(0.92))
+    }
+
+    private func sidebarRow(_ title: String, icon: String, id: String, selected: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: icon)
+                    .frame(width: 22)
+                    .foregroundStyle(selected ? NativeChatPalette.accent : NativeChatPalette.muted)
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(selected ? .semibold : .medium))
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 11)
+            .foregroundStyle(NativeChatPalette.primary)
+            .background(selected ? NativeChatPalette.selection : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func newChatButton(iconOnly: Bool = false) -> some View {
+        Button {
+            followTask?.cancel()
+            followTask = nil
+            followsLatest = true
+            composerFocused = false
+            model.newChat()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "square.and.pencil")
+                    .accessibilityHidden(true)
+                if !iconOnly { Text("New chat") }
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .foregroundStyle(NativeChatPalette.accent)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.busy || model.readingAttachments)
+        .opacity(model.busy || model.readingAttachments ? 0.47 : 1)
+        .accessibilityLabel("New chat")
+        .accessibilityIdentifier("native-chat-new")
+    }
+
+    private var transcript: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        if model.messages.isEmpty {
+                            emptyChat
+                        } else {
+                            ForEach(model.messages, id: \.id) { entry in
+                                // The model creates an empty assistant row on Send.
+                                // Show only the waiting indicator until there is real text.
+                                if !isWaitingPlaceholder(entry) { message(entry) }
+                            }
+                        }
+                        if waitingForReply { thinking }
+                        Color.clear
+                            .frame(height: 1)
+                            .id(TranscriptMarker.bottom)
+                            .background {
+                                GeometryReader { marker in
+                                    Color.clear.preference(
+                                        key: NativeChatTailPosition.self,
+                                        value: marker.frame(in: .named("native-chat-transcript")).maxY
+                                    )
+                                }
+                            }
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, horizontalSize == .regular ? 28 : 16)
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: 820)
+                    .frame(maxWidth: .infinity)
+                }
+                .coordinateSpace(name: "native-chat-transcript")
+                .scrollDismissesKeyboard(.interactively)
+                .onPreferenceChange(NativeChatTailPosition.self) { end in
+                    // A LazyVStack drops its marker when the user scrolls
+                    // well away from the end; that is not "near latest".
+                    let close = end.map { $0 <= viewport.size.height + 80 } ?? model.messages.isEmpty
+                    nearTail = close
+                    if close && !draggingTranscript { followsLatest = true }
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { _ in
+                            guard !draggingTranscript else { return }
+                            draggingTranscript = true
+                            followsLatest = false
+                            followTask?.cancel()
+                            followTask = nil
+                        }
+                        .onEnded { _ in
+                            draggingTranscript = false
+                            if nearTail { followsLatest = true }
+                        }
+                )
+                .onChange(of: tail) { _ in scheduleFollow(proxy) }
+                .onChange(of: viewport.size.height) { _ in scheduleFollow(proxy) }
+                .onAppear { scheduleFollow(proxy) }
+                .overlay(alignment: .bottomTrailing) {
+                    if !followsLatest && !nearTail && !model.messages.isEmpty {
+                        Button {
+                            followsLatest = true
+                            if reduceMotion { proxy.scrollTo(TranscriptMarker.bottom, anchor: .bottom) }
+                            else {
+                                withAnimation(.easeOut(duration: 0.22)) {
+                                    proxy.scrollTo(TranscriptMarker.bottom, anchor: .bottom)
+                                }
+                            }
+                        } label: {
+                            Label("Latest message", systemImage: "arrow.down")
+                                .font(.footnote.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .padding(.horizontal, 14)
+                                .background(NativeChatPalette.elevated, in: Capsule())
+                                .foregroundStyle(NativeChatPalette.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(12)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("native-chat-transcript")
+    }
+
+    private func scheduleFollow(_ proxy: ScrollViewProxy) {
+        guard followsLatest, !draggingTranscript, followTask == nil else { return }
+        // Coalesce streaming deltas; do not restart the delay on every token.
+        followTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 33_000_000)
+            guard !Task.isCancelled else { return }
+            followTask = nil
+            guard followsLatest, !draggingTranscript else { return }
+            proxy.scrollTo(TranscriptMarker.bottom, anchor: .bottom)
+        }
+    }
+
+    private var emptyChat: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("What can I help you build?")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(NativeChatPalette.primary)
+                .accessibilityAddTraits(.isHeader)
+            Text("Ask a question or bring work from your device.")
+                .font(.subheadline)
+                .foregroundStyle(NativeChatPalette.muted)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { suggestionButtons(multiline: false) }
+                VStack(alignment: .leading, spacing: 6) { suggestionButtons(multiline: true) }
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 20)
+    }
+
+    private func suggestionButtons(multiline: Bool) -> some View {
+        ForEach(suggestions, id: \.id) { suggestion in
+            Button {
+                model.draft = suggestion.title
+                composerFocused = true
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: suggestion.icon).accessibilityHidden(true)
+                    Text(suggestion.title)
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(NativeChatPalette.accent)
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(NativeChatPalette.primary)
+                .fixedSize(horizontal: !multiline, vertical: true)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(NativeChatPalette.elevated, in: Capsule())
+                .overlay { Capsule().strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("native-chat-suggestion-" + suggestion.id)
+        }
+    }
+
+    private func isWaitingPlaceholder(_ entry: NativeChatMessage) -> Bool {
+        waitingForReply && model.messages.last?.id == entry.id && entry.role == .assistant && entry.text.isEmpty
+    }
+
+    private func updateReplyMotion(isBusy: Bool) {
+        clearSettling()
+        if isBusy {
+            completedReplyID = nil
+            activeReplyID = model.messages.last.flatMap { $0.role == .assistant ? $0.id : nil }
+            return
+        }
+
+        let startedID = activeReplyID
+        activeReplyID = nil
+        guard let response = model.messages.last, response.id == startedID,
+              response.role == .assistant, !response.incomplete, !response.text.isEmpty else { return }
+        completedReplyID = response.id
+        guard !reduceMotion else { return }
+        settlingReplyID = response.id
+        settleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            settlingReplyID = nil
+            settleTask = nil
+        }
+    }
+
+    private func clearSettling() {
+        settleTask?.cancel()
+        settleTask = nil
+        settlingReplyID = nil
+    }
+
+    private func message(_ entry: NativeChatMessage) -> some View {
+        let streaming = entry.role == .assistant && model.busy && !waitingForReply
+            && !entry.text.isEmpty && model.messages.last?.id == entry.id
+        let completed = entry.role == .assistant && !model.busy && completedReplyID == entry.id && !entry.incomplete
+        let settles = settlingReplyID == entry.id && !reduceMotion
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if entry.role == .assistant {
+                    NativeChatChromeOrb(style: .purple, diameter: 19, animates: streaming || completed,
+                                       tempo: streaming ? 0.77 : 1.9,
+                                       evidenceID: streaming || completed ? "native-orb-response" : nil)
+                }
+                Text(entry.role == .assistant ? "OpenMind" : "You")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NativeChatPalette.muted)
+            }
+            .accessibilityElement(children: .contain)
+            if !entry.text.isEmpty {
+                NativeChatMessageBody(
+                    text: entry.text,
+                    inProgress: streaming,
+                    rendersOpenUI: entry.role == .assistant && !entry.incomplete,
+                    identifier: entry.role == .assistant ? "native-chat-assistant-reply" : "native-chat-user-message"
+                )
+                .equatable()
+            }
+            ForEach(entry.attachments, id: \.id) { file in
+                Label(file.name, systemImage: "doc")
+                    .font(.footnote)
+                    .foregroundStyle(NativeChatPalette.muted)
+            }
+            if streaming {
+                HStack(spacing: 7) {
+                    NativeChatSignalDots(period: 1.08)
+                    Text("Receiving reply…")
+                        .font(.caption)
+                        .foregroundStyle(NativeChatPalette.muted)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("native-chat-streaming")
+            } else if entry.incomplete {
+                Label("Response incomplete", systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(NativeChatPalette.attention)
+                    .accessibilityIdentifier("native-chat-incomplete")
+            } else if completed {
+                Text("Reply complete")
+                    .font(.caption)
+                    .foregroundStyle(NativeChatPalette.muted)
+                    .accessibilityIdentifier("native-chat-reply-complete")
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(entry.role == .assistant ? NativeChatPalette.surface : NativeChatPalette.userBubble,
+                    in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(settles ? NativeChatPalette.accent.opacity(0.80) : NativeChatPalette.divider,
+                              lineWidth: settles ? 1.5 : 1)
+                .shadow(color: settles ? NativeChatPalette.accent.opacity(0.35) : .clear, radius: 8)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: settles)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var thinking: some View {
+        HStack(spacing: 10) {
+            NativeChatChromeOrb(style: .purple, diameter: 23, animates: true, tempo: 0.83,
+                                evidenceID: "native-orb-waiting")
+            Text("Working on a reply…")
+                .font(.subheadline)
+                .foregroundStyle(NativeChatPalette.muted)
+            NativeChatSignalDots(period: 1.28)
+        }
+        .padding(.vertical, 5)
+        .accessibilityElement(children: NativeChatMotionEvidence.exposeAnchors ? .contain : .combine)
+        .accessibilityIdentifier("native-chat-thinking")
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let notice = model.status, !notice.isEmpty {
+                Label(notice, systemImage: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(NativeChatPalette.muted)
+                    .accessibilityIdentifier("native-chat-status")
+            }
+            if importProblem {
+                Text("Couldn’t open the document picker. Try again.")
+                    .font(.footnote)
+                    .foregroundStyle(NativeChatPalette.attention)
+            }
+            if model.readingAttachments {
+                ProgressView("Preparing attachments")
+                    .font(.footnote)
+                    .tint(NativeChatPalette.accent)
+            }
+            if !model.attachments.isEmpty {
+                attachmentStrip
+                if model.attachmentTypes.isEmpty {
+                    Text("Remove the attachments or select a model that accepts them.")
+                        .font(.footnote)
+                        .foregroundStyle(NativeChatPalette.attention)
+                }
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                NativeChatChromeOrb(style: .silver, diameter: 24, animates: true, evidenceID: "native-orb-silver")
+                    .padding(.top, 11)
+                draftInput
+            }
+            .accessibilityElement(children: .contain)
+            .padding(.horizontal, 12)
+
+            HStack(spacing: 8) {
+                attachmentButton
+                providerMenu
+                Spacer(minLength: 0)
+                submitButton
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 7)
+        }
+        .padding(7)
+        .background(NativeChatPalette.composer, in: RoundedRectangle(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
+        .frame(maxWidth: 820)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, horizontalSize == .regular ? 24 : 12)
+        .padding(.top, 5)
+        .padding(.bottom, 8)
+        .background(NativeChatPalette.surface.opacity(0.96))
+    }
+
+    private var draftInput: some View {
+        let sizingText = model.draft.isEmpty ? " " : String(model.draft.prefix(800)) + " "
+        return ZStack(alignment: .topLeading) {
+            Text(verbatim: sizingText)
+                .font(.body)
+                .lineLimit(5)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 8)
+                .hidden()
+                .accessibilityHidden(true)
+        }
+        .overlay {
+                TextEditor(text: $model.draft)
+                    .font(.body)
+                    .foregroundStyle(NativeChatPalette.primary)
+                    .tint(NativeChatPalette.accent)
+                    .scrollContentBackground(.hidden)
+                    .focused($composerFocused)
+                    .accessibilityLabel("Message composer")
+                    .accessibilityIdentifier("native-chat-composer")
+                    .overlay(alignment: .topLeading) {
+                        if model.draft.isEmpty {
+                            Text("Message OpenMind Harness…")
+                                .font(.body)
+                                .foregroundStyle(NativeChatPalette.muted)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 8)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
+    }
+
+    private var attachmentStrip: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(model.attachments, id: \.id) { file in
+                    HStack(spacing: 0) {
+                        Label(file.name, systemImage: "doc")
+                            .font(.footnote)
+                            .lineLimit(1)
+                            .foregroundStyle(NativeChatPalette.primary)
+                            .padding(.leading, 10)
+                        Button {
+                            model.removeAttachment(file.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.busy)
+                        .accessibilityLabel("Remove \(file.name)")
+                    }
+                    .background(NativeChatPalette.selection, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 7)
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("native-chat-attachments")
+    }
+
+    private var attachmentButton: some View {
+        let allowed = !model.attachmentTypes.isEmpty && !model.readingAttachments && !model.busy
+        return Button {
+            guard allowed else { return }
+            importProblem = false
+            importTypes = model.attachmentTypes
+            composerFocused = false
+            importOpen = true
+        } label: {
+            Image(systemName: "paperclip")
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(NativeChatPalette.accent)
+                .background(NativeChatPalette.elevated, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!allowed)
+        .opacity(allowed ? 1 : 0.45)
+        .accessibilityLabel("Add files")
+        .accessibilityHint(allowed ? "Opens the document picker" : "Choose a model that accepts files")
+        .accessibilityIdentifier("native-chat-attach")
+    }
+
+    private var providerMenu: some View {
+        Menu {
+            if !model.providers.isEmpty {
+                ForEach(model.providers, id: \.id) { provider in
+                    Button {
+                        chooseProvider(provider.id)
+                    } label: {
+                        if selectedProvider?.id == provider.id {
+                            Label(provider.label, systemImage: "checkmark")
+                        } else {
+                            Text(provider.label)
+                        }
+                    }
+                    .disabled(!provider.available || model.busy)
+                }
+                Divider()
+            }
+            Button {
+                navigate(onProviderSettings)
+            } label: {
+                Label("Configure model provider", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(selectedProvider?.label ?? "Select a model")
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.medium))
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .foregroundStyle(NativeChatPalette.primary)
+        }
+        .disabled(model.busy || model.readingAttachments)
+        .accessibilityLabel("Model")
+        .accessibilityValue(selectedProvider?.label ?? "None selected")
+        .accessibilityIdentifier("native-chat-model")
+    }
+
+    private func chooseProvider(_ id: String) {
+        guard model.providerID != id else { return }
+        let hasContent = !model.messages.isEmpty || !model.attachments.isEmpty || !model.draft.isEmpty
+        if hasContent {
+            composerFocused = false
+            proposedProviderID = id
+            confirmingProviderSwitch = true
+        } else {
+            applyProvider(id)
+        }
+    }
+
+    private func applyProvider(_ id: String) {
+        guard !model.busy, !model.readingAttachments,
+              model.providers.contains(where: { $0.id == id && $0.available }) else { return }
+        model.providerID = id
+    }
+
+    private var submitButton: some View {
+        Button {
+            if model.busy {
+                model.stop()
+            } else if canSend {
+                followsLatest = true
+                composerFocused = false
+                model.send()
+            }
+        } label: {
+            Image(systemName: model.busy ? "stop.fill" : "arrow.up")
+                .font(.body.weight(.bold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(NativeChatPalette.ink)
+                .background(NativeChatPalette.accent, in: RoundedRectangle(cornerRadius: 13))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.busy && !canSend)
+        .opacity(model.busy || canSend ? 1 : 0.42)
+        .accessibilityLabel(model.busy ? "Stop reply" : "Send message")
+        .accessibilityIdentifier(model.busy ? "native-chat-stop" : "native-chat-send")
+    }
+
+    private func completeImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            if !urls.isEmpty { model.addAttachments(urls) }
+        case .failure(let error):
+            if (error as? CocoaError)?.code != .userCancelled {
+                importProblem = true
+            }
+        }
+    }
+
+    private func navigate(_ operation: @escaping () -> Void) {
+        composerFocused = false
+        if drawerOpen {
+            deferredNavigation = operation
+            drawerOpen = false
+        } else {
+            operation()
+        }
+    }
+
+    private func runDeferredNavigation() {
+        let operation = deferredNavigation
+        deferredNavigation = nil
+        operation?()
+    }
+}
+
+private struct NativeChatTailPosition: PreferenceKey {
+    static var defaultValue: CGFloat? { nil }
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
+    }
+}

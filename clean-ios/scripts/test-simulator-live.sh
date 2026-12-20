@@ -15,7 +15,7 @@ cleanup() {
   local status=$?
   trap - EXIT
   if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
-  if [[ -n "${OMH_IPAD_SHARD:-}" && -n "${OMH_SIM_EVIDENCE_PATH:-}" ]]; then
+  if [[ ( -n "${OMH_IPAD_SHARD:-}" || "${OMH_NATIVE_UI_LANE:-0}" == 1 ) && -n "${OMH_SIM_EVIDENCE_PATH:-}" ]]; then
     # Preserve only synthetic evidence. Never upload keys or the runtime state.
     mkdir -p "$OMH_SIM_EVIDENCE_PATH"
     [[ ! -f "$dir/observed.jsonl" ]] || cp "$dir/observed.jsonl" "$OMH_SIM_EVIDENCE_PATH/"
@@ -57,6 +57,23 @@ done
 if [[ ! -f "$dir/ready" ]]; then echo "The HTTPS simulator fixture did not start within 60 seconds" >&2; exit 1; fi
 [[ $(curl --noproxy '*' --globoff -sS --cacert "$dir/ca.crt" -o /dev/null -w '%{http_code}' https://[::1]:4443/) == 401 ]]
 [[ $(curl --noproxy '*' --globoff -sS --cacert "$dir/ca.crt" -o /dev/null -w '%{http_code}' -X POST https://[::1]:4444/mcp) == 401 ]]
+if [[ "${OMH_NATIVE_UI_LANE:-0}" == 1 ]]; then
+  [[ -z "${OMH_IPAD_SHARD:-}" ]] || { echo "Native and WebKit suites cannot be mixed" >&2; exit 2; }
+  [[ $(git -C "$harness" rev-parse HEAD) == 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9 ]]
+  xcodegen generate
+  xcodebuild -project OpenMind.xcodeproj -scheme OpenMindNative \
+    -destination "platform=iOS Simulator,id=$sim" -parallel-testing-enabled NO \
+    -resultBundlePath "${OMH_SIM_RESULT_PATH:?Supply a NEW xcresult path to retain screenshots}" test \
+    CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=-
+  xcrun xcresulttool get test-results tests --path "$OMH_SIM_RESULT_PATH" > "$dir/native-xc-tests.json"
+  python3 scripts/native-test-plan.py "$dir/native-xc-tests.json"
+  python3 scripts/native-evidence.py "$dir"
+  if [[ -n "${OMH_SIM_EVIDENCE_PATH:-}" ]]; then
+    mkdir -p "$OMH_SIM_EVIDENCE_PATH"
+    cp "$dir/native-xc-tests.json" "$OMH_SIM_EVIDENCE_PATH/"
+  fi
+  exit
+fi
 bash scripts/test-ios.sh "platform=iOS Simulator,id=$sim"
 python3 - "$dir" "${OMH_IPAD_SHARD:-}" <<'PY'
 import hashlib, json, pathlib, sys

@@ -1,0 +1,108 @@
+name: Native SwiftUI chat acceptance
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - clean-ios/**
+      - .github/workflows/native-chat-simulator.yml
+permissions:
+  contents: read
+jobs:
+  native-chat:
+    if: github.event.repository.private == false
+    runs-on: macos-26
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
+    name: Native chat / ${{ matrix.family }}
+    env:
+      DEVICE_FAMILY: ${{ matrix.family }}
+      OMH_NATIVE_UI_LANE: '1'
+      NODE_USE_ENV_PROXY: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tjcrims0nx/openmind-harness
+          ref: 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tjcrims0nx/omh-mcp-bridge
+          ref: 95f87992ee80aa3db716625878950ebc96f84fa6
+          path: bridge
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Prepare dependencies and fresh simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix bridge --ignore-scripts --no-audit --no-fund
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/device-options.json"
+          choice=$(python3 - "$RUNNER_TEMP/device-options.json" "$DEVICE_FAMILY" <<'PY'
+          import json, sys
+          devices=json.load(open(sys.argv[1]))['devices']
+          prefix='com.apple.CoreSimulator.SimRuntime.iOS-'
+          for runtime in sorted((k for k in devices if k.startswith(prefix)),
+                                key=lambda k: tuple(map(int,k[len(prefix):].split('-'))), reverse=True):
+              options=[d for d in devices[runtime] if d['isAvailable'] and d['name'].startswith(sys.argv[2]+' ')]
+              if options:
+                  print(options[0]['deviceTypeIdentifier'], runtime)
+                  break
+          else: sys.exit('No available simulator of the required family')
+          PY
+          )
+          read -r type runtime <<< "$choice"
+          sim=$(xcrun simctl create "OMH Native $DEVICE_FAMILY" "$type" "$runtime")
+          echo "IOS_SIM_ID=$sim" >> "$GITHUB_ENV"
+          xcrun simctl boot "$sim"
+          xcrun simctl bootstatus "$sim" -b
+      - name: Exercise native app via real interactions
+        env:
+          OMH_SIM_RESULT_PATH: ${{ runner.temp }}/OpenMindNative.xcresult
+          OMH_SIM_EVIDENCE_PATH: ${{ runner.temp }}/native-evidence
+        run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"
+      - name: Export named screenshots and individual chrome frames
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/OpenMindNative.xcresult"
+          [[ -d "$src" ]] || exit 0
+          dest="$RUNNER_TEMP/native-evidence"
+          mkdir -p "$dest"
+          xcrun xcresulttool export attachments --path "$src" --output-path "$RUNNER_TEMP/native-attachments"
+          python3 - "$RUNNER_TEMP/native-attachments" "$dest" <<'PY'
+          import json,re,shutil,sys
+          from pathlib import Path
+          root,out=map(Path,sys.argv[1:])
+          for test in json.loads((root/'manifest.json').read_text()):
+              for entry in test.get('attachments',[]):
+                  file=root/Path(entry['exportedFileName']).name
+                  name=Path(entry.get('suggestedHumanReadableName') or '').stem
+                  if file.suffix.lower() in {'.jpg','.png','.jpeg'} and (name.startswith('Native-') or '-orb-frame-' in name):
+                      shutil.copyfile(file,out/(re.sub(r'[^A-Za-z0-9-]','-',name)[:150]+file.suffix))
+          PY
+      - name: Require all requested screenshot evidence
+        run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/native-evidence" "$DEVICE_FAMILY"
+      - name: Preserve synthetic evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-chat-${{ matrix.family }}-evidence
+          path: ${{ runner.temp }}/native-evidence
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Dispose this job's simulator
+        if: always() && env.IOS_SIM_ID != ''
+        run: |
+          xcrun simctl shutdown "$IOS_SIM_ID" || true
+          xcrun simctl delete "$IOS_SIM_ID"

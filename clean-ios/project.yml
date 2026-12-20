@@ -32,7 +32,37 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.clean.uitests
+  NativeChatTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [NativeChatTests]
+    dependencies:
+      - target: OpenMind
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.clean.nativeunittests
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/OpenMind.app/OpenMind"
+  NativeChatUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [NativeUITests]
+    dependencies:
+      - target: OpenMind
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.clean.nativeuitests
 schemes:
+  OpenMindNative:
+    build:
+      targets:
+        OpenMind: all
+        NativeChatTests: [test]
+        NativeChatUITests: [test]
+    test:
+      targets: [NativeChatTests, NativeChatUITests]
   OpenMind:
     build:
       targets:

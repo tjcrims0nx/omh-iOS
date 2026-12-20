@@ -1,7 +1,6 @@
 import Foundation
 import Security
 import SwiftUI
-import WebKit
 
 struct PersonalProvider {
     static let account = "personal-model-bearer"
@@ -94,105 +93,5 @@ struct PersonalProviderSettings: View {
         key = ""
         changed()
         dismiss()
-    }
-}
-
-private final class NoProviderRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
-@MainActor final class PersonalProviderBridge: NSObject, WKScriptMessageHandlerWithReply {
-    private let trustedOrigin: (URL?) -> Bool
-    private let session: URLSession
-    private var tasks: [String: Task<Void, Never>] = [:]
-
-    init(trustedOrigin: @escaping (URL?) -> Bool) {
-        self.trustedOrigin = trustedOrigin
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 60
-        session = URLSession(configuration: configuration, delegate: NoProviderRedirect(), delegateQueue: nil)
-    }
-
-    func cancelPending() { for task in tasks.values { task.cancel() } }
-
-    func stop() {
-        cancelPending()
-        session.invalidateAndCancel()
-    }
-
-    func userContentController(_ userContentController: WKUserContentController,
-                               didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
-        guard message.frameInfo.isMainFrame, trustedOrigin(message.frameInfo.request.url),
-              let input = message.body as? [String: Any], let action = input["action"] as? String else {
-            replyHandler(nil, "Custom provider request was not authorized."); return
-        }
-        if action == "list" {
-            let item = PersonalProvider.stored().map {
-                ["id": "ios-personal", "label": "Custom API", "model": $0.model, "available": true] as [String: Any]
-            }
-            replyHandler(item.map { [$0] } ?? [], nil); return
-        }
-        guard let id = input["id"] as? String, UUID(uuidString: id) != nil else {
-            replyHandler(nil, "Invalid custom provider request."); return
-        }
-        if action == "cancel" { tasks[id]?.cancel(); replyHandler(true, nil); return }
-        guard action == "chat", tasks.isEmpty, let provider = PersonalProvider.stored(),
-              let records = input["messages"] as? [[String: Any]], (1...16).contains(records.count),
-              (records.last?["role"] as? String) == "user" else {
-            replyHandler(nil, "Custom provider is unavailable or busy."); return
-        }
-        var messages: [[String: String]] = []
-        var length = 0
-        for item in records {
-            guard Set(item.keys) == ["role", "content"],
-                  let role = item["role"] as? String, ["user", "assistant"].contains(role),
-                  let content = item["content"] as? String, !content.isEmpty, content.utf8.count <= 16_000 else {
-                replyHandler(nil, "Custom providers support text only."); return
-            }
-            length += content.utf8.count
-            messages.append(["role": role, "content": content])
-        }
-        guard length <= 48_000,
-              let body = try? JSONSerialization.data(withJSONObject: ["model": provider.model, "messages": messages, "stream": false]) else {
-            replyHandler(nil, "Custom provider request is too large."); return
-        }
-        var request = URLRequest(url: provider.endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.httpMethod = "POST"
-        request.httpBody = body
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer " + provider.bearer, forHTTPHeaderField: "Authorization")
-        tasks[id] = Task {
-            defer { tasks.removeValue(forKey: id) }
-            do {
-                let (bytes, response) = try await session.bytes(for: request)
-                guard let response = response as? HTTPURLResponse, (200...299).contains(response.statusCode) else {
-                    replyHandler(nil, "The custom endpoint rejected the request."); return
-                }
-                var data = Data()
-                for try await byte in bytes {
-                    try Task.checkCancellation()
-                    guard data.count < 524_288 else { replyHandler(nil, "Custom response is too large."); return }
-                    data.append(byte)
-                }
-                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let choices = root["choices"] as? [[String: Any]],
-                      let reply = choices.first?["message"] as? [String: Any],
-                      let text = reply["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    replyHandler(nil, "The custom endpoint did not return a chat reply."); return
-                }
-                replyHandler(["text": text, "model": provider.model], nil)
-            } catch {
-                let stopped = Task.isCancelled || (error as? URLError)?.code == .cancelled
-                replyHandler(nil, stopped ? "Reply stopped." : "Could not reach the custom HTTPS endpoint.")
-            }
-        }
     }
 }

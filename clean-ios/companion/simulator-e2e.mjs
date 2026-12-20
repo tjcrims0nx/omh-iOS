@@ -10,6 +10,7 @@ import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {makeCompanion} from './https.mjs';
 import {makeVisualFixture} from './visual-fixture.mjs';
+import {startNativeMotionFixture} from './native-motion-fixture.mjs';
 
 const [harness, bridge, dir, python] = process.argv.slice(2).map(p => resolve(p));
 const from = (base, name) => import(pathToFileURL(join(base, name)));
@@ -21,6 +22,7 @@ const {StreamableHTTPServerTransport} = await import(pathToFileURL(pkg.resolve('
 const {CallToolRequestSchema, ListToolsRequestSchema} = await import(pathToFileURL(pkg.resolve('@modelcontextprotocol/sdk/types.js')));
 const database = join(dir, 'evidence.sqlite');
 const journal = join(dir, 'observed.jsonl');
+const nativeLane = process.env.OMH_NATIVE_UI_LANE === '1';
 const record = event => appendFile(journal, JSON.stringify(event) + '\n');
 const tls = {key: await readFile(join(dir, 'server.key')), cert: await readFile(join(dir, 'server.crt'))};
 const runtimeToken = 'runtime-simulator-fixture-not-a-secret';
@@ -38,7 +40,11 @@ with sqlite3.connect(sys.argv[1]) as db:
 `, database]);
 await writeFile(join(dir, 'evidence.sha256'), createHash('sha256').update(await readFile(database)).digest('hex'));
 const evidence = await connectEvidence({executable: process.execPath, python, database, server: join(bridge, 'evidence/server.mjs')});
-const {server: dashboard} = await startDashboardServer(join(dir, 'harness-state'), {port: 0, workspace: dir, chatEnv: {}});
+const motion = nativeLane ? await startNativeMotionFixture(record) : null;
+const {server: dashboard} = await startDashboardServer(join(dir, 'harness-state'), {
+  port:0, workspace:dir, chatEnv: motion ? {OMH_OLLAMA_MODEL:'native-motion-fixture'} : {},
+  ...(motion ? {chatEndpoints:{ollama:motion.url}} : {})
+});
 const companion = makeCompanion({...tls, token: runtimeToken, upstreamPort: dashboard.address().port});
 const visualFixture = makeVisualFixture(runtimeToken);
 const [companionRequest] = companion.listeners('request');
@@ -62,6 +68,10 @@ companion.on('request', (req, res) => {
    });
  }
  res.on('finish', () => {
+    if (nativeLane && ['/','/api/chat'].includes(req.url)) {
+      void record({kind:'native-runtime', route:req.url, status:res.statusCode,
+        hasAuthorization:Boolean(req.headers.authorization)}).catch(error => { console.error(error); process.exitCode = 1; });
+    }
     if (['/', '/api/chat'].includes(req.url)) console.log('Runtime HTTP:', req.url, res.statusCode);
     if (res.statusCode === 200 && (req.url === '/api/chat' || req.url === '/api/state' || req.url.startsWith('/assets/'))) {
       void record({kind: 'openui', route: req.url.startsWith('/assets/') ? '/assets' : req.url}).catch(error => { console.error(error); process.exitCode = 1; });
@@ -70,6 +80,7 @@ companion.on('request', (req, res) => {
 });
 // A separate authenticated loopback companion serves exactly one 503,
 // then delays the real OpenUI module until the UI test releases it.
+async function makeLegacyStartupCompanion() {
 const indexHTML = await readFile(join(harness, 'frontend-next/dist/index.html'), 'utf8');
 const moduleTag = /<script\s+type="module"[^>]*\ssrc="([^"]+)"[^>]*><\/script>/;
 const assetPath = indexHTML.match(moduleTag)?.[1];
@@ -123,7 +134,9 @@ const startupDashboard = createHTTPServer(async (req, res) => {
 });
 startupDashboard.listen(0, '127.0.0.1');
 await once(startupDashboard, 'listening');
-const startup = makeCompanion({...tls, token:runtimeToken, upstreamPort:startupDashboard.address().port});
+return makeCompanion({...tls, token:runtimeToken, upstreamPort:startupDashboard.address().port});
+}
+const startup = nativeLane ? undefined : await makeLegacyStartupCompanion();
 
 const sessions = new Map();
 const mcp = createServer(tls, async (req, res) => {
@@ -175,8 +188,20 @@ const mcp = createServer(tls, async (req, res) => {
 // The approval screen leaves the HTTPS session idle longer than Node's default five seconds.
 // Avoid a fixture-only idle close during the test; the production transport is unchanged.
 mcp.keepAliveTimeout = 60_000;
+let releaseNativeModel;
 const models = createServer(tls, async (req, res) => {
  try {
+  const control = /^\/__native\/motion\/(full|reduced)-(complete|stop)\/(waiting|first|finish|cancelled)$/.exec(req.url ?? '');
+  if (motion && control && req.method === 'POST') {
+    if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
+    res.writeHead(await motion.control(control[1]+'-'+control[2], control[3])).end(); return;
+  }
+  // Test-only loopback latch for photographing a genuinely in-flight request.
+  if (nativeLane && req.url === '/__native/release' && req.method === 'POST') {
+    if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
+    if (!releaseNativeModel) { res.writeHead(409).end(); return; }
+    releaseNativeModel(); res.writeHead(204).end(); return;
+  }
   if (req.url !== '/v1/chat/completions' || req.method !== 'POST') { res.writeHead(404).end(); return; }
   if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
   const chunks = [];
@@ -187,7 +212,14 @@ const models = createServer(tls, async (req, res) => {
   await record({kind:'personal-provider', model:'fixture/model', bearer:true});
   // Release only after XCTest observed the actual thinking frame and captured it.
   // The genuine request and its Bearer proof above are unchanged.
-  if (!await visualFixture.waitForRelease()) { res.writeHead(504).end(); return; }
+  if (nativeLane) {
+    const allowed = await new Promise(resolve => {
+      const finish = (ok) => { clearTimeout(timer); releaseNativeModel = undefined; resolve(ok); };
+      const timer = setTimeout(() => finish(false), 22_000);
+      releaseNativeModel = () => finish(true);
+    });
+    if (!allowed) { res.writeHead(504).end(); return; }
+  } else if (!await visualFixture.waitForRelease()) { res.writeHead(504).end(); return; }
   res.writeHead(200, {'Content-Type':'application/json'});
   res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'Custom HTTPS model replied.'}}]}));
  } catch {
@@ -198,6 +230,6 @@ const models = createServer(tls, async (req, res) => {
 models.listen(4445, '::1');
 companion.listen(4443, '::1');
 mcp.listen(4444, '::1');
-startup.listen(4446, '::1');
-await Promise.all([once(companion, 'listening'), once(mcp, 'listening'), once(models, 'listening'), once(startup, 'listening')]);
+startup?.listen(4446, '::1');
+await Promise.all([once(companion, 'listening'), once(mcp, 'listening'), once(models, 'listening'), ...(startup ? [once(startup, 'listening')] : [])]);
 await writeFile(join(dir, 'ready'), 'ready\n');
