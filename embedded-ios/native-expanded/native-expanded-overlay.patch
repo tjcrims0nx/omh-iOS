@@ -144,7 +144,7 @@ index 0000000000000000000000000000000000000000..96bf60ed1e4a66cbcd822b430a3cb5b6
 +#endif
 diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6baffd66668691552fb00821dbd96a2a6fecc675
+index 0000000000000000000000000000000000000000..30de9299f89e2fc46ab78c61bc028467fd94ef94
 --- /dev/null
 +++ b/clean-ios/App/EmbeddedWorkspace.swift
 @@ -0,0 +1,432 @@
@@ -390,7 +390,7 @@ index 0000000000000000000000000000000000000000..6baffd66668691552fb00821dbd96a2a
 +                Section("Bundled Harness") {
 +                    wrap(Text("Linux \(proof.platform.arch), on this device"))
 +                        .accessibilityIdentifier("embedded-runtime-identity")
-+                    wrap(Text(String(proof.revision.prefix(12))).monospaced())
++                    wrap(Text(String(proof.revision.prefix(12))).font(.system(.body, design: .monospaced)))
 +                    wrap(Text("No external Harness host is required."))
 +                        .accessibilityIdentifier("embedded-local-only")
 +                }
