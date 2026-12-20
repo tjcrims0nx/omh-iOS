@@ -189,7 +189,7 @@ index 0000000000000000000000000000000000000000..e9bdd2a919f51269cfd44da58488ca6d
 +#endif
 diff --git a/clean-ios/App/LocalChatHistoryView.swift b/clean-ios/App/LocalChatHistoryView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..12187ae3f9bf8fa9de57dcf74cbc33153542b8b2
+index 0000000000000000000000000000000000000000..086954ed654a36ed7654cbb2922ac85080ceccb1
 --- /dev/null
 +++ b/clean-ios/App/LocalChatHistoryView.swift
 @@ -0,0 +1,181 @@
@@ -241,7 +241,7 @@ index 0000000000000000000000000000000000000000..12187ae3f9bf8fa9de57dcf74cbc3315
 +                                .disabled(model.busy || model.archiveScope == nil || model.messages.isEmpty)
 +                                .accessibilityIdentifier("local-history-review")
 +                        }
-+                        Text("The draft, attachments, incomplete replies, recognized credentials, model configuration and tool approvals are not included. Check your wording for private details before you save.")
++                        Text("The draft, attachments, incomplete replies, the current custom API key, recognized credentials, model configuration and tool approvals are not included. Check your wording for private details before you save.")
 +                    }
 +                    Section("Saved for the selected model") {
 +                        if model.archiveScope == nil {
@@ -351,13 +351,13 @@ index 0000000000000000000000000000000000000000..12187ae3f9bf8fa9de57dcf74cbc3315
 +    }
 +    private func preparePreview() {
 +        guard enabled,let scope=model.archiveScope,!model.busy,!model.submittedFilesInConversation else { return }
-+        preview=LocalChatArchive.eligible(model.messages,containedFiles:model.submittedFilesInConversation)
++        preview=model.archiveReadOnlyLines()
 +        reviewScope=scope; chosen=[]; issue=""; reviewing=true
 +    }
 +    private func save() {
 +        guard let scope=reviewScope,scope==model.archiveScope,!model.busy,!model.submittedFilesInConversation else { clearDisplayed(); return }
 +        let selected=preview.filter { chosen.contains($0.id) }
-+        let eligible=LocalChatArchive.eligible(model.messages,containedFiles:model.submittedFilesInConversation)
++        let eligible=model.archiveReadOnlyLines()
 +        guard !selected.isEmpty, selected.allSatisfy(eligible.contains) else { issue="The conversation changed. Review it again."; return }
 +        do { try store.save(scope:scope,lines:selected); reviewing=false; refresh() } catch { showError(error) }
 +    }
@@ -375,7 +375,7 @@ index 0000000000000000000000000000000000000000..12187ae3f9bf8fa9de57dcf74cbc3315
 +}
 +#endif
 diff --git a/clean-ios/App/NativeChatModel.swift b/clean-ios/App/NativeChatModel.swift
-index c66ad89f12862dd721a11dc6707fca8cfc1b620f..b62a8dfd30ac2a7da0d282f3e35d0236fc5116da 100644
+index c66ad89f12862dd721a11dc6707fca8cfc1b620f..09b9c72818550f2ae1523ea120608e1dd5dd70b8 100644
 --- a/clean-ios/App/NativeChatModel.swift
 +++ b/clean-ios/App/NativeChatModel.swift
 @@ -10,0 +11 @@ final class NativeChatModel: ObservableObject {
@@ -384,7 +384,7 @@ index c66ad89f12862dd721a11dc6707fca8cfc1b620f..b62a8dfd30ac2a7da0d282f3e35d0236
 +            submittedFilesInConversation = false
 @@ -42,0 +45 @@ final class NativeChatModel: ObservableObject {
 +    private var catalogArchiveIdentity: UUID?
-@@ -65,0 +69,10 @@ final class NativeChatModel: ObservableObject {
+@@ -65,0 +69,30 @@ final class NativeChatModel: ObservableObject {
 +    // No key or configuration is read from Keychain here. The opaque scope only
 +    // separates already-selected provider/model/endpoint conversations locally.
 +    var archiveScope: String? {
@@ -395,22 +395,42 @@ index c66ad89f12862dd721a11dc6707fca8cfc1b620f..b62a8dfd30ac2a7da0d282f3e35d0236
 +            provider.id == NativeChatProvider.personalID ? catalogArchiveIdentity?.uuidString ?? "legacy" : "")
 +    }
 +
-@@ -120 +133 @@ final class NativeChatModel: ObservableObject {
++
++    func archiveReadOnlyLines() -> [ChatArchiveLine] {
++        let personal = PersonalProvider.stored()
++        if selected?.id == NativeChatProvider.personalID {
++            // A disappeared or replaced credential is not the reviewed scope.
++            guard let personal, personal.endpoint == catalogCustomEndpoint,
++                  personal.archiveIdentity == catalogArchiveIdentity else { return [] }
++        }
++        let candidates = LocalChatArchive.eligible(messages, containedFiles: submittedFilesInConversation)
++        return Self.archiveSafeLines(candidates, currentPersonalBearer: personal?.bearer)
++    }
++
++    nonisolated static func archiveSafeLines(
++        _ candidates: [ChatArchiveLine], currentPersonalBearer: String?
++    ) -> [ChatArchiveLine] {
++        // Compare only in the native model, before a preview or save. The key
++        // never reaches the store. This also catches exact naked token echoes.
++        guard let currentPersonalBearer, !currentPersonalBearer.isEmpty else { return candidates }
++        return candidates.filter { !$0.text.contains(currentPersonalBearer) }
++    }
+@@ -120 +153 @@ final class NativeChatModel: ObservableObject {
 -                self.catalogCustomMode = nil
 +                self.catalogCustomMode = nil; catalogArchiveIdentity = nil
-@@ -133,0 +147 @@ final class NativeChatModel: ObservableObject {
+@@ -133,0 +167 @@ final class NativeChatModel: ObservableObject {
 +        catalogArchiveIdentity = personal?.archiveIdentity
-@@ -154 +168 @@ final class NativeChatModel: ObservableObject {
+@@ -154 +188 @@ final class NativeChatModel: ObservableObject {
 -        catalogCustomMode = nil
 +        catalogCustomMode = nil; catalogArchiveIdentity = nil
-@@ -169 +183 @@ final class NativeChatModel: ObservableObject {
+@@ -169 +203 @@ final class NativeChatModel: ObservableObject {
 -        catalogCustomMode = nil
 +        catalogCustomMode = nil; catalogArchiveIdentity = nil
-@@ -172,0 +187 @@ final class NativeChatModel: ObservableObject {
+@@ -172,0 +207 @@ final class NativeChatModel: ObservableObject {
 +        submittedFilesInConversation = false
-@@ -207,0 +223 @@ final class NativeChatModel: ObservableObject {
+@@ -207,0 +243 @@ final class NativeChatModel: ObservableObject {
 +        if !question.attachments.isEmpty { submittedFilesInConversation = true }
-@@ -291,0 +308 @@ final class NativeChatModel: ObservableObject {
+@@ -291,0 +328 @@ final class NativeChatModel: ObservableObject {
 +        submittedFilesInConversation = false
 diff --git a/clean-ios/App/PersonalProvider.swift b/clean-ios/App/PersonalProvider.swift
 index f3aabfc97bdcc54c9c1b05e8134dab7714001d56..804282aed1fd75415bb5bd15c7ff402980c09e99 100644
@@ -441,10 +461,10 @@ index f3aabfc97bdcc54c9c1b05e8134dab7714001d56..804282aed1fd75415bb5bd15c7ff4029
 +        return loaded
 diff --git a/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..20b19fcdac0fba53e94298296575425201c20ce2
+index 0000000000000000000000000000000000000000..19827d12c2b6f7147a8689062a4630cda5726661
 --- /dev/null
 +++ b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,116 @@
 +import Foundation
 +import Security
 +import XCTest
@@ -498,8 +518,15 @@ index 0000000000000000000000000000000000000000..20b19fcdac0fba53e942982965754252
 +            XCTAssertNil(data.range(of:Data(text.utf8)))
 +            XCTAssertNil(data.range(of:Data(a.utf8)))
 +            XCTAssertEqual(try root.resourceValues(forKeys:[.isExcludedFromBackupKey]).isExcludedFromBackup,true)
-+            let protection=try FileManager.default.attributesOfItem(atPath:file.path)[.protectionKey] as? FileProtectionType
-+            XCTAssertEqual(protection,FileProtectionType.complete)
++            // This is Foundation's typed URL property for the exact protection
++            // key. FileManager's Objective-C dictionary can return NSString
++            // rather than a Swift FileProtectionType wrapper.
++            let urlProtection = try file.resourceValues(forKeys:[.fileProtectionKey]).fileProtection
++            let attributes = try FileManager.default.attributesOfItem(atPath:file.path)
++            let attribute = attributes[.protectionKey]
++            let attributeValue = (attribute as? String) ?? (attribute as? FileProtectionType)?.rawValue
++            XCTAssertTrue(urlProtection.map { $0 == .complete } ?? (attributeValue == FileProtectionType.complete.rawValue),
++                          "Actual archive file must report Complete protection; URL type = \(urlProtection?.rawValue ?? "missing"), file attribute = \(attributeValue ?? "missing")")
 +            let one=try XCTUnwrap(archive.list(scope:a).first)
 +            XCTAssertThrowsError(try archive.delete(one.id,scope:b))
 +            try archive.delete(one.id,scope:a)
@@ -530,6 +557,16 @@ index 0000000000000000000000000000000000000000..20b19fcdac0fba53e942982965754252
 +        XCTAssertEqual(LocalChatArchive.eligible([accepted,privateLine,notDone],containedFiles:false).map(\.text),[accepted.text])
 +        XCTAssertTrue(LocalChatArchive.eligible([accepted,withFile],containedFiles:false).isEmpty)
 +        XCTAssertTrue(LocalChatArchive.eligible([accepted],containedFiles:true).isEmpty)
++
++        let bareCurrentBearer = UUID().uuidString.lowercased()
++        let pasted = NativeChatMessage(role:.user, text:"Check this value " + bareCurrentBearer)
++        let echoed = NativeChatMessage(role:.assistant, text:"The provided value is " + bareCurrentBearer + ".")
++        let candidates = LocalChatArchive.eligible([pasted,echoed,accepted],containedFiles:false)
++        // The UUID isn't a generic credential pattern. Only the app's
++        // bounded comparison against the current credential rejects it.
++        XCTAssertEqual(candidates.map { $0.id }, [pasted.id,echoed.id,accepted.id])
++        XCTAssertEqual(NativeChatModel.archiveSafeLines(candidates, currentPersonalBearer:bareCurrentBearer).map { $0.id },
++                       [accepted.id])
 +    }
 +    func testLimitsAndMissingKeyNeverTruncateExistingHistory() throws {
 +        try fixture { a,folder,ns,_ in
@@ -546,12 +583,50 @@ index 0000000000000000000000000000000000000000..20b19fcdac0fba53e942982965754252
 +}
 diff --git a/clean-ios/ChatArchiveAcceptance/LocalChatHistoryUXTests.swift b/clean-ios/ChatArchiveAcceptance/LocalChatHistoryUXTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d833c9d5ca1
+index 0000000000000000000000000000000000000000..68f46e4f2ba7af6c0de6d64277213c4eb331bccc
 --- /dev/null
 +++ b/clean-ios/ChatArchiveAcceptance/LocalChatHistoryUXTests.swift
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,281 @@
 +import XCTest
 +import UIKit
++
++@MainActor
++private enum ArchiveKeyboardAcceptance {
++    static func enter(_ text: String, into field: XCUIElement, in app: XCUIApplication,
++                      file: StaticString = #filePath, line: UInt = #line) {
++        guard field.waitForExistence(timeout: 12) else {
++            XCTFail("Keyboard target does not exist", file: file, line: line)
++            return
++        }
++        if UIDevice.current.userInterfaceIdiom != .pad {
++            field.tap()
++            field.typeText(text)
++            return
++        }
++
++        guard field.wait(for: \.isHittable, toEqual: true, timeout: 12) else {
++            XCTFail("iPad keyboard target is not hittable", file: file, line: line)
++            return
++        }
++        field.tap()
++        guard app.keyboards.firstMatch.waitForExistence(timeout: 12) else {
++            XCTFail("One tap did not present the real iPad keyboard", file: file, line: line)
++            return
++        }
++
++        // Keep every original character and send/save assertion. Each bounded
++        // keyboard event is sent once, with no readback-driven retry, paste,
++        // text injection, state reset, replacement, or app-side shortcut.
++        // Separate XCTest event batches give the wide iPad input surface a
++        // native idle handshake rather than one long burst.
++        var start = text.startIndex
++        while start < text.endIndex {
++            let end = text.index(start, offsetBy: 6, limitedBy: text.endIndex) ?? text.endIndex
++            field.typeText(String(text[start..<end]))
++            start = end
++        }
++    }
++}
 +
 +@MainActor
 +final class LocalChatHistoryUXTests: XCTestCase {
@@ -574,16 +649,16 @@ index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d83
 +        target.tap()
 +    }
 +
-+    private func type(_ control: XCUIElement, text: String) {
-+        XCTAssertTrue(control.waitForExistence(timeout: 12))
-+        control.tap()
-+        control.typeText(text)
++    private func type(_ control: XCUIElement, text: String, in app: XCUIApplication) {
++        ArchiveKeyboardAcceptance.enter(text, into: control, in: app)
 +    }
 +
 +    private func expectEndpoint(_ control: XCUIElement, equals expected: String) throws {
 +        let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
 +        guard XCTWaiter.wait(for: [value], timeout: 8) == .completed else {
-+            XCTFail("Provider endpoint did not contain the full expected URL after editing")
++            screen("failure-provider-endpoint-editing")
++            let observed = (control.value as? String)?.utf8.count ?? 0
++            XCTFail("Provider endpoint was not the exact expected URL (expected \(expected.utf8.count) UTF-8 bytes, observed \(observed))")
 +            throw URLError(.badURL)
 +        }
 +    }
@@ -659,7 +734,7 @@ index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d83
 +        plan.tap()
 +        XCTAssertEqual(composer.value as? String, "Plan a project")
 +        XCTAssertFalse(app.keyboards.firstMatch.exists)
-+        type(composer, text: " mobile")
++        type(composer, text: " mobile", in: app)
 +        let actualDraft = try XCTUnwrap(composer.value as? String)
 +        XCTAssertTrue(actualDraft.contains("Plan a project") && actualDraft.contains("mobile"))
 +        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
@@ -686,10 +761,10 @@ index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d83
 +        let save = app.buttons["personal-provider-save"]
 +        let insecureEndpoint = "http://[::1]:4445/v1/chat/completions"
 +        let secureEndpoint = "https://[::1]:4445/v1/chat/completions"
-+        type(endpoint, text: insecureEndpoint)
++        type(endpoint, text: insecureEndpoint, in: app)
 +        try expectEndpoint(endpoint, equals: insecureEndpoint)
-+        type(model, text: "fixture/local")
-+        type(key, text: "embedded-provider-fixture-key")
++        type(model, text: "fixture/local", in: app)
++        type(key, text: "embedded-provider-fixture-key", in: app)
 +        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
 +        save.tap()
 +        let rejected = app.staticTexts["personal-provider-error"]
@@ -703,7 +778,7 @@ index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d83
 +        XCTAssertTrue(clearEndpoint.wait(for: \.isHittable, toEqual: true, timeout: 10))
 +        clearEndpoint.tap()
 +        XCTAssertTrue(clearEndpoint.waitForNonExistence(timeout: 8))
-+        type(endpoint, text: secureEndpoint)
++        type(endpoint, text: secureEndpoint, in: app)
 +        try expectEndpoint(endpoint, equals: secureEndpoint)
 +        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
 +        save.tap()
@@ -719,7 +794,7 @@ index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d83
 +        let custom = app.buttons["Custom API"]
 +        XCTAssertTrue(custom.waitForExistence(timeout: 12))
 +        custom.tap()
-+        type(composer, text: "Embedded provider proof")
++        type(composer, text: "Embedded provider proof", in: app)
 +        let sendReplyProof = app.buttons["native-chat-send"]
 +        XCTAssertTrue(sendReplyProof.isHittable)
 +        sendReplyProof.tap()
@@ -755,7 +830,7 @@ index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d83
 +        XCTAssertTrue(alert.waitForExistence(timeout: 8))
 +        alert.buttons["Discard chat and draft"].tap()
 +        XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
-+        type(composer, text: "Embedded provider stop proof")
++        type(composer, text: "Embedded provider stop proof", in: app)
 +        let sendStopProof = app.buttons["native-chat-send"]
 +        XCTAssertTrue(sendStopProof.isHittable)
 +        sendStopProof.tap()
@@ -795,10 +870,10 @@ index 0000000000000000000000000000000000000000..de8cc05103b0e48b1d67fbdcb9138d83
 +}
 diff --git a/clean-ios/ChatArchiveAcceptance/README.md b/clean-ios/ChatArchiveAcceptance/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..4cd6d4e316dee14de69a4deedb842f130abb3e88
+index 0000000000000000000000000000000000000000..39c14acd9a878869b54726db5074c9aa19795c69
 --- /dev/null
 +++ b/clean-ios/ChatArchiveAcceptance/README.md
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,46 @@
 +# Forward-only private chat history
 +
 +This candidate does not recover chats closed in older builds. Their native
@@ -839,6 +914,12 @@ index 0000000000000000000000000000000000000000..4cd6d4e316dee14de69a4deedb842f13
 +No physical lock/unlock, physical signing, retained-device upgrade, or public
 +beta is certified by static or Linux checks. Do not push this candidate over
 +the independently running retained-install challenge or reuse its green counts.
++
++For the current personal provider credential, the native model also drops any
++candidate message with an exact match (including unlabeled echoes in either
++role) before preview and repeats that gate before saving. The archive store
++never receives the credential. Unknown, reformatted, or old credentials still
++require the user to review the exact text they select.
 diff --git a/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh b/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh
 new file mode 100755
 index 0000000000000000000000000000000000000000..ba1819f476d5e2441d221cf2a8c96bd7ace42ee4

@@ -2,6 +2,44 @@ import XCTest
 import UIKit
 
 @MainActor
+enum EmbeddedKeyboardAcceptance {
+    static func enter(_ text: String, into field: XCUIElement, in app: XCUIApplication,
+                      file: StaticString = #filePath, line: UInt = #line) {
+        guard field.waitForExistence(timeout: 12) else {
+            XCTFail("Keyboard target does not exist", file: file, line: line)
+            return
+        }
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            field.tap()
+            field.typeText(text)
+            return
+        }
+
+        guard field.wait(for: \.isHittable, toEqual: true, timeout: 12) else {
+            XCTFail("iPad keyboard target is not hittable", file: file, line: line)
+            return
+        }
+        field.tap()
+        guard app.keyboards.firstMatch.waitForExistence(timeout: 12) else {
+            XCTFail("One tap did not present the real iPad keyboard", file: file, line: line)
+            return
+        }
+
+        // Keep every original character and send/save assertion. Each bounded
+        // keyboard event is sent once, with no readback-driven retry, paste,
+        // text injection, state reset, replacement, or app-side shortcut.
+        // Separate XCTest event batches give the wide iPad input surface a
+        // native idle handshake rather than one long burst.
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text.index(start, offsetBy: 6, limitedBy: text.endIndex) ?? text.endIndex
+            field.typeText(String(text[start..<end]))
+            start = end
+        }
+    }
+}
+
+@MainActor
 final class EmbeddedUXTests: XCTestCase {
     private func screen(_ name: String) {
         let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -22,16 +60,16 @@ final class EmbeddedUXTests: XCTestCase {
         target.tap()
     }
 
-    private func type(_ control: XCUIElement, text: String) {
-        XCTAssertTrue(control.waitForExistence(timeout: 12))
-        control.tap()
-        control.typeText(text)
+    private func type(_ control: XCUIElement, text: String, in app: XCUIApplication) {
+        EmbeddedKeyboardAcceptance.enter(text, into: control, in: app)
     }
 
     private func expectEndpoint(_ control: XCUIElement, equals expected: String) throws {
         let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
         guard XCTWaiter.wait(for: [value], timeout: 8) == .completed else {
-            XCTFail("Provider endpoint did not contain the full expected URL after editing")
+            screen("failure-provider-endpoint-editing")
+            let observed = (control.value as? String)?.utf8.count ?? 0
+            XCTFail("Provider endpoint was not the exact expected URL (expected \(expected.utf8.count) UTF-8 bytes, observed \(observed))")
             throw URLError(.badURL)
         }
     }
@@ -79,7 +117,7 @@ final class EmbeddedUXTests: XCTestCase {
         plan.tap()
         XCTAssertEqual(composer.value as? String, "Plan a project")
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        type(composer, text: " mobile")
+        type(composer, text: " mobile", in: app)
         let actualDraft = try XCTUnwrap(composer.value as? String)
         XCTAssertTrue(actualDraft.contains("Plan a project") && actualDraft.contains("mobile"))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
@@ -106,10 +144,10 @@ final class EmbeddedUXTests: XCTestCase {
         let save = app.buttons["personal-provider-save"]
         let insecureEndpoint = "http://[::1]:4445/v1/chat/completions"
         let secureEndpoint = "https://[::1]:4445/v1/chat/completions"
-        type(endpoint, text: insecureEndpoint)
+        type(endpoint, text: insecureEndpoint, in: app)
         try expectEndpoint(endpoint, equals: insecureEndpoint)
-        type(model, text: "fixture/local")
-        type(key, text: "embedded-provider-fixture-key")
+        type(model, text: "fixture/local", in: app)
+        type(key, text: "embedded-provider-fixture-key", in: app)
         XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
         save.tap()
         let rejected = app.staticTexts["personal-provider-error"]
@@ -123,7 +161,7 @@ final class EmbeddedUXTests: XCTestCase {
         XCTAssertTrue(clearEndpoint.wait(for: \.isHittable, toEqual: true, timeout: 10))
         clearEndpoint.tap()
         XCTAssertTrue(clearEndpoint.waitForNonExistence(timeout: 8))
-        type(endpoint, text: secureEndpoint)
+        type(endpoint, text: secureEndpoint, in: app)
         try expectEndpoint(endpoint, equals: secureEndpoint)
         XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
         save.tap()
@@ -139,7 +177,7 @@ final class EmbeddedUXTests: XCTestCase {
         let custom = app.buttons["Custom API"]
         XCTAssertTrue(custom.waitForExistence(timeout: 12))
         custom.tap()
-        type(composer, text: "Embedded provider proof")
+        type(composer, text: "Embedded provider proof", in: app)
         let sendReplyProof = app.buttons["native-chat-send"]
         XCTAssertTrue(sendReplyProof.isHittable)
         sendReplyProof.tap()
@@ -158,7 +196,7 @@ final class EmbeddedUXTests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 8))
         alert.buttons["Discard chat and draft"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
-        type(composer, text: "Embedded provider stop proof")
+        type(composer, text: "Embedded provider stop proof", in: app)
         let sendStopProof = app.buttons["native-chat-send"]
         XCTAssertTrue(sendStopProof.isHittable)
         sendStopProof.tap()

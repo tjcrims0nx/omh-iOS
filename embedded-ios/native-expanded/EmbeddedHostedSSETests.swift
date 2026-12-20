@@ -43,10 +43,8 @@ final class EmbeddedHostedSSETests: XCTestCase {
         throw URLError(.timedOut)
     }
 
-    private func type(_ value: String, into field: XCUIElement) {
-        XCTAssertTrue(field.waitForExistence(timeout: 12))
-        field.tap()
-        field.typeText(value)
+    private func type(_ value: String, into field: XCUIElement, in app: XCUIApplication) {
+        EmbeddedKeyboardAcceptance.enter(value, into: field, in: app)
     }
 
     private func openProviderSettings(_ app: XCUIApplication) {
@@ -63,8 +61,13 @@ final class EmbeddedHostedSSETests: XCTestCase {
 
     private func submit(_ text: String, in app: XCUIApplication) {
         let composer = app.textViews["native-chat-composer"]
-        type(text, into: composer)
-        XCTAssertEqual(composer.value as? String, text)
+        type(text, into: composer, in: app)
+        guard composer.value as? String == text else {
+            shot("failure-composer-editing")
+            let observed = (composer.value as? String)?.utf8.count ?? 0
+            XCTFail("Composer did not contain the exact full prompt (expected \(text.utf8.count) UTF-8 bytes, observed \(observed))")
+            return
+        }
         let send = app.buttons["native-chat-send"]
         XCTAssertTrue(send.isHittable)
         send.tap()
@@ -113,15 +116,17 @@ final class EmbeddedHostedSSETests: XCTestCase {
         let urlField = app.textFields["HTTPS chat completions URL"]
         let modelField = app.textFields["Model ID"]
         if !urlField.isHittable { app.swipeDown() }
-        type(address, into: urlField)
+        type(address, into: urlField, in: app)
         guard urlField.value as? String == address else {
-            throw SetupFailure("Settings did not retain the exact fixture HTTPS URL")
+            shot("failure-provider-endpoint-editing")
+            let observed = (urlField.value as? String)?.utf8.count ?? 0
+            throw SetupFailure("Settings did not retain the full fixture HTTPS URL (expected \(address.utf8.count) UTF-8 bytes, observed \(observed))")
         }
-        type("fixture/sse-own", into: modelField)
+        type("fixture/sse-own", into: modelField, in: app)
         guard modelField.value as? String == "fixture/sse-own" else {
             throw SetupFailure("Settings did not retain the exact fixture model")
         }
-        type(modelKey, into: app.secureTextFields["Bearer key"])
+        type(modelKey, into: app.secureTextFields["Bearer key"], in: app)
         let providerSheet = app.navigationBars["Custom model provider"]
         let save = app.buttons["personal-provider-save"]
         guard save.waitForExistence(timeout: 8) && save.isHittable else {
