@@ -15,6 +15,15 @@ cleanup() {
   local status=$?
   trap - EXIT
   if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
+  if [[ -n "${OMH_IPAD_SHARD:-}" && -n "${OMH_SIM_EVIDENCE_PATH:-}" ]]; then
+    # Preserve only synthetic evidence. Never upload keys or the runtime state.
+    mkdir -p "$OMH_SIM_EVIDENCE_PATH"
+    [[ ! -f "$dir/observed.jsonl" ]] || cp "$dir/observed.jsonl" "$OMH_SIM_EVIDENCE_PATH/"
+    [[ ! -f "$dir/evidence.sha256" ]] || cp "$dir/evidence.sha256" "$OMH_SIM_EVIDENCE_PATH/sqlite-before.sha256"
+    if [[ -f "$dir/evidence.sqlite" ]]; then
+      shasum -a 256 "$dir/evidence.sqlite" | cut -d ' ' -f 1 | tr -d '\n' > "$OMH_SIM_EVIDENCE_PATH/sqlite-after.sha256"
+    fi
+  fi
   if (( status != 0 )); then
     if [[ -f "$dir/server.log" ]]; then cat "$dir/server.log"; fi
     if [[ -f "$dir/observed.jsonl" ]]; then cat "$dir/observed.jsonl"; fi
@@ -49,19 +58,28 @@ if [[ ! -f "$dir/ready" ]]; then echo "The HTTPS simulator fixture did not start
 [[ $(curl --noproxy '*' --globoff -sS --cacert "$dir/ca.crt" -o /dev/null -w '%{http_code}' https://[::1]:4443/) == 401 ]]
 [[ $(curl --noproxy '*' --globoff -sS --cacert "$dir/ca.crt" -o /dev/null -w '%{http_code}' -X POST https://[::1]:4444/mcp) == 401 ]]
 bash scripts/test-ios.sh "platform=iOS Simulator,id=$sim"
-python3 - "$dir" <<'PY'
+python3 - "$dir" "${OMH_IPAD_SHARD:-}" <<'PY'
 import hashlib, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
+shard = sys.argv[2]
 events = [json.loads(line) for line in (root / "observed.jsonl").read_text().splitlines()]
-assert {"/assets", "/api/chat", "/api/state"} <= {e["route"] for e in events if e["kind"] == "openui"}, events
-assert sum(e.get("route") == "/api/state" for e in events if e["kind"] == "openui") >= 10, events
-assert [e for e in events if e["kind"] == "mcp-call"] == [{"kind": "mcp-call", "tool": "omjb_status"}], events
-assert [e for e in events if e["kind"] == "mcp-status"] == [
+routes = [e["route"] for e in events if e["kind"] == "openui"]
+assert {"/assets", "/api/chat"} <= set(routes), events
+if shard in ("", "navigation"):
+    assert routes.count("/api/state") >= 10, events
+credentials = shard in ("", "credentials")
+expected_mcp_call = [{"kind": "mcp-call", "tool": "omjb_status"}]
+expected_mcp_status = [
     {"kind": "mcp-status", "configured": True, "runs": 2, "observations": 3, "read_only": True}
-], events
+]
+expected_bearer_request = [{"kind": "personal-provider", "model": "fixture/model", "bearer": True}]
+assert [e for e in events if e["kind"] == "mcp-call"] == (expected_mcp_call if credentials else []), events
+assert [e for e in events if e["kind"] == "mcp-status"] == (expected_mcp_status if credentials else []), events
 assert hashlib.sha256((root / "evidence.sqlite").read_bytes()).hexdigest() == (root / "evidence.sha256").read_text()
-assert [e for e in events if e["kind"] == "personal-provider"] == [
-    {"kind": "personal-provider", "model": "fixture/model", "bearer": True}
-], events
-print("Verified simulator evidence: real OpenUI assets and API, one approved MCP status call, unchanged SQLite, and one custom-model Bearer request")
+assert [e for e in events if e["kind"] == "personal-provider"] == (expected_bearer_request if credentials else []), events
+if not shard:
+    print("Verified simulator evidence: real OpenUI assets and API, one approved MCP status call, unchanged SQLite, and one custom-model Bearer request")
+else:
+    print(f"Verified iPad {shard} evidence: real OpenUI assets/API, {routes.count('/api/state')} state reads, unchanged SQLite, and "
+          f"{int(credentials)} approved MCP status and {int(credentials)} custom-model Bearer requests")
 PY

@@ -56,13 +56,7 @@ final class WorkspaceTests: XCTestCase {
         let app = XCUIApplication()
         let web = launchRuntime(app, inspectComposer: true)
         verifyAttachmentMenu(in: web, scenario: "first-connect")
-        // Tear down the live WKWebView through the ordinary UI before the next
-        // test launches a fresh process. This does not replace the relaunch test.
-        app.buttons["Connection"].tap()
-        let disconnect = app.buttons["Disconnect"]
-        XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
-        disconnect.tap()
-        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 15))
+        disconnectRuntimeAfterTest(app)
     }
 
     func testLiveOpenUIAttachmentMenuAfterExplicitConnect() {
@@ -181,7 +175,7 @@ final class WorkspaceTests: XCTestCase {
         let reconnectedComposer = reconnectedWeb.textViews["Message composer"]
         XCTAssertTrue(reconnectedComposer.waitForExistence(timeout: 30), "OpenUI failed to reconnect")
         capture("10-runtime-reconnected")
-
+        if UIDevice.current.userInterfaceIdiom == .pad { disconnectRuntimeAfterTest(app) }
     }
 
     func testLiveOpenUIPromptSuggestionAndNewChat() {
@@ -200,7 +194,7 @@ final class WorkspaceTests: XCTestCase {
         newChat.tap()
         awaitComposer(reconnectedComposer, equals: "Message OpenMind Harness…", message: "New chat did not clear the composer", web: reconnectedWeb)
         capture("12-new-chat")
-
+        if UIDevice.current.userInterfaceIdiom == .pad { disconnectRuntimeAfterTest(app) }
     }
 
     func testLiveOpenUIUsesPersonalModelProvider() {
@@ -454,13 +448,27 @@ final class WorkspaceTests: XCTestCase {
         add(snapshot)
     }
 
+    private func disconnectRuntimeAfterTest(_ app: XCUIApplication) {
+        // Close the live WKWebView through the ordinary UI before the next
+        // launch. The independent relaunch test still exercises a live runtime.
+        app.buttons["Connection"].tap()
+        let disconnect = app.buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
+        disconnect.tap()
+        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 15))
+    }
+
     private func openTab(_ name: String, in web: XCUIElement) {
-        let tab = web.buttons[name]
-        if !tab.isHittable {
-            let toggle = web.buttons["Toggle navigation"]
-            XCTAssertTrue(toggle.isHittable, "No visible way to open " + name)
-            toggle.tap()
+        let tab = web.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        if tab.isHittable {
+            // Hittability already proves existence. Do not reacquire the iPad
+            // WebKit snapshot merely to wait on an already reachable tab.
+            tab.tap()
+            return
         }
+        let toggle = web.buttons["Toggle navigation"]
+        XCTAssertTrue(toggle.isHittable, "No visible way to open " + name)
+        toggle.tap()
         XCTAssertTrue(tab.waitForExistence(timeout: 10), "Missing tab " + name)
         if !tab.isHittable { web.swipeUp() }
         tab.tap()
