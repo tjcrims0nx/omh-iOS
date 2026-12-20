@@ -1,0 +1,56 @@
+name: Same-Mac source-built terminal, actual iPhone and iPad (no uploads)
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths: ['embedded-ios/operator-samehost/**', '.github/workflows/operator-samehost-acceptance.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  EMBEDDED_BASE_SHA: 8cc285b3ffead598baae3f8536141b80ce4174c8
+  EMBEDDED_APP_TREE: 5921b63b8bf7cac02894dae070f29dc9d7b813b4
+  EMBEDDED_CLEAN_TREE: 8b4ea7768247a76c7663849669a595c2e043b0ae
+  EMBEDDED_GUEST_SOURCE_TREE: 8e9fa424f627304828946f4deb1de0d525c6aa2d
+  EMBEDDED_GUEST_WORKFLOW_SHA: 3e866b5ddd9dbf9738c188d1d90dffcba41115a1
+  EMBEDDED_GUEST_SHA256: c234f3479dc2736258006128d40532d0209754497784dbfd2aae28f1b9983ec9
+jobs:
+  samehost:
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
+    runs-on: macos-26
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact managed app, source-only terminal, transfer boundaries and fixed gates
+        run: |
+          set -euo pipefail
+          p="$GITHUB_WORKSPACE/embedded-ios/operator-samehost"
+          bash "$p/materialize.sh"
+          (cd "$p";python3 -B -m unittest -q test_local_block)
+      - name: Offline full Buildroot, paired audit, actual CPU shell, and local verified file
+        run: bash embedded-ios/operator-samehost/samehost-build.sh
+      - name: Fetch existing pinned original Harness guest packages (read only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17347700816/zip" > "$RUNNER_TEMP/retained-old.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17354846518/zip" > "$RUNNER_TEMP/retained-new.zip"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build both isolated original and terminal-enabled iOS simulator products
+        run: |
+          set -euo pipefail
+          bash embedded-ios/operator-samehost/native-build.sh > "$RUNNER_TEMP/local-apple-build.log" 2>&1 || { echo 'Native product build or original guest evidence failed; log remains private.';exit 1; }
+      - name: Exercise 22 baseline, 4 terminal and full retained install on both real simulated devices
+        run: |
+          set +e
+          bash embedded-ios/operator-samehost/native-family.sh iPhone; phone=$?
+          bash embedded-ios/operator-samehost/native-family.sh iPad; pad=$?
+          set -e
+          printf 'iPhone exit=%s; iPad exit=%s. No files uploaded.\n' "$phone" "$pad"
+          test "$phone" = 0 && test "$pad" = 0

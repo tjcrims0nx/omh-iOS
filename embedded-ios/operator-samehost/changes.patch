@@ -1,0 +1,1505 @@
+diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
+index 30de9299f89e2fc46ab78c61bc028467fd94ef94..4b5583a450d8966b83368833198f71c51d671f1b 100644
+--- a/clean-ios/App/EmbeddedWorkspace.swift
++++ b/clean-ios/App/EmbeddedWorkspace.swift
+@@ -257,6 +257,11 @@ private struct EmbeddedRuntimeInfo: View {
+                     wrap(Text("Stop on-device Harness"))
+                 }
+                 .accessibilityIdentifier("embedded-stop")
++                Section("Operator tools") {
++                    NavigationLink { OperatorLinuxConsole() } label: {
++                        Label("Operator terminal", systemImage: "terminal")
++                    }.accessibilityIdentifier("operator-open")
++                }
+                 Button { showingHistory = true } label: { wrap(Text("Workspace history")) }
+                     .accessibilityIdentifier("embedded-open-history")
+             }
+diff --git a/clean-ios/App/OperatorLinuxConsole.swift b/clean-ios/App/OperatorLinuxConsole.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d118ea232472e3323bc042e2b28d7be7d33e56c
+--- /dev/null
++++ b/clean-ios/App/OperatorLinuxConsole.swift
+@@ -0,0 +1,202 @@
++#if OMH_EMBEDDED_GUEST
++import SwiftUI
++import UIKit
++import CryptoKit
++import Foundation
++
++// Only constructed by the operator's local SwiftUI screen. Never passed to
++// providers, OpenUI decoders, the embedded Harness server or MCP. No IPC.
++private actor ConsoleCPU {
++    private var handle: OpaquePointer?
++    private var last: UInt64 = 0
++    func open() -> Bool {
++        guard handle == nil, let url = Bundle.main.url(forResource: "omh-operator-linux", withExtension: "img"),
++              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size == OperatorLinuxImagePin.size,
++              let bytes = try? Data(contentsOf: url, options: .mappedIfSafe), bytes.count == size,
++              SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == OperatorLinuxImagePin.sha
++        else { return false }
++        handle = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
++            omh_console_new(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
++        }
++        last = DispatchTime.now().uptimeNanoseconds
++        return handle != nil
++    }
++    func key(_ bytes: [UInt8]) -> Bool {
++        guard let h = handle, !bytes.isEmpty, bytes.count <= 1024 else { return false }
++        return bytes.withUnsafeBufferPointer { omh_console_send(h, $0.baseAddress, $0.count) == 1 }
++    }
++    struct Frame: Sendable { let output: [UInt8]; let stopped: Bool; let idle: Bool }
++    func tick() -> Frame {
++        guard let h = handle else { return Frame(output: [], stopped: true, idle: true) }
++        let start = DispatchTime.now().uptimeNanoseconds
++        var result: Int32 = 0
++        repeat {
++            let now = DispatchTime.now().uptimeNanoseconds
++            result = omh_console_step(h, UInt32(min(50_000, (now - last)/1000)))
++            last = now
++        } while result == 0 && DispatchTime.now().uptimeNanoseconds - start < 8_000_000
++        var bytes = [UInt8](repeating: 0, count: 32768)
++        let n = bytes.withUnsafeMutableBufferPointer { omh_console_receive(h, $0.baseAddress, $0.count) }
++        return Frame(output: Array(bytes.prefix(n)), stopped: result == 2, idle: result == 1)
++    }
++    func close() { if let h = handle { omh_console_free(h); handle = nil } }
++    deinit { if let h = handle { omh_console_free(h) } }
++}
++
++// Inert printable transcript. Never execute, open links, write pasteboard,
++// or pass escape sequences to the platform. State survives chunk boundaries.
++private struct PlainConsole {
++    private var mode = 0
++    private var history: [UInt8] = []
++    mutating func accept(_ bytes: [UInt8]) {
++        for b in bytes {
++            switch mode {
++            case 1: if b == 91 { mode = 2 } else if b == 93 { mode = 3 } else { mode = 0 }
++            case 2: if (64...126).contains(b) { mode = 0 }
++            case 3: if b == 7 { mode = 0 } else if b == 27 { mode = 4 }
++            case 4: mode = b == 92 ? 0 : 3
++            default:
++                if b == 27 { mode = 1 }
++                else if b == 8 || b == 127 { if history.last != 10 && !history.isEmpty { history.removeLast() } }
++                else if b == 10 || b == 9 || (32...126).contains(b) { history.append(b) }
++            }
++        }
++        if history.count > 8192 { history = Array(history.suffix(8192)) }
++    }
++    var text: String { String(decoding: history, as: UTF8.self) }
++}
++
++@MainActor
++private final class OperatorSession: ObservableObject {
++    @Published private(set) var running = false
++    @Published private(set) var log = ""
++    @Published private(set) var status = "Not running"
++    @Published private(set) var sending = false
++    private var worker: Task<Void, Never>?
++    private var ticket = UUID()
++    private var cpu: ConsoleCPU?
++    func start() {
++        guard !running else { return }
++        let id = UUID(), vm = ConsoleCPU()
++        ticket = id; cpu = vm; running = true; log = ""; status = "Booting isolated Linux"
++        worker = Task { @MainActor [weak self] in
++            guard await vm.open() else {
++                if self?.ticket == id { self?.end("Verified Linux image unavailable") }
++                return
++            }
++            if self?.ticket == id { self?.status = "Linux console running" }
++            let start = DispatchTime.now().uptimeNanoseconds
++            var plain = PlainConsole(), renderedAt = start
++            var dirty = false
++            while !Task.isCancelled, self?.ticket == id {
++                if DispatchTime.now().uptimeNanoseconds - start >= 600_000_000_000 {
++                    self?.end("Ten-minute session limit reached. Guest memory discarded."); break
++                }
++                let frame = await vm.tick()
++                guard !Task.isCancelled, self?.ticket == id else { break }
++                if !frame.output.isEmpty { plain.accept(frame.output); dirty = true }
++                let now = DispatchTime.now().uptimeNanoseconds
++                if dirty && now-renderedAt >= 120_000_000 { self?.log = plain.text; renderedAt = now; dirty = false }
++                if frame.stopped { self?.end("Guest powered off. Guest memory discarded."); break }
++                try? await Task.sleep(nanoseconds: frame.idle ? 2_000_000 : 500_000)
++            }
++            await vm.close()
++        }
++    }
++    func send(_ bytes: [UInt8]) async -> Bool {
++        guard running, !sending, let vm = cpu else { return false }
++        let current = ticket
++        sending = true
++        let ok = await vm.key(bytes)
++        guard current == ticket else { return false }
++        sending = false
++        if !ok { status = "Key input was not accepted; try again." }
++        return ok
++    }
++    func end(_ reason: String = "Session ended. Guest memory discarded.") {
++        ticket = UUID(); worker?.cancel(); worker = nil
++        if let vm = cpu { Task { await vm.close() } }
++        cpu = nil; running = false; sending = false; log = ""; status = reason
++    }
++}
++
++@MainActor
++struct OperatorLinuxConsole: View {
++    @StateObject private var session = OperatorSession()
++    @Environment(\.scenePhase) private var scene
++    @ScaledMetric(relativeTo: .body) private var consoleHeight: CGFloat = 226
++    @State private var line = ""
++    @FocusState private var keyboard: Bool
++    var body: some View {
++        ScrollViewReader { proxy in
++            ScrollView {
++                VStack(alignment: .leading, spacing: 14) {
++                    Text("A separate, temporary Linux computer. It cannot reach your Harness, models, files or network. At the Buildroot login prompt enter root (no password). Closing this screen discards the session.")
++                    Text(session.status).accessibilityIdentifier("operator-status")
++                    ScrollViewReader { output in
++                        ScrollView {
++                            Text(verbatim: session.log.isEmpty ? "Console output appears here." : session.log)
++                                .font(.system(.caption, design: .monospaced))
++                                // The panel stays black even in Light appearance. Do not inherit .primary (also black there).
++                                .foregroundStyle(Color(red: 0.76, green: 1.00, blue: 0.86))
++                                .textSelection(.enabled)
++                                .frame(maxWidth: .infinity, alignment: .topLeading)
++                                .accessibilityIdentifier("operator-transcript")
++                            Color.clear.frame(height: 1).id("serial-end")
++                        }
++                        .accessibilityIdentifier("operator-transcript-window")
++                        .onChange(of: session.log) { _ in
++                            if !UIAccessibility.isVoiceOverRunning { output.scrollTo("serial-end", anchor: .bottom) }
++                        }
++                    }.frame(height: min(consoleHeight, 410))
++                    .padding(10).background(Color.black, in: RoundedRectangle(cornerRadius: 10))
++                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.green.opacity(0.8)))
++                    if !session.running {
++                        Button(action: { session.start() }) { Text("Start temporary Linux console").frame(minWidth: 44, minHeight: 44) }
++                            .accessibilityIdentifier("operator-start")
++                    } else {
++                        TextField("Shell input", text: $line)
++                            .keyboardType(.asciiCapable).textInputAutocapitalization(.never)
++                            .autocorrectionDisabled().focused($keyboard).textFieldStyle(.roundedBorder)
++                            .frame(minHeight: 44).submitLabel(.done).onSubmit { submit() }.accessibilityIdentifier("operator-command")
++                        if !valid { Text("Use printable ASCII, up to 1,023 bytes per line.").font(.footnote) }
++                        ViewThatFits(in: .horizontal) {
++                            HStack { controls }
++                            VStack(alignment: .leading) { controls }
++                        }
++                        Button(role: .destructive) { line = ""; keyboard = false; session.end() } label: { Text("End session").frame(minWidth: 44, minHeight: 44) }
++                            .accessibilityIdentifier("operator-end")
++                    }
++                }.frame(maxWidth: 760, alignment: .leading).padding()
++                Color.clear.frame(height: 1).id("input-end")
++            }
++            .onChange(of: keyboard) { if $0 { proxy.scrollTo("input-end") } }
++        }
++        .navigationTitle("Operator terminal").navigationBarTitleDisplayMode(.inline)
++        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
++            guard session.running else { return }
++            keyboard = false; line = ""; session.end("Memory pressure. Guest memory discarded.")
++        }
++        .onDisappear { keyboard = false; line = ""; session.end() }
++        .onChange(of: scene) { if $0 == .background { keyboard = false; line = ""; session.end("Backgrounded. Guest memory discarded.") } }
++    }
++    @ViewBuilder private var controls: some View {
++        Button(action: submit) { Text("Send line").frame(minWidth: 44, minHeight: 44) }
++            .disabled(!valid || session.sending).accessibilityIdentifier("operator-send")
++        Button { Task { _ = await session.send([3]) } } label: { Text("Ctrl-C").frame(minWidth: 44, minHeight: 44) }
++            .disabled(session.sending).accessibilityLabel("Interrupt foreground command")
++        Button { Task { _ = await session.send([4]) } } label: { Text("Ctrl-D").frame(minWidth: 44, minHeight: 44) }
++            .disabled(session.sending).accessibilityLabel("Send end of input")
++    }
++    private var valid: Bool { line.utf8.count < 1024 && line.utf8.allSatisfy { (32...126).contains($0) } }
++    private func submit() {
++        guard valid, !session.sending else { return }
++        let original = line
++        Task {
++            if await session.send(Array(original.utf8) + [13]), line == original {
++                line = ""; keyboard = false
++            }
++        }
++    }
++}
++#endif
+diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.h b/clean-ios/Embedded/OMHEmbeddedGuest.h
+index b7c06f6c50c59a4d023d87a5add75ae81e80ca26..9b658109e10cc5e814a94c08b08c703029d60a64 100644
+--- a/clean-ios/Embedded/OMHEmbeddedGuest.h
++++ b/clean-ios/Embedded/OMHEmbeddedGuest.h
+@@ -1,3 +1,4 @@
++#include "OperatorVM/OMHOperatorVM.h"
+ #import <Foundation/Foundation.h>
+ #include "OMHHistory.h"
+ #include <stdint.h>
+diff --git a/clean-ios/Embedded/OperatorVM/MINIRV32-LICENSE.txt b/clean-ios/Embedded/OperatorVM/MINIRV32-LICENSE.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..af087948ac8b67f2e023588452424f9ef5d9463b
+--- /dev/null
++++ b/clean-ios/Embedded/OperatorVM/MINIRV32-LICENSE.txt
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2022 CNLohr
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/clean-ios/Embedded/OperatorVM/OMHOperatorVM.c b/clean-ios/Embedded/OperatorVM/OMHOperatorVM.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..d58b3ff3314d0e9f265dc8b6a0971485f51de241
+--- /dev/null
++++ b/clean-ios/Embedded/OperatorVM/OMHOperatorVM.c
+@@ -0,0 +1,83 @@
++#include "OMHOperatorVM.h"
++#include <stdlib.h>
++#include <string.h>
++#include "default64mbdtc.h"
++#define RAM (64u * 1024u * 1024u)
++#define INPUT 2048u
++#define OUTPUT 32768u
++// mini-rv32ima decodes the ISA. It gets ordinary scratch bytes, never the
++// application address space or a host syscall adaptor. The only guest devices
++// are UART, virtual interrupt timer, and a stop-only power switch.
++static uint32_t devread(OMHOperatorVM*, uint32_t);
++static int devwrite(OMHOperatorVM*, uint32_t, uint32_t);
++static uint32_t load4(const uint8_t *p) { uint32_t x; memcpy(&x,p,4); return x; }
++static uint16_t load2(const uint8_t *p) { uint16_t x; memcpy(&x,p,2); return x; }
++static void store4(uint8_t *p,uint32_t x) { memcpy(p,&x,4); }
++static void store2(uint8_t *p,uint16_t x) { memcpy(p,&x,2); }
++#define MINIRV32_CUSTOM_MEMORY_BUS
++#define MINIRV32_STORE4(o,v) store4(image+(o),(v))
++#define MINIRV32_STORE2(o,v) store2(image+(o),(uint16_t)(v))
++#define MINIRV32_STORE1(o,v) (image[(o)]=(uint8_t)(v))
++#define MINIRV32_LOAD4(o) load4(image+(o))
++#define MINIRV32_LOAD2(o) load2(image+(o))
++#define MINIRV32_LOAD1(o) image[(o)]
++#define MINIRV32_LOAD1_SIGNED(o) ((int8_t)image[(o)])
++#define MINIRV32_LOAD2_SIGNED(o) ((int16_t)load2(image+(o)))
++#define MINIRV32_STEPPROTO static int32_t oneStep(struct MiniRV32IMAState *state,uint8_t *image, uint32_t elapsedUs,int count, OMHOperatorVM *vm)
++#define MINI_RV32_RAM_SIZE RAM
++#define MINIRV32_IMPLEMENTATION
++#define MINIRV32_HANDLE_MEM_LOAD_CONTROL(a,v) (v)=devread(vm,(a))
++#define MINIRV32_HANDLE_MEM_STORE_CONTROL(a,v) if(devwrite(vm,(a),(v))) return 2
++#include "mini-rv32ima.h"
++
++struct OMHOperatorVM {
++    struct MiniRV32IMAState core; // deliberately outside guest RAM
++    uint8_t *ram;
++    uint8_t input[INPUT], output[OUTPUT];
++    uint32_t inHead, inSize, outHead, outSize;
++    int stopped;
++};
++static uint32_t devread(OMHOperatorVM *v,uint32_t a) {
++    if (a==0x10000005u) return 0x60u | !!v->inSize;
++    if (a==0x10000000u && v->inSize) {
++        uint8_t c = v->input[v->inHead]; v->inHead=(v->inHead+1)%INPUT; v->inSize--; return c;
++    }
++    if(a==0x1100bffcu) return v->core.timerh;
++    if(a==0x1100bff8u) return v->core.timerl;
++    return 0;
++}
++static int devwrite(OMHOperatorVM *v,uint32_t a,uint32_t val) {
++    if(a==0x10000000u){
++        if(v->outSize==OUTPUT){v->outHead=(v->outHead+1)%OUTPUT; v->outSize--;}
++        v->output[(v->outHead+v->outSize++)%OUTPUT]=(uint8_t)val;
++    } else if(a==0x11004004u) v->core.timermatchh=val;
++    else if(a==0x11004000u) v->core.timermatchl=val;
++    else if(a==0x11100000u && (val==0x5555u || val==0x7777u)){v->stopped=1;return 1;}
++    return 0;
++}
++OMHOperatorVM *omh_console_new(const uint8_t *img,size_t n) {
++    if(!img || n < 262144 || n > 24u * 1024u * 1024u) return NULL;
++    OMHOperatorVM *v=calloc(1,sizeof(*v)); if(!v) return NULL;
++    if(!(v->ram=calloc(1,RAM))){free(v);return NULL;}
++    memcpy(v->ram,img,n);
++    // DTB advertises 0x03ffc000 RAM; use the reserved top range for it.
++    uint32_t dtb=RAM-16384; memcpy(v->ram+dtb,default64mbdtb,sizeof(default64mbdtb));
++    v->core.pc=0x80000000u; v->core.regs[11]=0x80000000u+dtb; v->core.extraflags=3; return v;
++}
++int omh_console_step(OMHOperatorVM *v,uint32_t us) {
++    if(!v || v->stopped) return 2;
++    int r=oneStep(&v->core,v->ram,us>50000?50000:us,32768,v);
++    return v->stopped?2:r;
++}
++int omh_console_send(OMHOperatorVM *v,const uint8_t *in,size_t n) {
++    if(!v || v->stopped || !in || !n || n>INPUT-v->inSize) return 0;
++    for(size_t i=0;i<n;i++)v->input[(v->inHead+v->inSize++)%INPUT]=in[i];
++    return 1;
++}
++size_t omh_console_receive(OMHOperatorVM *v,uint8_t *out,size_t n) {
++    if(!v || !out) return 0;
++    if(n>v->outSize)n=v->outSize;
++    for(size_t i=0;i<n;i++) out[i]=v->output[(v->outHead+i)%OUTPUT];
++    v->outHead=(v->outHead+n)%OUTPUT; v->outSize-=(uint32_t)n; return n;
++}
++void omh_console_free(OMHOperatorVM *v) {if(v){free(v->ram);free(v);}}
+diff --git a/clean-ios/Embedded/OperatorVM/OMHOperatorVM.h b/clean-ios/Embedded/OperatorVM/OMHOperatorVM.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6947d4a16cdd732d34cf99ff33cb8b6bdbddc96
+--- /dev/null
++++ b/clean-ios/Embedded/OperatorVM/OMHOperatorVM.h
+@@ -0,0 +1,14 @@
++#ifndef OMH_OPERATOR_VM_H
++#define OMH_OPERATOR_VM_H
++#include <stdint.h>
++#include <stddef.h>
++// All calls are confined to the owner serial queue. No file paths, sockets,
++// RPC hooks or host callbacks enter this VM. The input is an immutable,
++// digest-checked, bundled Linux image; all writable guest state is volatile.
++typedef struct OMHOperatorVM OMHOperatorVM;
++OMHOperatorVM *omh_console_new(const uint8_t *image, size_t size);
++int omh_console_step(OMHOperatorVM *vm, uint32_t elapsedMicroseconds);
++int omh_console_send(OMHOperatorVM *vm, const uint8_t *input, size_t size);
++size_t omh_console_receive(OMHOperatorVM *vm, uint8_t *out, size_t capacity);
++void omh_console_free(OMHOperatorVM *vm);
++#endif
+diff --git a/clean-ios/Embedded/OperatorVM/default64mbdtc.h b/clean-ios/Embedded/OperatorVM/default64mbdtc.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4054c47e708e01c486b6b7eda178477fb993ab6
+--- /dev/null
++++ b/clean-ios/Embedded/OperatorVM/default64mbdtc.h
+@@ -0,0 +1,97 @@
++static const unsigned char default64mbdtb[] = {0xd0, 0x0d, 0xfe, 0xed, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x05, 0x00,
++0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0xe3, 0x00, 0x00, 0x04, 0xc8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x02,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x1b, 0x72, 0x69, 0x73, 0x63,
++0x76, 0x2d, 0x6d, 0x69, 0x6e, 0x69, 0x6d, 0x61, 0x6c, 0x2d, 0x6e, 0x6f, 0x6d, 0x6d, 0x75, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x00, 0x26, 0x72, 0x69, 0x73, 0x63,
++0x76, 0x2d, 0x6d, 0x69, 0x6e, 0x69, 0x6d, 0x61, 0x6c, 0x2d, 0x6e, 0x6f, 0x6d, 0x6d, 0x75, 0x2c,
++0x71, 0x65, 0x6d, 0x75, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x63, 0x68, 0x6f, 0x73,
++0x65, 0x6e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x2c,
++0x65, 0x61, 0x72, 0x6c, 0x79, 0x63, 0x6f, 0x6e, 0x3d, 0x75, 0x61, 0x72, 0x74, 0x38, 0x32, 0x35,
++0x30, 0x2c, 0x6d, 0x6d, 0x69, 0x6f, 0x2c, 0x30, 0x78, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
++0x30, 0x2c, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x20, 0x63, 0x6f, 0x6e, 0x73, 0x6f, 0x6c,
++0x65, 0x3d, 0x74, 0x74, 0x79, 0x53, 0x30, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
++0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x40, 0x38, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x35, 0x6d, 0x65, 0x6d, 0x6f,
++0x72, 0x79, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x41,
++0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xff, 0xc0, 0x00,
++0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x63, 0x70, 0x75, 0x73, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x45, 0x00, 0x0f, 0x42, 0x40,
++0x00, 0x00, 0x00, 0x01, 0x63, 0x70, 0x75, 0x40, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x58, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x35, 0x63, 0x70, 0x75, 0x00, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x60, 0x6f, 0x6b, 0x61, 0x79, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x1b, 0x72, 0x69, 0x73, 0x63,
++0x76, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x67,
++0x72, 0x76, 0x33, 0x32, 0x69, 0x6d, 0x61, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x0b,
++0x00, 0x00, 0x00, 0x71, 0x72, 0x69, 0x73, 0x63, 0x76, 0x2c, 0x6e, 0x6f, 0x6e, 0x65, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x01, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x72, 0x75, 0x70, 0x74, 0x2d, 0x63, 0x6f,
++0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x6c, 0x65, 0x72, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x7a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x0f,
++0x00, 0x00, 0x00, 0x1b, 0x72, 0x69, 0x73, 0x63, 0x76, 0x2c, 0x63, 0x70, 0x75, 0x2d, 0x69, 0x6e,
++0x74, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x58,
++0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
++0x63, 0x70, 0x75, 0x2d, 0x6d, 0x61, 0x70, 0x00, 0x00, 0x00, 0x00, 0x01, 0x63, 0x6c, 0x75, 0x73,
++0x74, 0x65, 0x72, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x63, 0x6f, 0x72, 0x65,
++0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xa0,
++0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
++0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x73, 0x6f, 0x63, 0x00, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x1b, 0x73, 0x69, 0x6d, 0x70, 0x6c, 0x65, 0x2d, 0x62,
++0x75, 0x73, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa4,
++0x00, 0x00, 0x00, 0x01, 0x75, 0x61, 0x72, 0x74, 0x40, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
++0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xab,
++0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x41,
++0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x1b, 0x6e, 0x73, 0x31, 0x36,
++0x38, 0x35, 0x30, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x70, 0x6f, 0x77, 0x65,
++0x72, 0x6f, 0x66, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
++0x00, 0x00, 0x00, 0xbb, 0x00, 0x00, 0x55, 0x55, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
++0x00, 0x00, 0x00, 0xc1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
++0x00, 0x00, 0x00, 0xc8, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x10,
++0x00, 0x00, 0x00, 0x1b, 0x73, 0x79, 0x73, 0x63, 0x6f, 0x6e, 0x2d, 0x70, 0x6f, 0x77, 0x65, 0x72,
++0x6f, 0x66, 0x66, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x72, 0x65, 0x62, 0x6f,
++0x6f, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xbb,
++0x00, 0x00, 0x77, 0x77, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xc1,
++0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xc8,
++0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x00, 0x1b,
++0x73, 0x79, 0x73, 0x63, 0x6f, 0x6e, 0x2d, 0x72, 0x65, 0x62, 0x6f, 0x6f, 0x74, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x73, 0x79, 0x73, 0x63, 0x6f, 0x6e, 0x40, 0x31,
++0x31, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
++0x00, 0x00, 0x00, 0x58, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x10,
++0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x11, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x1b,
++0x73, 0x79, 0x73, 0x63, 0x6f, 0x6e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
++0x63, 0x6c, 0x69, 0x6e, 0x74, 0x40, 0x31, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0xcf, 0x00, 0x00, 0x00, 0x02,
++0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x03,
++0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x1b,
++0x00, 0x00, 0x00, 0x1b, 0x73, 0x69, 0x66, 0x69, 0x76, 0x65, 0x2c, 0x63, 0x6c, 0x69, 0x6e, 0x74,
++0x30, 0x00, 0x72, 0x69, 0x73, 0x63, 0x76, 0x2c, 0x63, 0x6c, 0x69, 0x6e, 0x74, 0x30, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x09,
++0x23, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x2d, 0x63, 0x65, 0x6c, 0x6c, 0x73, 0x00, 0x23,
++0x73, 0x69, 0x7a, 0x65, 0x2d, 0x63, 0x65, 0x6c, 0x6c, 0x73, 0x00, 0x63, 0x6f, 0x6d, 0x70, 0x61,
++0x74, 0x69, 0x62, 0x6c, 0x65, 0x00, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x00, 0x62, 0x6f, 0x6f, 0x74,
++0x61, 0x72, 0x67, 0x73, 0x00, 0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x5f, 0x74, 0x79, 0x70, 0x65,
++0x00, 0x72, 0x65, 0x67, 0x00, 0x74, 0x69, 0x6d, 0x65, 0x62, 0x61, 0x73, 0x65, 0x2d, 0x66, 0x72,
++0x65, 0x71, 0x75, 0x65, 0x6e, 0x63, 0x79, 0x00, 0x70, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x00,
++0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x00, 0x72, 0x69, 0x73, 0x63, 0x76, 0x2c, 0x69, 0x73, 0x61,
++0x00, 0x6d, 0x6d, 0x75, 0x2d, 0x74, 0x79, 0x70, 0x65, 0x00, 0x23, 0x69, 0x6e, 0x74, 0x65, 0x72,
++0x72, 0x75, 0x70, 0x74, 0x2d, 0x63, 0x65, 0x6c, 0x6c, 0x73, 0x00, 0x69, 0x6e, 0x74, 0x65, 0x72,
++0x72, 0x75, 0x70, 0x74, 0x2d, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x6c, 0x65, 0x72, 0x00,
++0x63, 0x70, 0x75, 0x00, 0x72, 0x61, 0x6e, 0x67, 0x65, 0x73, 0x00, 0x63, 0x6c, 0x6f, 0x63, 0x6b,
++0x2d, 0x66, 0x72, 0x65, 0x71, 0x75, 0x65, 0x6e, 0x63, 0x79, 0x00, 0x76, 0x61, 0x6c, 0x75, 0x65,
++0x00, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x00, 0x72, 0x65, 0x67, 0x6d, 0x61, 0x70, 0x00, 0x69,
++0x6e, 0x74, 0x65, 0x72, 0x72, 0x75, 0x70, 0x74, 0x73, 0x2d, 0x65, 0x78, 0x74, 0x65, 0x6e, 0x64,
++0x65, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++};
+\ No newline at end of file
+diff --git a/clean-ios/Embedded/OperatorVM/mini-rv32ima.h b/clean-ios/Embedded/OperatorVM/mini-rv32ima.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b66e989c660fd38e5612614d4a63f5da8bd807cb
+--- /dev/null
++++ b/clean-ios/Embedded/OperatorVM/mini-rv32ima.h
+@@ -0,0 +1,548 @@
++// Copyright 2022 Charles Lohr, you may use this file or any portions herein under any of the BSD, MIT, or CC0 licenses.
++
++#ifndef _MINI_RV32IMAH_H
++#define _MINI_RV32IMAH_H
++
++/**
++    To use mini-rv32ima.h for the bare minimum, the following:
++
++	#define MINI_RV32_RAM_SIZE ram_amt
++	#define MINIRV32_IMPLEMENTATION
++
++	#include "mini-rv32ima.h"
++
++	Though, that's not _that_ interesting. You probably want I/O!
++
++
++	Notes:
++		* There is a dedicated CLNT at 0x10000000.
++		* There is free MMIO from there to 0x12000000.
++		* You can put things like a UART, or whatever there.
++		* Feel free to override any of the functionality with macros.
++*/
++
++#ifndef MINIRV32WARN
++	#define MINIRV32WARN( x... );
++#endif
++
++#ifndef MINIRV32_DECORATE
++	#define MINIRV32_DECORATE static
++#endif
++
++#ifndef MINIRV32_RAM_IMAGE_OFFSET
++	#define MINIRV32_RAM_IMAGE_OFFSET  0x80000000
++#endif
++
++#ifndef MINIRV32_MMIO_RANGE
++	#define MINIRV32_MMIO_RANGE(n)  (0x10000000 <= (n) && (n) < 0x12000000)
++#endif
++
++#ifndef MINIRV32_POSTEXEC
++	#define MINIRV32_POSTEXEC(...);
++#endif
++
++#ifndef MINIRV32_HANDLE_MEM_STORE_CONTROL
++	#define MINIRV32_HANDLE_MEM_STORE_CONTROL(...);
++#endif
++
++#ifndef MINIRV32_HANDLE_MEM_LOAD_CONTROL
++	#define MINIRV32_HANDLE_MEM_LOAD_CONTROL(...);
++#endif
++
++#ifndef MINIRV32_OTHERCSR_WRITE
++	#define MINIRV32_OTHERCSR_WRITE(...);
++#endif
++
++#ifndef MINIRV32_OTHERCSR_READ
++	#define MINIRV32_OTHERCSR_READ(...);
++#endif
++
++#ifndef MINIRV32_CUSTOM_MEMORY_BUS
++	#define MINIRV32_STORE4( ofs, val ) *(uint32_t*)(image + ofs) = val
++	#define MINIRV32_STORE2( ofs, val ) *(uint16_t*)(image + ofs) = val
++	#define MINIRV32_STORE1( ofs, val ) *(uint8_t*)(image + ofs) = val
++	#define MINIRV32_LOAD4( ofs ) *(uint32_t*)(image + ofs)
++	#define MINIRV32_LOAD2( ofs ) *(uint16_t*)(image + ofs)
++	#define MINIRV32_LOAD1( ofs ) *(uint8_t*)(image + ofs)
++	#define MINIRV32_LOAD2_SIGNED( ofs ) *(int16_t*)(image + ofs)
++	#define MINIRV32_LOAD1_SIGNED( ofs ) *(int8_t*)(image + ofs)
++#endif
++
++// As a note: We quouple-ify these, because in HLSL, we will be operating with
++// uint4's.  We are going to uint4 data to/from system RAM.
++//
++// We're going to try to keep the full processor state to 12 x uint4.
++struct MiniRV32IMAState
++{
++	uint32_t regs[32];
++
++	uint32_t pc;
++	uint32_t mstatus;
++	uint32_t cyclel;
++	uint32_t cycleh;
++
++	uint32_t timerl;
++	uint32_t timerh;
++	uint32_t timermatchl;
++	uint32_t timermatchh;
++
++	uint32_t mscratch;
++	uint32_t mtvec;
++	uint32_t mie;
++	uint32_t mip;
++
++	uint32_t mepc;
++	uint32_t mtval;
++	uint32_t mcause;
++
++	// Note: only a few bits are used.  (Machine = 3, User = 0)
++	// Bits 0..1 = privilege.
++	// Bit 2 = WFI (Wait for interrupt)
++	// Bit 3+ = Load/Store reservation LSBs.
++	uint32_t extraflags;
++};
++
++#ifndef MINIRV32_STEPPROTO
++MINIRV32_DECORATE int32_t MiniRV32IMAStep( struct MiniRV32IMAState * state, uint8_t * image, uint32_t vProcAddress, uint32_t elapsedUs, int count );
++#endif
++
++#ifdef MINIRV32_IMPLEMENTATION
++
++#ifndef MINIRV32_CUSTOM_INTERNALS
++#define CSR( x ) state->x
++#define SETCSR( x, val ) { state->x = val; }
++#define REG( x ) state->regs[x]
++#define REGSET( x, val ) { state->regs[x] = val; }
++#endif
++
++#ifndef MINIRV32_STEPPROTO
++MINIRV32_DECORATE int32_t MiniRV32IMAStep( struct MiniRV32IMAState * state, uint8_t * image, uint32_t vProcAddress, uint32_t elapsedUs, int count )
++#else
++MINIRV32_STEPPROTO
++#endif
++{
++	uint32_t new_timer = CSR( timerl ) + elapsedUs;
++	if( new_timer < CSR( timerl ) ) CSR( timerh )++;
++	CSR( timerl ) = new_timer;
++
++	// Handle Timer interrupt.
++	if( ( CSR( timerh ) > CSR( timermatchh ) || ( CSR( timerh ) == CSR( timermatchh ) && CSR( timerl ) > CSR( timermatchl ) ) ) && ( CSR( timermatchh ) || CSR( timermatchl ) ) )
++	{
++		CSR( extraflags ) &= ~4; // Clear WFI
++		CSR( mip ) |= 1<<7; //MTIP of MIP // https://stackoverflow.com/a/61916199/2926815  Fire interrupt.
++	}
++	else
++		CSR( mip ) &= ~(1<<7);
++
++	// If WFI, don't run processor.
++	if( CSR( extraflags ) & 4 )
++		return 1;
++
++	uint32_t trap = 0;
++	uint32_t rval = 0;
++	uint32_t pc = CSR( pc );
++	uint32_t cycle = CSR( cyclel );
++
++	if( ( CSR( mip ) & (1<<7) ) && ( CSR( mie ) & (1<<7) /*mtie*/ ) && ( CSR( mstatus ) & 0x8 /*mie*/) )
++	{
++		// Timer interrupt.
++		trap = 0x80000007;
++		pc -= 4;
++	}
++	else // No timer interrupt?  Execute a bunch of instructions.
++	for( int icount = 0; icount < count; icount++ )
++	{
++		uint32_t ir = 0;
++		rval = 0;
++		cycle++;
++		uint32_t ofs_pc = pc - MINIRV32_RAM_IMAGE_OFFSET;
++
++		if( ofs_pc >= MINI_RV32_RAM_SIZE )
++		{
++			trap = 1 + 1;  // Handle access violation on instruction read.
++			break;
++		}
++		else if( ofs_pc & 3 )
++		{
++			trap = 1 + 0;  //Handle PC-misaligned access
++			break;
++		}
++		else
++		{
++			ir = MINIRV32_LOAD4( ofs_pc );
++			uint32_t rdid = (ir >> 7) & 0x1f;
++
++			switch( ir & 0x7f )
++			{
++				case 0x37: // LUI (0b0110111)
++					rval = ( ir & 0xfffff000 );
++					break;
++				case 0x17: // AUIPC (0b0010111)
++					rval = pc + ( ir & 0xfffff000 );
++					break;
++				case 0x6F: // JAL (0b1101111)
++				{
++					int32_t reladdy = ((ir & 0x80000000)>>11) | ((ir & 0x7fe00000)>>20) | ((ir & 0x00100000)>>9) | ((ir&0x000ff000));
++					if( reladdy & 0x00100000 ) reladdy |= 0xffe00000; // Sign extension.
++					rval = pc + 4;
++					pc = pc + reladdy - 4;
++					break;
++				}
++				case 0x67: // JALR (0b1100111)
++				{
++					uint32_t imm = ir >> 20;
++					int32_t imm_se = imm | (( imm & 0x800 )?0xfffff000:0);
++					rval = pc + 4;
++					pc = ( (REG( (ir >> 15) & 0x1f ) + imm_se) & ~1) - 4;
++					break;
++				}
++				case 0x63: // Branch (0b1100011)
++				{
++					uint32_t immm4 = ((ir & 0xf00)>>7) | ((ir & 0x7e000000)>>20) | ((ir & 0x80) << 4) | ((ir >> 31)<<12);
++					if( immm4 & 0x1000 ) immm4 |= 0xffffe000;
++					int32_t rs1 = REG((ir >> 15) & 0x1f);
++					int32_t rs2 = REG((ir >> 20) & 0x1f);
++					immm4 = pc + immm4 - 4;
++					rdid = 0;
++					switch( ( ir >> 12 ) & 0x7 )
++					{
++						// BEQ, BNE, BLT, BGE, BLTU, BGEU
++						case 0: if( rs1 == rs2 ) pc = immm4; break;
++						case 1: if( rs1 != rs2 ) pc = immm4; break;
++						case 4: if( rs1 < rs2 ) pc = immm4; break;
++						case 5: if( rs1 >= rs2 ) pc = immm4; break; //BGE
++						case 6: if( (uint32_t)rs1 < (uint32_t)rs2 ) pc = immm4; break;   //BLTU
++						case 7: if( (uint32_t)rs1 >= (uint32_t)rs2 ) pc = immm4; break;  //BGEU
++						default: trap = (2+1);
++					}
++					break;
++				}
++				case 0x03: // Load (0b0000011)
++				{
++					uint32_t rs1 = REG((ir >> 15) & 0x1f);
++					uint32_t imm = ir >> 20;
++					int32_t imm_se = imm | (( imm & 0x800 )?0xfffff000:0);
++					uint32_t rsval = rs1 + imm_se;
++
++					rsval -= MINIRV32_RAM_IMAGE_OFFSET;
++					if( rsval >= MINI_RV32_RAM_SIZE-3 )
++					{
++						rsval += MINIRV32_RAM_IMAGE_OFFSET;
++						if( MINIRV32_MMIO_RANGE( rsval ) )  // UART, CLNT
++						{
++							MINIRV32_HANDLE_MEM_LOAD_CONTROL( rsval, rval );
++						}
++						else
++						{
++							trap = (5+1);
++							rval = rsval;
++						}
++					}
++					else
++					{
++						switch( ( ir >> 12 ) & 0x7 )
++						{
++							//LB, LH, LW, LBU, LHU
++							case 0: rval = MINIRV32_LOAD1_SIGNED( rsval ); break;
++							case 1: rval = MINIRV32_LOAD2_SIGNED( rsval ); break;
++							case 2: rval = MINIRV32_LOAD4( rsval ); break;
++							case 4: rval = MINIRV32_LOAD1( rsval ); break;
++							case 5: rval = MINIRV32_LOAD2( rsval ); break;
++							default: trap = (2+1);
++						}
++					}
++					break;
++				}
++				case 0x23: // Store 0b0100011
++				{
++					uint32_t rs1 = REG((ir >> 15) & 0x1f);
++					uint32_t rs2 = REG((ir >> 20) & 0x1f);
++					uint32_t addy = ( ( ir >> 7 ) & 0x1f ) | ( ( ir & 0xfe000000 ) >> 20 );
++					if( addy & 0x800 ) addy |= 0xfffff000;
++					addy += rs1 - MINIRV32_RAM_IMAGE_OFFSET;
++					rdid = 0;
++
++					if( addy >= MINI_RV32_RAM_SIZE-3 )
++					{
++						addy += MINIRV32_RAM_IMAGE_OFFSET;
++						if( MINIRV32_MMIO_RANGE( addy ) )
++						{
++							MINIRV32_HANDLE_MEM_STORE_CONTROL( addy, rs2 );
++						}
++						else
++						{
++							trap = (7+1); // Store access fault.
++							rval = addy;
++						}
++					}
++					else
++					{
++						switch( ( ir >> 12 ) & 0x7 )
++						{
++							//SB, SH, SW
++							case 0: MINIRV32_STORE1( addy, rs2 ); break;
++							case 1: MINIRV32_STORE2( addy, rs2 ); break;
++							case 2: MINIRV32_STORE4( addy, rs2 ); break;
++							default: trap = (2+1);
++						}
++					}
++					break;
++				}
++				case 0x13: // Op-immediate 0b0010011
++				case 0x33: // Op           0b0110011
++				{
++					uint32_t imm = ir >> 20;
++					imm = imm | (( imm & 0x800 )?0xfffff000:0);
++					uint32_t rs1 = REG((ir >> 15) & 0x1f);
++					uint32_t is_reg = !!( ir & 0x20 );
++					uint32_t rs2 = is_reg ? REG(imm & 0x1f) : imm;
++
++					if( is_reg && ( ir & 0x02000000 ) )
++					{
++						switch( (ir>>12)&7 ) //0x02000000 = RV32M
++						{
++							case 0: rval = rs1 * rs2; break; // MUL
++#ifndef CUSTOM_MULH // If compiling on a system that doesn't natively, or via libgcc support 64-bit math.
++							case 1: rval = ((int64_t)((int32_t)rs1) * (int64_t)((int32_t)rs2)) >> 32; break; // MULH
++							case 2: rval = ((int64_t)((int32_t)rs1) * (uint64_t)rs2) >> 32; break; // MULHSU
++							case 3: rval = ((uint64_t)rs1 * (uint64_t)rs2) >> 32; break; // MULHU
++#else
++							CUSTOM_MULH
++#endif
++							case 4: if( rs2 == 0 ) rval = -1; else rval = ((int32_t)rs1 == INT32_MIN && (int32_t)rs2 == -1) ? rs1 : ((int32_t)rs1 / (int32_t)rs2); break; // DIV
++							case 5: if( rs2 == 0 ) rval = 0xffffffff; else rval = rs1 / rs2; break; // DIVU
++							case 6: if( rs2 == 0 ) rval = rs1; else rval = ((int32_t)rs1 == INT32_MIN && (int32_t)rs2 == -1) ? 0 : ((uint32_t)((int32_t)rs1 % (int32_t)rs2)); break; // REM
++							case 7: if( rs2 == 0 ) rval = rs1; else rval = rs1 % rs2; break; // REMU
++						}
++					}
++					else
++					{
++						switch( (ir>>12)&7 ) // These could be either op-immediate or op commands.  Be careful.
++						{
++							case 0: rval = (is_reg && (ir & 0x40000000) ) ? ( rs1 - rs2 ) : ( rs1 + rs2 ); break; 
++							case 1: rval = rs1 << (rs2 & 0x1F); break;
++							case 2: rval = (int32_t)rs1 < (int32_t)rs2; break;
++							case 3: rval = rs1 < rs2; break;
++							case 4: rval = rs1 ^ rs2; break;
++							case 5: rval = (ir & 0x40000000 ) ? ( ((int32_t)rs1) >> (rs2 & 0x1F) ) : ( rs1 >> (rs2 & 0x1F) ); break;
++							case 6: rval = rs1 | rs2; break;
++							case 7: rval = rs1 & rs2; break;
++						}
++					}
++					break;
++				}
++				case 0x0f: // 0b0001111
++					rdid = 0;   // fencetype = (ir >> 12) & 0b111; We ignore fences in this impl.
++					break;
++				case 0x73: // Zifencei+Zicsr  (0b1110011)
++				{
++					uint32_t csrno = ir >> 20;
++					uint32_t microop = ( ir >> 12 ) & 0x7;
++					if( (microop & 3) ) // It's a Zicsr function.
++					{
++						int rs1imm = (ir >> 15) & 0x1f;
++						uint32_t rs1 = REG(rs1imm);
++						uint32_t writeval = rs1;
++
++						// https://raw.githubusercontent.com/riscv/virtual-memory/main/specs/663-Svpbmt.pdf
++						// Generally, support for Zicsr
++						switch( csrno )
++						{
++						case 0x340: rval = CSR( mscratch ); break;
++						case 0x305: rval = CSR( mtvec ); break;
++						case 0x304: rval = CSR( mie ); break;
++						case 0xC00: rval = cycle; break;
++						case 0x344: rval = CSR( mip ); break;
++						case 0x341: rval = CSR( mepc ); break;
++						case 0x300: rval = CSR( mstatus ); break; //mstatus
++						case 0x342: rval = CSR( mcause ); break;
++						case 0x343: rval = CSR( mtval ); break;
++						case 0xf11: rval = 0xff0ff0ff; break; //mvendorid
++						case 0x301: rval = 0x40401101; break; //misa (XLEN=32, IMA+X)
++						//case 0x3B0: rval = 0; break; //pmpaddr0
++						//case 0x3a0: rval = 0; break; //pmpcfg0
++						//case 0xf12: rval = 0x00000000; break; //marchid
++						//case 0xf13: rval = 0x00000000; break; //mimpid
++						//case 0xf14: rval = 0x00000000; break; //mhartid
++						default:
++							MINIRV32_OTHERCSR_READ( csrno, rval );
++							break;
++						}
++
++						switch( microop )
++						{
++							case 1: writeval = rs1; break;  			//CSRRW
++							case 2: writeval = rval | rs1; break;		//CSRRS
++							case 3: writeval = rval & ~rs1; break;		//CSRRC
++							case 5: writeval = rs1imm; break;			//CSRRWI
++							case 6: writeval = rval | rs1imm; break;	//CSRRSI
++							case 7: writeval = rval & ~rs1imm; break;	//CSRRCI
++						}
++
++						switch( csrno )
++						{
++						case 0x340: SETCSR( mscratch, writeval ); break;
++						case 0x305: SETCSR( mtvec, writeval ); break;
++						case 0x304: SETCSR( mie, writeval ); break;
++						case 0x344: SETCSR( mip, writeval ); break;
++						case 0x341: SETCSR( mepc, writeval ); break;
++						case 0x300: SETCSR( mstatus, writeval ); break; //mstatus
++						case 0x342: SETCSR( mcause, writeval ); break;
++						case 0x343: SETCSR( mtval, writeval ); break;
++						//case 0x3a0: break; //pmpcfg0
++						//case 0x3B0: break; //pmpaddr0
++						//case 0xf11: break; //mvendorid
++						//case 0xf12: break; //marchid
++						//case 0xf13: break; //mimpid
++						//case 0xf14: break; //mhartid
++						//case 0x301: break; //misa
++						default:
++							MINIRV32_OTHERCSR_WRITE( csrno, writeval );
++							break;
++						}
++					}
++					else if( microop == 0x0 ) // "SYSTEM" 0b000
++					{
++						rdid = 0;
++						if( ( ( csrno & 0xff ) == 0x02 ) )  // MRET
++						{
++							//https://raw.githubusercontent.com/riscv/virtual-memory/main/specs/663-Svpbmt.pdf
++							//Table 7.6. MRET then in mstatus/mstatush sets MPV=0, MPP=0, MIE=MPIE, and MPIE=1. La
++							// Should also update mstatus to reflect correct mode.
++							uint32_t startmstatus = CSR( mstatus );
++							uint32_t startextraflags = CSR( extraflags );
++							SETCSR( mstatus , (( startmstatus & 0x80) >> 4) | ((startextraflags&3) << 11) | 0x80 );
++							SETCSR( extraflags, (startextraflags & ~3) | ((startmstatus >> 11) & 3) );
++							pc = CSR( mepc ) -4;
++						} else {
++							switch (csrno) {
++							case 0:
++								trap = ( CSR( extraflags ) & 3) ? (11+1) : (8+1); // ECALL; 8 = "Environment call from U-mode"; 11 = "Environment call from M-mode"
++								break;
++							case 1:
++								trap = (3+1); break; // EBREAK 3 = "Breakpoint"
++							case 0x105: //WFI (Wait for interrupts)
++								CSR( mstatus ) |= 8;    //Enable interrupts
++								CSR( extraflags ) |= 4; //Infor environment we want to go to sleep.
++
++								if( CSR( cyclel ) > cycle ) CSR( cycleh )++;
++								SETCSR( cyclel, cycle );
++
++								MINIRV32_POSTEXEC( pc, ir, trap );
++
++								SETCSR( pc, pc + 4 );
++								return 1;
++							default:
++								trap = (2+1); break; // Illegal opcode.
++							}
++						}
++					}
++					else
++						trap = (2+1); 				// Note micrrop 0b100 == undefined.
++					break;
++				}
++				case 0x2f: // RV32A (0b00101111)
++				{
++					uint32_t rs1 = REG((ir >> 15) & 0x1f);
++					uint32_t rs2 = REG((ir >> 20) & 0x1f);
++					uint32_t irmid = ( ir>>27 ) & 0x1f;
++
++					rs1 -= MINIRV32_RAM_IMAGE_OFFSET;
++
++					// We don't implement load/store from UART or CLNT with RV32A here.
++
++					if( rs1 >= MINI_RV32_RAM_SIZE-3 )
++					{
++						trap = (7+1); //Store/AMO access fault
++						rval = rs1 + MINIRV32_RAM_IMAGE_OFFSET;
++					}
++					else
++					{
++						rval = MINIRV32_LOAD4( rs1 );
++
++						// Referenced a little bit of https://github.com/franzflasch/riscv_em/blob/master/src/core/core.c
++						uint32_t dowrite = 1;
++						switch( irmid )
++						{
++							case 2: //LR.W (0b00010)
++								dowrite = 0;
++								CSR( extraflags ) = (CSR( extraflags ) & 0x07) | (rs1<<3);
++								break;
++							case 3:  //SC.W (0b00011) (Make sure we have a slot, and, it's valid)
++								rval = ( CSR( extraflags ) >> 3 != ( rs1 & 0x1fffffff ) );  // Validate that our reservation slot is OK.
++								dowrite = !rval; // Only write if slot is valid.
++								break;
++							case 1: break; //AMOSWAP.W (0b00001)
++							case 0: rs2 += rval; break; //AMOADD.W (0b00000)
++							case 4: rs2 ^= rval; break; //AMOXOR.W (0b00100)
++							case 12: rs2 &= rval; break; //AMOAND.W (0b01100)
++							case 8: rs2 |= rval; break; //AMOOR.W (0b01000)
++							case 16: rs2 = ((int32_t)rs2<(int32_t)rval)?rs2:rval; break; //AMOMIN.W (0b10000)
++							case 20: rs2 = ((int32_t)rs2>(int32_t)rval)?rs2:rval; break; //AMOMAX.W (0b10100)
++							case 24: rs2 = (rs2<rval)?rs2:rval; break; //AMOMINU.W (0b11000)
++							case 28: rs2 = (rs2>rval)?rs2:rval; break; //AMOMAXU.W (0b11100)
++							default: trap = (2+1); dowrite = 0; break; //Not supported.
++						}
++						if( dowrite ) MINIRV32_STORE4( rs1, rs2 );
++					}
++					break;
++				}
++				default: trap = (2+1); // Fault: Invalid opcode.
++			}
++
++			// If there was a trap, do NOT allow register writeback.
++			if( trap ) {
++				SETCSR( pc, pc );
++				MINIRV32_POSTEXEC( pc, ir, trap );
++				break;
++			}
++
++			if( rdid )
++			{
++				REGSET( rdid, rval ); // Write back register.
++			}
++		}
++
++		MINIRV32_POSTEXEC( pc, ir, trap );
++
++		pc += 4;
++	}
++
++	// Handle traps and interrupts.
++	if( trap )
++	{
++		if( trap & 0x80000000 ) // If prefixed with 1 in MSB, it's an interrupt, not a trap.
++		{
++			SETCSR( mcause, trap );
++			SETCSR( mtval, 0 );
++			pc += 4; // PC needs to point to where the PC will return to.
++		}
++		else
++		{
++			SETCSR( mcause,  trap - 1 );
++			SETCSR( mtval, (trap > 5 && trap <= 8)? rval : pc );
++		}
++		SETCSR( mepc, pc ); //TRICKY: The kernel advances mepc automatically.
++		//CSR( mstatus ) & 8 = MIE, & 0x80 = MPIE
++		// On an interrupt, the system moves current MIE into MPIE
++		SETCSR( mstatus, (( CSR( mstatus ) & 0x08) << 4) | (( CSR( extraflags ) & 3 ) << 11) );
++		pc = (CSR( mtvec ) - 4);
++
++		// If trapping, always enter machine mode.
++		CSR( extraflags ) |= 3;
++
++		trap = 0;
++		pc += 4;
++	}
++
++	if( CSR( cyclel ) > cycle ) CSR( cycleh )++;
++	SETCSR( cyclel, cycle );
++	SETCSR( pc, pc );
++	return 0;
++}
++
++#endif
++
++#endif
++
++
+diff --git a/clean-ios/EmbeddedUITests/OperatorLinuxConsoleTests.swift b/clean-ios/EmbeddedUITests/OperatorLinuxConsoleTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..a5533c53d53d3591c86e944de9dda028576dec04
+--- /dev/null
++++ b/clean-ios/EmbeddedUITests/OperatorLinuxConsoleTests.swift
+@@ -0,0 +1,167 @@
++import XCTest
++import UIKit
++
++@MainActor
++final class OperatorLinuxConsoleTests: XCTestCase {
++    private lazy var app = XCUIApplication()
++    private var start: XCUIElement { app.buttons["operator-start"] }
++    private var command: XCUIElement { app.textFields["operator-command"] }
++    private var transcript: XCUIElement { app.staticTexts["operator-transcript"] }
++    private func finish() {
++        XCUIDevice.shared.orientation = .portrait
++        app.terminate()
++    }
++    private func awaitCondition(_ timeout: TimeInterval, _ condition: () -> Bool) {
++        let end = ProcessInfo.processInfo.systemUptime + timeout
++        while !condition() && ProcessInfo.processInfo.systemUptime < end {
++            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
++        }
++        XCTAssertTrue(condition())
++    }
++    private func shot(_ name: String) {
++        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
++        attachment.name = "OperatorTerminal-" + name; attachment.lifetime = .keepAlways
++        add(attachment)
++    }
++    // Exercise the real light-mode rendering rather than inspect a Swift color constant.
++    private func verifyVisibleLightOutput() {
++        let window = app.scrollViews["operator-transcript-window"]
++        reveal(window)
++        let captured = window.screenshot()
++        guard let cg = captured.image.cgImage, cg.width >= 100, cg.height >= 40 else {
++            XCTFail("Missing real visible transcript viewport"); return
++        }
++        let width = min(cg.width, 1024)
++        let height = min(cg.height, 600)
++        var bytes = [UInt8](repeating: 0, count: width * height * 4)
++        let drew = bytes.withUnsafeMutableBytes { buffer -> Bool in
++            guard let ctx = CGContext(data: buffer.baseAddress, width: width, height: height,
++                             bitsPerComponent: 8, bytesPerRow: width*4,
++                             space: CGColorSpaceCreateDeviceRGB(),
++                             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
++            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))); return true
++        }
++        XCTAssertTrue(drew); guard drew else { return }
++        var lightInk = 0, darkBackground = 0
++        for i in stride(from: 0, to: bytes.count, by: 4) {
++            let r = Int(bytes[i]), g = Int(bytes[i+1]), b = Int(bytes[i+2])
++            if r > 128 && g >= r + 16 && g >= b + 10 && b > r { lightInk += 1 }
++            if max(r, max(g,b)) < 32 { darkBackground += 1 }
++        }
++        XCTAssertGreaterThan(lightInk, 40, "Actual light-appearance pixels must resolve as light mint ink, not black-on-black, a system border or white page text")
++        XCTAssertGreaterThan(darkBackground, width*height/4, "Actual output viewport must remain predominantly dark")
++        let crop = XCTAttachment(screenshot: captured); crop.name = "OperatorTerminal-08-readable-light-transcript"
++        crop.lifetime = .keepAlways; add(crop)
++    }
++    private func see(_ s: String, _ timeout: TimeInterval = 45) {
++        let e = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@",s), object: transcript)
++        XCTAssertEqual(XCTWaiter.wait(for: [e], timeout: timeout), .completed, "Missing guest output: " + s)
++    }
++    private func reveal(_ element: XCUIElement) {
++        for i in 0..<12 where !element.isHittable {
++            let frame = element.frame
++            if element.exists && !frame.isEmpty {
++                if frame.midY < app.frame.midY { app.swipeDown() } else { app.swipeUp() }
++            } else if i < 6 { app.swipeUp() } else { app.swipeDown() }
++        }
++        XCTAssertTrue(element.waitForExistence(timeout: 8)); XCTAssertTrue(element.isHittable)
++    }
++    private func line(_ text: String) {
++        reveal(command); command.tap(); command.typeText(text+"\n")
++    }
++    private func enterConsole(allowance: TimeInterval = 720) {
++        continueAfterFailure = false
++        executionTimeAllowance = allowance
++        XCUIDevice.shared.orientation = .portrait
++        app.launch()
++        XCTAssertTrue(app.textViews["native-chat-composer"].waitForExistence(timeout: 200))
++        XCTAssertFalse(command.exists)
++        let runtime = app.buttons["native-chat-connection"]
++        if !runtime.isHittable { app.buttons["native-chat-navigation"].tap() }
++        XCTAssertTrue(runtime.waitForExistence(timeout: 10)); runtime.tap()
++        let link = app.buttons["operator-open"]; reveal(link); link.tap()
++        XCTAssertTrue(start.waitForExistence(timeout: 10)); XCTAssertFalse(command.exists)
++    }
++    @discardableResult
++    private func login() -> TimeInterval {
++        reveal(start)
++        let tappedAt = ProcessInfo.processInfo.systemUptime
++        start.tap(); see("buildroot login:", 100); line("root"); see("# ")
++        return tappedAt
++    }
++    private func audit() throws {
++        guard #available(iOS 17.0, *) else { XCTFail("Actual Apple accessibility audit required"); return }
++        try app.performAccessibilityAudit(for: [.textClipped, .sufficientElementDescription, .dynamicType])
++    }
++    func testOperatorOnlyLinuxShellInApp() throws {
++        defer { finish() }; enterConsole(); shot("01-opt-in"); login()
++        line("echo plain-result=$((131*37))"); see("plain-result=4847")
++        line("echo typed >/tmp/omh-note; echo bytes=$(cat /tmp/omh-note | wc -c)"); see("bytes=6")
++        line("test ! -e /opt/omh/mobile-runtime.mjs && echo separate-$((22+17))"); see("separate-39")
++        shot("02-real-shell"); verifyVisibleLightOutput()
++        let end = app.buttons["operator-end"]; reveal(end); end.tap()
++        XCTAssertFalse(command.exists); XCTAssertTrue(start.waitForExistence(timeout: 10))
++        XCTAssertFalse(transcript.label.contains("plain-result=4847"))
++        login()
++        line("test ! -e /tmp/omh-note && echo fresh-$((13+4))"); see("fresh-17")
++        shot("03-fresh-session")
++        reveal(end); end.tap()
++        try audit()
++        app.navigationBars.buttons.element(boundBy: 0).tap()
++        app.buttons["Done"].tap()
++        XCTAssertTrue(app.textViews["native-chat-composer"].waitForExistence(timeout: 10))
++        XCTAssertFalse(app.webViews.firstMatch.exists)
++    }
++    func testForegroundControlsRotationAndBackgroundDiscard() throws {
++        defer { finish() }; enterConsole(); login()
++        line("sh -c 'echo sleeping-$((10*7)); sleep 90'"); see("sleeping-70")
++        let interrupt = app.buttons["Interrupt foreground command"]
++        let eof = app.buttons["Send end of input"]
++        reveal(interrupt); interrupt.tap()
++        line("echo resumed-$((12+8))"); see("resumed-20", 20)
++        line("echo waiting-$((15+9)); read v; echo eof-$((95*2))"); see("waiting-24")
++        reveal(eof); eof.tap(); see("eof-190", 20)
++        line("echo volatile >/tmp/omh-active; echo marked-$((7*7))"); see("marked-49")
++        XCUIDevice.shared.orientation = .landscapeLeft
++        awaitCondition(12) { app.frame.width > app.frame.height }
++        line("cat /tmp/omh-active; echo rotated-$((6+7))"); see("rotated-13")
++        shot("04-landscape-controls")
++        XCUIDevice.shared.orientation = .portrait
++        XCUIDevice.shared.press(.home)
++        awaitCondition(12) {
++            let state = app.state
++            return state == .runningBackground || state == .runningBackgroundSuspended
++        }
++        app.activate()
++        XCTAssertTrue(start.waitForExistence(timeout: 20))
++        XCTAssertFalse(command.exists)
++        XCTAssertEqual(app.staticTexts["operator-status"].label,"Backgrounded. Guest memory discarded.")
++        XCTAssertFalse(transcript.label.contains("marked-49")); shot("05-background-discard")
++        login()
++        line("test ! -e /tmp/omh-active && echo discarded-$((3*3))"); see("discarded-9")
++        reveal(app.buttons["operator-end"]); app.buttons["operator-end"].tap()
++    }
++    // Run separately with the simulator's actual largest content-size setting.
++    func testLargestDynamicTypeAllowsRealConsoleControls() throws {
++        defer { finish() }; enterConsole(); try audit(); login()
++        line("echo large-text-$((2*7))"); see("large-text-14")
++        for e in [command,app.buttons["operator-send"],app.buttons["Interrupt foreground command"],
++                  app.buttons["Send end of input"],app.buttons["operator-end"]] {
++            reveal(e)
++            XCTAssertGreaterThanOrEqual(e.frame.width, 44)
++            XCTAssertGreaterThanOrEqual(e.frame.height, 44)
++        }
++        shot("06-largest-type-controls"); try audit()
++        app.buttons["operator-end"].tap()
++    }
++    // This is real elapsed time in the release app, not a shortened test timer.
++    func testActualTenMinuteWatchdogDisposesRunningGuest() {
++        defer { finish() }; enterConsole(allowance: 1020); let tappedAt = login(); line("echo timed-$((6*9))"); see("timed-54")
++        let status = app.staticTexts["operator-status"]
++        let ended = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label == %@", "Ten-minute session limit reached. Guest memory discarded."),object:status)
++        XCTAssertEqual(XCTWaiter.wait(for:[ended],timeout:625),.completed)
++        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - tappedAt, 600, "A shortened timer must not pass the ten-minute watchdog check")
++        XCTAssertTrue(start.exists); XCTAssertFalse(command.exists); XCTAssertFalse(transcript.label.contains("timed-54"))
++        shot("07-elapsed-limit")
++    }
++}
+diff --git a/clean-ios/OPERATOR-LINUX-TEST.md b/clean-ios/OPERATOR-LINUX-TEST.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..88b1698f4244c64581dce92495315c22804711f9
+--- /dev/null
++++ b/clean-ios/OPERATOR-LINUX-TEST.md
+@@ -0,0 +1,18 @@
++# Operator-only Linux console · private verification candidate
++
++In the embedded app, open **Harness settings → Operator terminal → Start temporary Linux console**. At the Buildroot login prompt type `root` (no password). The line editor sends printable ASCII and Return. Ctrl-C interrupts foreground work; Ctrl-D sends EOF. End session, navigating away, backgrounding or the ten-minute session cap disposes guest RAM. No key, terminal transcript, command history or guest file is persisted by the app.
++
++This is a second, genuinely interpreted, volatile RISC-V Linux computer with a simple serial line console, **not** a shell into the ARM64 Harness runtime, the iOS host, Termux, or external iSH. No networking device, shared folder, host system calls, package repository, RPC, model function, MCP tool, clipboard reader, downloaded program/JIT, or remote execution endpoint is exposed by the app. Guest stdout is a bounded inert ASCII transcript; there is no OSC link or pasteboard interpretation. This version does not offer package installation from the internet, persistent user files, full-screen terminal emulation, arbitrary shell commands from chat, or Unicode terminal rendering.
++
++## Private test inputs and redistribution hold
++
++- CPU interpreter and DTB: [cnlohr/mini-rv32ima, commit 84858f58cb41899705e2ff2d6ee3b2d5c0795bfe](https://github.com/cnlohr/mini-rv32ima/tree/84858f58cb41899705e2ff2d6ee3b2d5c0795bfe/mini-rv32ima), MIT license vendored in Embedded/OperatorVM. Upstream CPU header SHA-256 049b916d9ad628fbe9f67fd3401412c0100b0369efc93acdf81c0c0d51293dc1; DTB header 1ba7a0af834dfbd4e5c24260e33f05779feea897b8f963c84ac4c81a0ea03745. A separate wrapper implements only RAM, UART, timer and shutdown. There is never a JIT, socket, file syscall shim, or production Harness token in this VM.
++- Resource memory: 64 MiB RAM per active console; CPU slices of at most 32,768 guest instructions and timed actor yields; fixed-size input/output rings, 8 KiB visible history. This is add-on memory beyond the Harness app, and physical device thermal/memory behavior is not covered by the desktop proof.
++
++## Reproduction
++
++See operator-source/README.md to build a new guest and its corresponding source from pinned upstream inputs. The private demo binary is not included or used by this recipe.
++
++With the verified embedded guest manifest already materialized and frontend libraries built as for the expanded suite, generate `clean-ios/project-embedded.yml` with xcodegen, then run `OpenMindEmbeddedUITests/OperatorLinuxConsoleTests/testOperatorOnlyLinuxShellInApp` on one iPhone and one iPad simulator. This is additional coverage, not a substitute for the original 22/22 suite. Keep return-to-Harness, opt-in, edit/send, restart, termination, largest Dynamic Type, portrait/landscape, VoiceOver control labels, foreground interruption and background discard in the release checks. Manually verify actual touch/VoiceOver and thermal behavior on hardware before a public beta. Do not attach real user files, credentials or commands.
++
++The proof image is intentionally not checked in. Use only the SSH-/network-free local keyboard flow; sending an operator command from a provider, model response, URL or MCP call is not supported.
+diff --git a/clean-ios/operator-source/Config.in b/clean-ios/operator-source/Config.in
+new file mode 100644
+index 0000000000000000000000000000000000000000..823ee6c6232ee87cf1ea25aa2dbd0f912a4fcdeb
+--- /dev/null
++++ b/clean-ios/operator-source/Config.in
+@@ -0,0 +1,9 @@
++# Buildroot 2026.08 selects BR2_SOFT_FLOAT for specific older architectures
++# but not RV32IMA/ILP32. Without it uClibc enables fenv's unsupported FP
++# instructions. Select its standard software-float path on this board only.
++config BR2_OMH_OPERATOR_RV32IMA_SOFT_FLOAT
++	bool
++	depends on BR2_riscv && BR2_RISCV_32 && BR2_RISCV_ABI_ILP32
++	depends on !BR2_RISCV_ISA_RVF && !BR2_RISCV_ISA_RVD
++	default y
++	select BR2_SOFT_FLOAT
+diff --git a/clean-ios/operator-source/README.md b/clean-ios/operator-source/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..11db8143b68a9e5720f20687c53d55a12d3adcf0
+--- /dev/null
++++ b/clean-ios/operator-source/README.md
+@@ -0,0 +1,13 @@
++# Build the offline Apple operator guest from source
++
++This configuration targets RV32IMA/ILP32, Linux NOMMU M-mode and Buildroot's native BusyBox + uClibc userland. Its RAM-backed root is compiled into the kernel. No host calls, network driver, block device or package-server transport are attached by the VM. The VM's CPU code/DTB is from CNLohr's mini-rv32ima (MIT license next to the headers); Linux/BusyBox and the rest of the image have their **own** licenses.
++
++Origin: Buildroot 2026.08.3 at `28a9639599778b052b72ac15045f42f96d917743`. The board's official `board/qemu/patches/linux/linux.hash` pins kernel 6.18.7 SHA-256 `b726a4d15cf9ae06219b56d87820776e34d89fbc137e55fb54a9b9c3015b8f1e`. The board and defconfig are independent of the demo image. No prebuilt third-party Linux binary or network image is used in the app/release path.
++
++On a clean Linux Buildroot build host (standard toolchain utilities incl. rsync, make, gcc/g++, gawk/parsers, cpio, bc, unzip, file and compression tools), clone the exact Buildroot revision and run `bash clean-ios/operator-source/build.sh /abs/buildroot /abs/empty-output`. For a fast config-only preflight, set `OMH_CONFIG_ONLY=1`. The full build checks resolved configuration, legal manifests, creates the image, boots it in the app's own VM core, tests its real shell, and emits `build/omh-operator-linux.img`, its Swift compile-time hash pin, corresponding-source archive and checksums. Two independent builds must match before reproducibility is claimed; legal manifests and any warnings must actually be reviewed before public distribution.
++
++Import both files from the **same** independently verified build, putting `omh-operator-linux.img` in the repo's build/ directory and `OperatorLinuxImagePin.swift` beside the app's Embedded sources. The target deliberately does not compile without an explicit reviewed image pin. Run the original full Apple matrix plus the user-operated terminal test on both simulator families. Do not substitute other service, fixtures, older test evidence or a download at runtime.
++
++The source recipe is a release candidate, not evidence that this kernel has booted or that Apple has approved it. The prior demonstration against the upstream 6.1.14 binary remains private proof of the new VM core only.
++
++The operator guest is RV32IMA and has no F/D floating-point unit. Its board explicitly selects Buildroot's standard software-floating-point toolchain path and requires the actual configured uClibc binary interface before compiling: floats supported in software, no hardware FPU and no hardware floating-point environment instructions. Never enable the RISC-V F extension to make the build pass on this interpreter.
+diff --git a/clean-ios/operator-source/build.sh b/clean-ios/operator-source/build.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d5ea5f315af1d87950b1065361458d958a68907
+--- /dev/null
++++ b/clean-ios/operator-source/build.sh
+@@ -0,0 +1,56 @@
++#!/usr/bin/env bash
++# Run in an empty private build directory on Linux. No release publishing.
++set -euo pipefail
++repo="$(cd "$(dirname "$0")/../.." && pwd)"
++cfg="$repo/clean-ios/operator-source"
++br="$(cd "${1:?usage: build.sh BUILDROOT_CHECKOUT EMPTY_BUILD_ROOT}" && pwd)"
++mkdir -p "${2:?missing isolated build directory}"
++work="$(cd "$2" && pwd)"
++test -z "$(ls -A "$work")"
++pin=28a9639599778b052b72ac15045f42f96d917743
++test "$(git -C "$br" rev-parse HEAD)" = "$pin"
++test -z "$(git -C "$br" status --porcelain --untracked-files=normal)"
++export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1704067200 KBUILD_BUILD_USER=omh KBUILD_BUILD_HOST=builder
++mk=(make -C "$br" "O=$work/out" "BR2_EXTERNAL=$cfg")
++"${mk[@]}" "BR2_DEFCONFIG=$cfg/omh_defconfig" defconfig
++for setting in BR2_SOFT_FLOAT BR2_OMH_OPERATOR_RV32IMA_SOFT_FLOAT BR2_REPRODUCIBLE BR2_DOWNLOAD_FORCE_CHECK_HASHES BR2_BINFMT_FLAT BR2_TARGET_ROOTFS_INITRAMFS BR2_RISCV_ISA_RVA; do grep -qx "$setting=y" "$work/out/.config"; done
++grep -qx '# BR2_RISCV_USE_MMU is not set' "$work/out/.config"
++test "${OMH_CONFIG_ONLY:-0}" = 0 || exit 0
++"${mk[@]}" -j"${JOBS:-2}"
++"${mk[@]}" legal-info
++legal="$work/out/legal-info"
++out="$work/candidate"
++mkdir -p "$out/source" "$out/build"
++test -s "$legal/manifest.csv"; test -s "$legal/host-manifest.csv"
++test -d "$legal/licenses"; test -d "$legal/sources"
++test -s "$work/out/images/Image"
++test -z "$(git -C "$br" status --porcelain --untracked-files=normal)"
++python3 - "$legal/manifest.csv" <<'VERIFYMANIFEST'
++import csv,sys
++with open(sys.argv[1], newline="") as f:
++    rows={r["PACKAGE"]:r for r in csv.DictReader(f)}
++for key in ("linux","busybox","uclibc"):
++    row=rows[key]
++    if any(not row[x] or row[x].lower() in {"unknown","not saved","not available"} for x in ("LICENSE","LICENSE FILES","SOURCE ARCHIVE")):
++        raise SystemExit("Missing license/source information for "+key)
++VERIFYMANIFEST
++# Buildroot's legal-info tree excludes Buildroot itself. Include the exact
++# build system and project config plus recipes, third-party code and licenses.
++cp -a "$legal" "$out/source/legal-info"
++git -C "$br" archive --format=tar --prefix=buildroot/ "$pin" | gzip -n >"$out/source/buildroot.tar.gz"
++cp -a "$cfg" "$out/source/omh-config"
++cp -a "$repo/clean-ios/Embedded/OperatorVM" "$out/source/emulator"
++cp "$work/out/.config" "$out/source/config.resolved"
++cp "$work/out/build/linux-6.18.7/.config" "$out/source/linux.resolved"
++grep -qx '# CONFIG_NET is not set' "$out/source/linux.resolved"
++grep -qx '# CONFIG_MMU is not set' "$out/source/linux.resolved"
++grep -qx '# CONFIG_RISCV_ISA_C is not set' "$out/source/linux.resolved"
++cp "$work/out/images/Image" "$out/build/omh-operator-linux.img"
++cp "$legal/README" "$out/source/BUILDROOT-LEGAL-README"
++img="$out/build/omh-operator-linux.img"
++sha="$(sha256sum "$img" | cut -d' ' -f1)"
++python3 "$repo/clean-ios/scripts/operator-core-test.py" --expected-sha "$sha" "$img"
++python3 "$cfg/make-pin.py" "$img" "$out/build/OperatorLinuxImagePin.swift"
++tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -C "$out" -cf - source | gzip -n >"$out/omh-operator-corresponding-source.tar.gz"
++(cd "$out" && sha256sum build/* omh-operator-corresponding-source.tar.gz >SHA256SUMS && sha256sum -c SHA256SUMS)
++echo 'Candidate and corresponding source ready for independent review. No redistribution or beta approval implied.'
+diff --git a/clean-ios/operator-source/external.desc b/clean-ios/operator-source/external.desc
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe4eb5c4b3299273adf4c221952d53290f4bd82d
+--- /dev/null
++++ b/clean-ios/operator-source/external.desc
+@@ -0,0 +1,2 @@
++name: OMH
++desc: OMH isolated operator console, RV32IMA NOMMU
+diff --git a/clean-ios/operator-source/external.mk b/clean-ios/operator-source/external.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d717d3afc6625ac12321f207a89304adf920e03
+--- /dev/null
++++ b/clean-ios/operator-source/external.mk
+@@ -0,0 +1,11 @@
++# Refuse to build the C library if it selected hardware floating point or
++# floating-point CSR instructions unavailable on this RV32IMA machine.
++ifeq ($(BR2_OMH_OPERATOR_RV32IMA_SOFT_FLOAT),y)
++define OMH_REQUIRE_CONFIGURED_RV32_SOFT_FLOAT
++	grep -qx 'UCLIBC_HAS_FLOATS=y' $(@D)/.config
++	grep -qx 'UCLIBC_HAS_SOFT_FLOAT=y' $(@D)/.config
++	grep -qx '# UCLIBC_HAS_FPU is not set' $(@D)/.config
++	grep -qx '# UCLIBC_HAS_FENV is not set' $(@D)/.config
++endef
++UCLIBC_POST_CONFIGURE_HOOKS += OMH_REQUIRE_CONFIGURED_RV32_SOFT_FLOAT
++endif
+diff --git a/clean-ios/operator-source/linux.config b/clean-ios/operator-source/linux.config
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8a3b78466b2ec4d723039be60f4499bdcb71978
+--- /dev/null
++++ b/clean-ios/operator-source/linux.config
+@@ -0,0 +1,33 @@
++CONFIG_BLK_DEV_INITRD=y
++CONFIG_NONPORTABLE=y
++CONFIG_ARCH_RV32I=y
++# CONFIG_MMU is not set
++CONFIG_RISCV_M_MODE=y
++# CONFIG_SMP is not set
++# CONFIG_RISCV_ISA_C is not set
++# CONFIG_FPU is not set
++CONFIG_RISCV_ISA_FALLBACK=y
++CONFIG_PHYS_RAM_BASE_FIXED=y
++CONFIG_PHYS_RAM_BASE=0x80000000
++CONFIG_BINFMT_FLAT=y
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++CONFIG_TMPFS=y
++CONFIG_PROC_FS=y
++CONFIG_SYSFS=y
++CONFIG_SERIAL_8250=y
++CONFIG_SERIAL_8250_CONSOLE=y
++CONFIG_SERIAL_8250_16550A_VARIANTS=y
++CONFIG_SERIAL_8250_NR_UARTS=1
++CONFIG_SERIAL_8250_RUNTIME_UARTS=1
++CONFIG_SERIAL_OF_PLATFORM=y
++CONFIG_SERIAL_EARLYCON=y
++CONFIG_RISCV_INTC=y
++CONFIG_CLINT_TIMER=y
++CONFIG_PRINTK_TIME=y
++CONFIG_EXPERT=y
++# CONFIG_NET is not set
++# CONFIG_MODULES is not set
++# CONFIG_SWAP is not set
++# CONFIG_DEBUG_INFO is not set
++CONFIG_CMDLINE="rw earlycon=uart8250,mmio,0x10000000,1000000 console=ttyS0"
+diff --git a/clean-ios/operator-source/make-pin.py b/clean-ios/operator-source/make-pin.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fe0de00bbc0254834ccc0c66126f296bf2d6507
+--- /dev/null
++++ b/clean-ios/operator-source/make-pin.py
+@@ -0,0 +1,7 @@
++"""Generate compiled resource pin for this attested build, never at app runtime."""
++import argparse,hashlib,pathlib
++p=argparse.ArgumentParser(); p.add_argument("image",type=pathlib.Path);p.add_argument("dest",type=pathlib.Path);a=p.parse_args()
++image=a.image.read_bytes(); size=len(image); sha=hashlib.sha256(image).hexdigest()
++if not (262144<=size<=24*1024*1024):raise ValueError("unexpected image size")
++if sha=="5f596134705d5aa8e7c8c406695a560d08faaff4a86bc715659e53cbebba6c7e":raise ValueError("private upstream demo image forbidden")
++a.dest.write_text("// Generated from the verified resource, not from app/user input.\nenum OperatorLinuxImagePin {\n    static let size = %d\n    static let sha = \"%s\"\n}\n"%(size,sha))
+diff --git a/clean-ios/operator-source/omh_defconfig b/clean-ios/operator-source/omh_defconfig
+new file mode 100644
+index 0000000000000000000000000000000000000000..65ac84e0f17f2c978e2659a092f20432c1796fff
+--- /dev/null
++++ b/clean-ios/operator-source/omh_defconfig
+@@ -0,0 +1,27 @@
++BR2_riscv=y
++BR2_riscv_custom=y
++BR2_RISCV_ISA_RVM=y
++BR2_RISCV_ISA_RVA=y
++BR2_RISCV_32=y
++# BR2_RISCV_USE_MMU is not set
++BR2_RISCV_ABI_ILP32=y
++BR2_BINFMT_FLAT=y
++BR2_STATIC_LIBS=y
++BR2_TOOLCHAIN_BUILDROOT_UCLIBC=y
++BR2_UCLIBC_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_OMH_PATH)/uclibc-softfloat.fragment"
++BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_18=y
++BR2_GLOBAL_PATCH_DIR="board/qemu/patches"
++BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
++BR2_REPRODUCIBLE=y
++BR2_SYSTEM_DHCP=""
++BR2_TARGET_GENERIC_HOSTNAME="buildroot"
++BR2_TARGET_GENERIC_ISSUE="OpenMind operator-only Linux"
++BR2_TARGET_GENERIC_GETTY_PORT="console"
++BR2_LINUX_KERNEL=y
++BR2_LINUX_KERNEL_CUSTOM_VERSION=y
++BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.18.7"
++BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
++BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_OMH_PATH)/linux.config"
++BR2_TARGET_ROOTFS_INITRAMFS=y
++# BR2_TARGET_ROOTFS_TAR is not set
++# BR2_PACKAGE_IFUPDOWN_SCRIPTS is not set
+diff --git a/clean-ios/operator-source/uclibc-softfloat.fragment b/clean-ios/operator-source/uclibc-softfloat.fragment
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c973b803b0ed82535b0d68be750f84b7665e97f
+--- /dev/null
++++ b/clean-ios/operator-source/uclibc-softfloat.fragment
+@@ -0,0 +1,3 @@
++UCLIBC_HAS_FLOATS=y
++# UCLIBC_HAS_FPU is not set
++# UCLIBC_HAS_FENV is not set
+diff --git a/clean-ios/project-embedded.yml b/clean-ios/project-embedded.yml
+index 6f702e4bf0e1ebf58d25fca3a4404f8fe156472f..97bb8f3ad934f8fab8f600a74cc89e3260d985b9 100644
+--- a/clean-ios/project-embedded.yml
++++ b/clean-ios/project-embedded.yml
+@@ -12,8 +12,12 @@ targets:
+     sources:
+       - path: App
+       - path: Embedded
+-        excludes: [Info.plist]
++        excludes: [Info.plist, OperatorVM/OMHOperatorVM.c]
++      - path: Embedded/OperatorVM/OMHOperatorVM.c
++        compilerFlags: "-fwrapv"
+       - path: ../ish-arm64/tools/fakefs.c
++      - path: ../build/omh-operator-linux.img
++        buildPhase: resources
+       - path: ../build/omh-mobile-root.tar.gz
+         buildPhase: resources
+       - path: ../build/omh-mobile-root.tar.gz.sha256
+diff --git a/clean-ios/scripts/operator-core-test.py b/clean-ios/scripts/operator-core-test.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a24697df37096dd941383ace5ebd69f229fc1e87
+--- /dev/null
++++ b/clean-ios/scripts/operator-core-test.py
+@@ -0,0 +1,42 @@
++"""Run the app's C VM itself, boot Linux, enter genuine keyboard commands and prove isolation."""
++import argparse, ctypes as C, hashlib, pathlib, subprocess, tempfile, time
++p=argparse.ArgumentParser(); p.add_argument("image",type=pathlib.Path);p.add_argument("--expected-sha",required=True); a=p.parse_args()
++root=pathlib.Path(__file__).resolve().parents[1]; data=a.image.read_bytes()
++assert hashlib.sha256(data).hexdigest()==a.expected_sha
++with tempfile.TemporaryDirectory() as temp:
++    so=pathlib.Path(temp)/"vm.so"
++    subprocess.run(["cc","-std=c11","-fwrapv","-O2","-fPIC","-shared",str(root/"Embedded/OperatorVM/OMHOperatorVM.c"),"-o",str(so)],check=True)
++    lib=C.CDLL(str(so)); vp=C.c_void_p; sz=C.c_size_t
++    for n,rest,args in (("new",vp,[vp,sz]),("free",None,[vp]),("step",C.c_int,[vp,C.c_uint32]),("send",C.c_int,[vp,vp,sz]),("receive",sz,[vp,vp,sz])):
++        f=getattr(lib,"omh_console_"+n); f.restype=rest;f.argtypes=args
++    assert not lib.omh_console_new(data,1)
++    def boot():
++        vm=lib.omh_console_new(data,len(data)); assert vm
++        return vm
++    def until(vm,needle,seconds=45):
++        output=b""; buf=C.create_string_buffer(32768); start=last=time.monotonic()
++        while time.monotonic()-start<seconds:
++            now=time.monotonic(); r=lib.omh_console_step(vm,int((now-last)*1e6)); last=now
++            count=lib.omh_console_receive(vm,buf,len(buf)); output=(output+buf.raw[:count])[-48000:]
++            if needle in output:return output
++            if r==1:time.sleep(.0005)
++            assert r!=2,output[-512:]
++        raise AssertionError(("terminal timeout",output[-3500:]))
++    def typekeys(vm,s):
++        assert lib.omh_console_send(vm,s,len(s))==1
++    vm=boot()
++    try:
++        until(vm,b"buildroot login: "); typekeys(vm,b"root\r"); until(vm,b"# "); assert lib.omh_console_send(vm,b"x"*2049,2049)==0
++        typekeys(vm,b"echo result=$((137*19))\r"); until(vm,b"result=2603")
++        typekeys(vm,b"uname -m\r"); until(vm,b"riscv32")
++        typekeys(vm,b"echo marker >/tmp/omh-check; cat /tmp/omh-check | wc -c\r"); until(vm,b"7\r")
++        typekeys(vm,b"test ! -e /opt/omh/mobile-runtime.mjs && test ! -d /Library && echo isolated-$((11*9))\r"); until(vm,b"isolated-99")
++        typekeys(vm,b"cat /proc/net/dev; echo net-$((3*7))\r")
++        out=until(vm,b"net-21"); assert not any(n in out for n in [b"eth0:",b"wlan0:",b"en0:"])
++        typekeys(vm,b"sh -c 'echo sleeping-$((9*9)); sleep 90'\r"); until(vm,b"sleeping-81"); typekeys(vm,b"\x03"); until(vm,b"# ",8);typekeys(vm,b"echo interrupt-$((4+5))\r"); until(vm,b"interrupt-9",8)
++    finally:lib.omh_console_free(vm)
++    other=boot()
++    try:
++        until(other,b"buildroot login: ");typekeys(other,b"root\r");until(other,b"# ");typekeys(other,b"test ! -e /tmp/omh-check && echo fresh-$((3*4))\r");until(other,b"fresh-12")
++    finally:lib.omh_console_free(other)
++    print("PASS: actual Linux boot and shell; arithmetic, ISA, pipe and ephemeral file; isolated filesystem and no Ethernet/Wi-Fi; Ctrl-C, fresh session, bounded input")
