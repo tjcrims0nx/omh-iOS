@@ -315,22 +315,23 @@ final class WorkspaceTests: XCTestCase {
 
     private func assertVisualParity(in web: XCUIElement, fields: [String], animationField: String,
                                     motion: String? = nil) -> String {
-        let probe = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Visual parity: ")).firstMatch
-        XCTAssertTrue(probe.waitForExistence(timeout: 10), "The visual probe did not start")
-        let reportedMotion = probe.label.contains("motion=reduced") ? "static" : "animated"
-        let expectedMotion = motion ?? reportedMotion
+        let expectedMotion = motion ?? (UIAccessibility.isReduceMotionEnabled ? "static" : "animated")
         let expectedFields = fields + [animationField + "=" + expectedMotion,
                                        expectedMotion == "static" ? "motion=reduced" : "motion=full"]
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
-        var label = ""
-        repeat {
-            label = probe.label
-            let status = label.replacingOccurrences(of: "Visual parity: ", with: "").components(separatedBy: "; ")
-            if expectedFields.allSatisfy(status.contains) { return expectedMotion }
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        attachOpenUI(web)
-        XCTFail("Expected \(expectedFields.joined(separator: ", ")); observed \(label)")
+        let prefix = "Visual parity: "
+        let fieldPredicates = expectedFields.map { field in
+            NSPredicate(format: "label BEGINSWITH %@ OR label CONTAINS %@ OR label ENDSWITH %@",
+                        prefix + field + "; ", "; " + field + "; ", "; " + field)
+        }
+        let condition = NSCompoundPredicate(andPredicateWithSubpredicates:
+            [NSPredicate(format: "label BEGINSWITH %@", prefix)] + fieldPredicates)
+        // Evaluate all exact tokens together in each AX snapshot. Reading
+        // .label from a matched element re-resolves its changing identity.
+        let probe = web.staticTexts.matching(condition).firstMatch
+        if !probe.waitForExistence(timeout: 10) {
+            capture("visual-parity-\(animationField)-failure")
+            XCTFail("Expected one visual probe with \(expectedFields.joined(separator: ", "))")
+        }
         return expectedMotion
     }
 

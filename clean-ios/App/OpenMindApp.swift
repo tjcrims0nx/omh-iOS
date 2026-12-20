@@ -698,12 +698,14 @@ private struct Dashboard: UIViewRepresentable {
             if p.authenticationMethod == NSURLAuthenticationMethodServerTrust {
                 completionHandler(.performDefaultHandling, nil); return
             }
-            guard p.authenticationMethod == NSURLAuthenticationMethodHTTPBasic,
+            guard p.authenticationMethod == NSURLAuthenticationMethodHTTPBasic, !p.isProxy(),
                   p.protocol == "https", normalizedHost(p.host) == normalizedHost(runtime.url.host),
                   p.port == runtime.port, p.realm == "OpenMind Harness", challenge.previousFailureCount == 0 else {
                 completionHandler(.cancelAuthenticationChallenge, nil); return
             }
-            completionHandler(.useCredential, URLCredential(user: "omh", password: runtime.token, persistence: .none))
+            // Reuse Basic only in this WebView's private, nonpersistent store.
+            // Otherwise a cold /api/state request can block for a second UI-process challenge.
+            completionHandler(.useCredential, URLCredential(user: "omh", password: runtime.token, persistence: .forSession))
         }
         func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
             guard opening, let navigation, initialNavigation === navigation, runtime.accepts(view.url) else { return }

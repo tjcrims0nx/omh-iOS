@@ -40,9 +40,23 @@ await writeFile(join(dir, 'evidence.sha256'), createHash('sha256').update(await 
 const evidence = await connectEvidence({executable: process.execPath, python, database, server: join(bridge, 'evidence/server.mjs')});
 const {server: dashboard} = await startDashboardServer(join(dir, 'harness-state'), {port: 0, workspace: dir, chatEnv: {}});
 const companion = makeCompanion({...tls, token: runtimeToken, upstreamPort: dashboard.address().port});
+let stateRequestSequence = 0;
 companion.on('request', (req, res) => {
+ if (req.url === '/api/state') {
+   const sequence = ++stateRequestSequence;
+   const started = performance.now();
+   // Fixed-route fixture diagnostics only; never log a header value or response body.
+   const logState = (phase, extra = {}) => console.log('Runtime state:', JSON.stringify({
+     sequence, at: new Date().toISOString(), phase, elapsedMs: Math.round(performance.now() - started), ...extra,
+   }));
+   logState('received', {authorizationPresent: Boolean(req.headers.authorization)});
+   res.once('finish', () => logState('finished', {status: res.statusCode}));
+   res.once('close', () => {
+     if (!res.writableFinished) logState('closedBeforeFinish');
+   });
+ }
  res.on('finish', () => {
-    if (['/', '/api/chat', '/api/state'].includes(req.url)) console.log('Runtime HTTP:', req.url, res.statusCode);
+    if (['/', '/api/chat'].includes(req.url)) console.log('Runtime HTTP:', req.url, res.statusCode);
     if (res.statusCode === 200 && (req.url === '/api/chat' || req.url === '/api/state' || req.url.startsWith('/assets/'))) {
       void record({kind: 'openui', route: req.url.startsWith('/assets/') ? '/assets' : req.url}).catch(error => { console.error(error); process.exitCode = 1; });
     }

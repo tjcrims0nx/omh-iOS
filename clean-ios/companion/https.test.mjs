@@ -38,6 +38,14 @@ test('real pinned Harness behind the mobile TLS companion',async t=>{
  await t.test('401 without valid credentials',async()=>{
   assert.equal((await call('/',{auth:null})).status,401);
   assert.equal((await call('/',{auth:'Basic invalid'})).status,401);
+  for (const auth of [null, 'Basic '+Buffer.from('omh:'+randomBytes(32).toString('base64url')).toString('base64')]) {
+   const state = await call('/api/state',{auth});
+   assert.equal(state.status,401);
+   assert.match(state.headers['www-authenticate'],/^Basic realm="OpenMind Harness"/);
+   assert.equal(state.headers['set-cookie'],undefined);
+   assert.equal(state.headers.location,undefined);
+   assert.equal(state.body,'');
+  }
  });
  await t.test('serves the exact canonical OpenUI and a real API session over trusted TLS',async()=>{
   const page=await call('/');assert.equal(page.status,200);
@@ -45,7 +53,11 @@ test('real pinned Harness behind the mobile TLS companion',async t=>{
   const asset=page.body.match(/src="(\/assets\/[^"]+)"/)?.[1];
   assert.ok(asset);assert.equal((await call(asset)).status,200);
   assert.ok(JSON.parse((await call('/api/session')).body).csrf);
-  assert.equal((await call('/api/state')).status,200);
+  const state=await call('/api/state');
+  assert.equal(state.status,200);
+  assert.equal(state.headers['set-cookie'],undefined);
+  assert.equal(state.headers.location,undefined);
+  assert.ok(Array.isArray(JSON.parse(state.body).workspaces));
   assert.equal((await call('/api/chat')).status,200);
  });
  await t.test('rejects cross-origin, missing CSRF and privileged desktop writes',async()=>{
