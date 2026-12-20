@@ -11,11 +11,11 @@ env:
   EMBEDDED_BASE_SHA: '8cc285b3ffead598baae3f8536141b80ce4174c8'
   EMBEDDED_PROOF_PARENT: '2f1d3132359c33447e704b492b14cfc6b182797a'
   EMBEDDED_PARENT_APP_TREE: '92631da4a4c2ae57c95d0746a30e5c772373875c'
-  EMBEDDED_APP_TREE: '3433bbcf49188f627ec58c9874377b4d4e5a87b0'
-  EMBEDDED_CLEAN_TREE: '8197576acb052c028644e06fb45ae3a478df0f58'
+  EMBEDDED_APP_TREE: '8e9fa424f627304828946f4deb1de0d525c6aa2d'
+  EMBEDDED_CLEAN_TREE: '86bbc168ad3e12a04c16bd1e91f20beb12b766ec'
   EMBEDDED_PARENT_OVERLAY_SHA256: 'fa5db410178ffcf866d649701f1ec029d4284173ec37f57be363cbf03e4daed7'
-  EMBEDDED_DELTA_SHA256: '06d3a69ef5dbfeae1acc80bf1bf03f5a4ff8201ac625ad014b96fecc4d531ad6'
-  EMBEDDED_RUNTIME_SHA256: 'e0ca10ebb31a9f8f7fe9b607250e31daa0b0e8e6747516f2b075f4da8bac8a8c'
+  EMBEDDED_DELTA_SHA256: '5d7275792f9bb1e8add22aedac635fe9aa170ee3f0e5b9d47c68433f77fea95e'
+  EMBEDDED_RUNTIME_SHA256: '9a9924b2f69aa885225c4bd431c9fa45f0981eea6cb7e048832fd1532f37e423'
 
 jobs:
   guest-image:
@@ -82,6 +82,7 @@ jobs:
           bash clean-ios/scripts/build-local-runtime.sh
           test -s build/omh-mobile-root.tar.gz
           test -s build/omh-mobile-root.tar.gz.sha256
+          printf '%s\n' OMH_GUEST_STATUS_PROOF_V2_PASS OMH_GUEST_RUNTIME_SMOKE_V2_PASS | cmp - build/omh-mobile-root.tar.gz.proof
           test "$(shasum -a 256 build/omh-mobile-root.tar.gz | cut -d' ' -f1)" = "$(tr -d '[:space:]' < build/omh-mobile-root.tar.gz.sha256)"
           test "$(git write-tree)" = "$EMBEDDED_APP_TREE"
           printf '%s\n' "$EMBEDDED_APP_TREE" > build/embedded-app-source.txt
@@ -96,5 +97,6 @@ jobs:
             ${{ runner.temp }}/OpenMindEmbeddedSource/build/embedded-app-source.txt
             ${{ runner.temp }}/OpenMindEmbeddedSource/build/embedded-workflow-source.txt
             ${{ runner.temp }}/OpenMindEmbeddedSource/build/embedded-runtime-source.sha256
+            ${{ runner.temp }}/OpenMindEmbeddedSource/build/omh-mobile-root.tar.gz.proof
           if-no-files-found: error
           retention-days: 2

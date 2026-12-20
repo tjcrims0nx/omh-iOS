@@ -1,20 +1,23 @@
 diff --git a/clean-ios/local-runtime/check-mobile-runtime.mjs b/clean-ios/local-runtime/check-mobile-runtime.mjs
-index b19f96e7f94687eaf39aeaf4113569540d6f8fb7..6655e308dd3e1785f186078ac3fa6e18645dc773 100644
+index b19f96e7f94687eaf39aeaf4113569540d6f8fb7..17e17f33bc0ca134f1d5ee977f196e5814ca1fb0 100644
 --- a/clean-ios/local-runtime/check-mobile-runtime.mjs
 +++ b/clean-ios/local-runtime/check-mobile-runtime.mjs
 @@ -83,0 +84,3 @@ try {
 +  const after = await call('/api/mobile/status');
 +  assert.equal(after.status,200);
 +  assert.equal(after.body.counts.completed,status.body.counts.completed+1,'Status must reflect the one committed local task');
+@@ -104,0 +108 @@ try {
++console.log('OMH_GUEST_RUNTIME_SMOKE_V2_PASS');
 diff --git a/clean-ios/local-runtime/check-mobile-status.mjs b/clean-ios/local-runtime/check-mobile-status.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3fb7dce43ccabc059dc194653d8d10ca7072fb12
+index 0000000000000000000000000000000000000000..d43489f5f06e14418e85882308d29fc74b59dea2
 --- /dev/null
 +++ b/clean-ios/local-runtime/check-mobile-status.mjs
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,92 @@
 +import assert from 'node:assert/strict';
 +import {randomBytes} from 'node:crypto';
-+import {mkdtemp, open, readFile, readdir, rm, symlink, writeFile, mkdir} from 'node:fs/promises';
++import {syncBuiltinESMExports} from 'node:module';
++import fsPromises, {mkdtemp, open, readFile, readdir, rm, symlink, writeFile, mkdir, rename} from 'node:fs/promises';
 +import {request} from 'node:http';
 +import {join} from 'node:path';
 +import {tmpdir} from 'node:os';
@@ -54,6 +57,29 @@ index 0000000000000000000000000000000000000000..3fb7dce43ccabc059dc194653d8d10ca
 +  await writeFile(tasks,snapshot);
 +  assert.deepEqual(await call(path),proof({queued:2,running:1,completed:1,failed:1,cancelled:1}));
 +  assert.equal(await readFile(tasks,'utf8'),snapshot);
++  // At two deterministic points in the real reader, atomically commit a new
++  // valid queue inode. Both lookups and the opened fd must match before read.
++  // The filesystem interposition is test-only, local to this Node process.
++  const originalOpen = fsPromises.open;
++  for (const phase of ['before-open','after-open']) {
++    const next = join(state,'next-tasks.json');
++    await writeFile(next,snapshot);
++    let didSwap = false;
++    fsPromises.open = async function(...args) {
++      if (args[0] !== tasks || didSwap) return originalOpen(...args);
++      didSwap = true;
++      if (phase === 'before-open') await rename(next,tasks);
++      const h = await originalOpen(...args);
++      if (phase === 'after-open') await rename(next,tasks);
++      return h;
++    };
++    syncBuiltinESMExports();
++    try {
++      assert.equal((await call(path)).status,500,'Changed queue identity must fail closed');
++      assert.equal(didSwap,true,'A real queue replacement must have run during the request');
++    } finally { fsPromises.open = originalOpen; syncBuiltinESMExports(); }
++    assert.equal((await call(path)).status,200,'A stable committed replacement must work');
++  }
 +  for (const bad of ['{', '{"tasks":{}}','{"tasks":[{"id":"t","kind":"workspace.read","status":"unknown"}]}','{"tasks":[null]}']) {
 +    await writeFile(tasks,bad);
 +    const rejected = await call(path);
@@ -79,8 +105,9 @@ index 0000000000000000000000000000000000000000..3fb7dce43ccabc059dc194653d8d10ca
 +  if(runtime) await runtime.stop();
 +  await rm(workspace,{recursive:true,force:true});
 +}
++console.log('OMH_GUEST_STATUS_PROOF_V2_PASS');
 diff --git a/clean-ios/local-runtime/mobile-runtime.mjs b/clean-ios/local-runtime/mobile-runtime.mjs
-index 7169b2cab525e6c0f24100f6bdf864eca129deb7..ef2e5a9c676d5dc3f9437a1699b48e4cb422c39b 100644
+index 7169b2cab525e6c0f24100f6bdf864eca129deb7..e74b50c99786f6b3b7dbb91f8588f0e0662f5e25 100644
 --- a/clean-ios/local-runtime/mobile-runtime.mjs
 +++ b/clean-ios/local-runtime/mobile-runtime.mjs
 @@ -3 +3,2 @@ import {get} from 'node:http';
@@ -90,7 +117,7 @@ index 7169b2cab525e6c0f24100f6bdf864eca129deb7..ef2e5a9c676d5dc3f9437a1699b48e4c
 @@ -6 +7 @@ import {pathToFileURL} from 'node:url';
 -import {createDashboardServer, readState} from './harness/scripts/omh-dashboard.mjs';
 +import {createDashboardServer} from './harness/scripts/omh-dashboard.mjs';
-@@ -24,0 +26,41 @@ const localTools = new Set(['omh_status', 'omh_task_list']);
+@@ -24,0 +26,48 @@ const localTools = new Set(['omh_status', 'omh_task_list']);
 +// Read the last committed task snapshot, not the desktop Dashboard aggregate:
 +// its readState() acquires multiple writer locks, recovers unrelated stores,
 +// and probes a desktop sandbox. TaskQueue commits via same-directory rename;
@@ -98,27 +125,34 @@ index 7169b2cab525e6c0f24100f6bdf864eca129deb7..ef2e5a9c676d5dc3f9437a1699b48e4c
 +// queue still owns all mutation, recovery and execution decisions.
 +async function committedTaskCounts(state) {
 +  const counts = {queued:0, running:0, completed:0, failed:0, cancelled:0};
-+  let handle;
-+  try {
-+    handle = await open(join(state, 'tasks.json'),
-+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-+  } catch (error) {
++  const path = join(state, 'tasks.json');
++  let before;
++  try { before = await lstat(path, {bigint:true}); }
++  catch (error) {
 +    if (error.code === 'ENOENT') return counts; // Fresh installed workspace.
 +    throw error;
 +  }
++  if (!before.isFile()) throw new Error('Invalid queue path');
++  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 +  try {
-+    const info = await handle.stat();
-+    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size <= 0 ||
-+        info.size > 16 * 1024 * 1024) throw new Error('Invalid queue snapshot');
++    const fd = await handle.stat({bigint:true});
++    const after = await lstat(path, {bigint:true});
++    // fakefs on some guests does not enforce O_NOFOLLOW. Never trust that flag
++    // alone. Check three identities before reading a byte from the descriptor.
++    if (!fd.isFile() || !after.isFile() || before.dev !== fd.dev || before.ino !== fd.ino ||
++        after.dev !== fd.dev || after.ino !== fd.ino) throw new Error('Unstable queue path');
++    const size = Number(fd.size);
++    if (!Number.isSafeInteger(size) || size <= 0 ||
++        size > 16 * 1024 * 1024) throw new Error('Invalid queue snapshot');
 +    // Bound bytes read even if a non-cooperating writer grows a file in place.
-+    const bytes = Buffer.alloc(info.size + 1);
++    const bytes = Buffer.alloc(size + 1);
 +    let offset = 0;
 +    while (offset < bytes.length) {
 +      const {bytesRead} = await handle.read(bytes, offset, bytes.length - offset, offset);
 +      if (!bytesRead) break;
 +      offset += bytesRead;
 +    }
-+    if (offset !== info.size) throw new Error('Unstable queue snapshot');
++    if (offset !== size) throw new Error('Unstable queue snapshot');
 +    const store = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes.subarray(0,offset)));
 +    if (!store || !Array.isArray(store.tasks)) throw new Error('Invalid queue snapshot');
 +    for (const row of store.tasks) {
@@ -132,24 +166,51 @@ index 7169b2cab525e6c0f24100f6bdf864eca129deb7..ef2e5a9c676d5dc3f9437a1699b48e4c
 +  } finally { await handle.close(); }
 +}
 +
-@@ -122 +164 @@ export async function startMobileRuntime({token, workspace, state = join(workspa
+@@ -122 +171 @@ export async function startMobileRuntime({token, workspace, state = join(workspa
 -      const runtimeState = await readState(state);
 +      const counts = await committedTaskCounts(state);
-@@ -127 +169 @@ export async function startMobileRuntime({token, workspace, state = join(workspa
+@@ -127 +176 @@ export async function startMobileRuntime({token, workspace, state = join(workspa
 -        counts:runtimeState.counts,
 +        counts,
 diff --git a/clean-ios/scripts/build-local-runtime.sh b/clean-ios/scripts/build-local-runtime.sh
-index 15e01c7a6f8cf236d0fd965f9ba66fb667efe72b..e0361626b2d9f80a5dca7831ff6560acc805466b 100755
+index 15e01c7a6f8cf236d0fd965f9ba66fb667efe72b..13c13a90fa217cea0f5f13e57d19c22fcd647fc5 100755
 --- a/clean-ios/scripts/build-local-runtime.sh
 +++ b/clean-ios/scripts/build-local-runtime.sh
-@@ -92,0 +93,10 @@ image="$WORK/omh-mobile-root.tar.gz"
+@@ -92,0 +93,27 @@ image="$WORK/omh-mobile-root.tar.gz"
 +source_sha="$(shasum -a 256 "$APP_ROOT/mobile-runtime.mjs" | awk '{print $1}')"
 +installed_sha="$("$ISH_BUILD/ish" -f "$WORK/smoke-root" /bin/busybox sha256sum /opt/omh/mobile-runtime.mjs | awk '{print $1}')"
 +[[ "$source_sha" =~ ^[0-9a-f]{64}$ && "$source_sha" == "$installed_sha" ]] || {
 +  echo "Delivered guest runtime does not match the approved source." >&2; exit 1;
 +}
 +echo "Verified installed runtime source SHA-256: $source_sha"
++# iSH can exit 0 even if the guest's Node process threw. Require the exact
++# final positive receipt in addition to exit status, without echoing test
++# responses or credentials. Callers always capture combined stdout/stderr.
++require_proof() {
++  local label="$1" marker="$2" file="$3" rc="$4"
++  if [[ "$rc" != 0 ]] || ! awk -v marker="$marker" '
++      { sub(/\r$/, ""); if (length) last=$0; if ($0==marker) n++ }
++      END { exit !(n==1 && last==marker) }' "$file"; then
++    printf 'FAIL %s: proof did not reach its unique final completion receipt.\n' "$label" >&2
++    # Only fixed assertion descriptions (no payloads, headers or keys).
++    grep -E '^AssertionError \[ERR_ASSERTION\]: (A symlink is not a queue snapshot|Changed queue identity must fail closed|A real queue replacement must have run during the request|A stable committed replacement must work|Oversize queue must fail closed before allocating it)$' "$file" >&2 || true
++    return 1
++  fi
++  printf '%s\n' "$marker"
++}
 +# Exercise the actual installed Node/runtime and filesystem in the exported
 +# image. Feed the test to stdin; no test code or fixture credentials ship.
++status_rc=0
 +"$ISH_BUILD/ish" -f "$WORK/smoke-root" /bin/sh -c \
-+  'cd /opt/omh && exec /usr/bin/node --input-type=module' < "$APP_ROOT/check-mobile-status.mjs"
++  'cd /opt/omh && exec /usr/bin/node --input-type=module' < "$APP_ROOT/check-mobile-status.mjs" > "$WORK/status-proof.log" 2>&1 || status_rc=$?
++require_proof 'installed status regression' 'OMH_GUEST_STATUS_PROOF_V2_PASS' "$WORK/status-proof.log" "$status_rc"
+@@ -105 +132,3 @@ done
+-OMH_MOBILE_TOKEN="$fixture_token" node "$APP_ROOT/check-mobile-runtime.mjs" --port "$port" --expect-arm64
++smoke_rc=0
++OMH_MOBILE_TOKEN="$fixture_token" node "$APP_ROOT/check-mobile-runtime.mjs" --port "$port" --expect-arm64 > "$WORK/guest-smoke.log" 2>&1 || smoke_rc=$?
++require_proof 'ARM64 runtime and workspace/MCP smoke' 'OMH_GUEST_RUNTIME_SMOKE_V2_PASS' "$WORK/guest-smoke.log" "$smoke_rc"
+@@ -109,0 +139,4 @@ shasum -a 256 "$OUT" | awk '{print $1}' > "$OUT.sha256"
++# Both logs were checked immediately after the corresponding test completed.
++# Preserve only these public positive receipts, never the guest log or tokens.
++awk '/^OMH_GUEST_(STATUS_PROOF|RUNTIME_SMOKE)_V2_PASS\r?$/ { sub(/\r$/, ""); print }' \
++  "$WORK/status-proof.log" "$WORK/guest-smoke.log" > "$OUT.proof"
