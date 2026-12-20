@@ -218,7 +218,26 @@ final class WorkspaceTests: XCTestCase {
         let app = XCUIApplication()
         let session = UUID()
         app.launchArguments += ["-OMHInspectVisualParity", session.uuidString.lowercased()]
-        let web = launchRuntime(app, inspectComposer: true)
+        let onPad = UIDevice.current.userInterfaceIdiom == .pad
+        let web: XCUIElement
+        var webFrame = CGRect.zero
+        if onPad {
+            connectRuntime(app, inspectComposer: true)
+            web = app.webViews.firstMatch
+            XCTAssertTrue(web.waitForExistence(timeout: 30), "The OpenUI WKWebView did not show up")
+            _ = try await expectProviderLayout(session, "OpenUI heading, composer and Send") {
+                $0.shell && $0.heading && $0.composerNamed && $0.sendNamed
+            }
+            let initial = try await expectProviderLayout(session, "No legacy web login or OpenCode button") {
+                !$0.legacyConnect && !$0.legacyOpenCode
+            }
+            XCTAssertFalse(initial.legacyConnect, "The desktop dashboard login must not be shown")
+            XCTAssertFalse(initial.legacyOpenCode)
+            webFrame = web.frame // Resolved just once at the native WebView root, not through a deep AX snapshot.
+            XCTAssertFalse(webFrame.isEmpty)
+        } else {
+            web = launchRuntime(app, inspectComposer: true)
+        }
         let motion = try await assertVisualParity(session, fields: ["palette=desktop", "chips=desktop"], animationField: "silver")
         capture("17-desktop-purple-palette-and-composer")
         app.buttons["Custom model provider"].tap()
@@ -232,29 +251,57 @@ final class WorkspaceTests: XCTestCase {
         save.tap()
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
-        let model = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Model")).firstMatch
-        XCTAssertTrue(model.waitForExistence(timeout: 15))
-        model.tap()
+        if onPad {
+            let picker = try await expectProviderLayout(session, "Enabled custom provider in the visible picker") {
+                $0.model != nil && $0.providerListed
+            }
+            try tapProviderPoint(picker.model, layout: picker, in: webFrame, app: app)
+        } else {
+            let model = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Model")).firstMatch
+            XCTAssertTrue(model.waitForExistence(timeout: 15))
+            model.tap()
+        }
         let custom = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Custom API")).firstMatch
         XCTAssertTrue(custom.waitForExistence(timeout: 15), "Configured custom API option did not appear")
         custom.tap()
-        let composer = web.textViews["Message composer"]
-        XCTAssertTrue(composer.isHittable)
-        composer.tap()
-        // The tapped composer is the focused descendant. Deliver real keyboard
-        // input without re-resolving its WebKit AX node during the keyboard transition.
-        app.typeText("Verify the custom API")
-        awaitComposer(composer, equals: "Verify the custom API", message: "The request was not entered verbatim", web: web)
-        let send = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch
-        if !send.isHittable { web.swipeUp() }
-        XCTAssertTrue(send.isHittable, "Could not reach Send in the model test")
-        send.tap()
+        if onPad {
+            let editor = try await expectProviderLayout(session, "Custom API selected and composer is hittable") {
+                $0.providerSelected && $0.composer != nil
+            }
+            try tapProviderPoint(editor.composer, layout: editor, in: webFrame, app: app)
+            _ = try await expectProviderLayout(session, "Composer gains DOM focus") { $0.composerFocused }
+            app.typeText("Verify the custom API")
+            let draft = try await expectProviderLayout(session, "The real keyboard entered the request verbatim") { $0.draftExact }
+            if draft.send == nil { app.swipeUp() }
+            let ready = try await expectProviderLayout(session, "Enabled and hittable Send for the exact request") {
+                $0.draftExact && $0.providerSelected && $0.send != nil
+            }
+            try tapProviderPoint(ready.send, layout: ready, in: webFrame, app: app)
+        } else {
+            let composer = web.textViews["Message composer"]
+            XCTAssertTrue(composer.isHittable)
+            composer.tap()
+            // The tapped composer is the focused descendant. Deliver real keyboard
+            // input without re-resolving its WebKit AX node during the keyboard transition.
+            app.typeText("Verify the custom API")
+            awaitComposer(composer, equals: "Verify the custom API", message: "The request was not entered verbatim", web: web)
+            let send = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send")).firstMatch
+            if !send.isHittable { web.swipeUp() }
+            XCTAssertTrue(send.isHittable, "Could not reach Send in the model test")
+            send.tap()
+        }
         _ = try await assertVisualParity(session, fields: ["palette=desktop"], animationField: "thinking", motion: motion)
         capture("18-purple-chrome-thinking")
         let (_, released) = try await visualFixture(session, "release", method: "POST")
         guard released == 204 else { throw VisualFixtureFailure.status(released) }
-        let answer = web.staticTexts["Custom HTTPS model replied."]
-        XCTAssertTrue(answer.waitForExistence(timeout: 30), "Custom model did not return a visible reply")
+        if onPad {
+            _ = try await expectProviderLayout(session, "Exact model reply is visible in the assistant message", timeout: 30) {
+                $0.replyExact
+            }
+        } else {
+            let answer = web.staticTexts["Custom HTTPS model replied."]
+            XCTAssertTrue(answer.waitForExistence(timeout: 30), "Custom model did not return a visible reply")
+        }
         _ = try await assertVisualParity(session, fields: ["palette=desktop", "silver=" + motion, "observed-thinking=true"],
                                          animationField: "reply", motion: motion)
         capture("19-desktop-purple-reply-and-silver-composer")
@@ -263,6 +310,11 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         remove.tap()
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
+        if onPad {
+            _ = try await expectProviderLayout(session, "Removed custom provider is no longer available or selected") {
+                $0.shell && $0.composerNamed && !$0.providerListed && !$0.providerSelected
+            }
+        }
     }
 
     @MainActor
@@ -336,11 +388,13 @@ final class WorkspaceTests: XCTestCase {
     private enum VisualFixtureFailure: LocalizedError {
         case status(Int)
         case missing([String], String)
+        case interaction(String)
 
         var errorDescription: String? {
             switch self {
             case .status(let code): return "HTTPS visual fixture returned \(code)"
             case .missing(let fields, let observed): return "Expected \(fields.joined(separator: ", ")); observed \(observed)"
+            case .interaction(let description): return "Expected iPad provider interaction: " + description
             }
         }
     }
@@ -379,11 +433,60 @@ final class WorkspaceTests: XCTestCase {
         throw VisualFixtureFailure.missing(expectedFields, observed)
     }
 
-    private func launchRuntime(_ app: XCUIApplication, inspectComposer: Bool = false) -> XCUIElement {
+    private struct ProviderLayout: Decodable {
+        let width: Double
+        let model: [Double]?
+        let composer: [Double]?
+        let send: [Double]?
+        let shell: Bool
+        let heading: Bool
+        let composerNamed: Bool
+        let sendNamed: Bool
+        let legacyConnect: Bool
+        let legacyOpenCode: Bool
+        let providerListed: Bool
+        let providerSelected: Bool
+        let composerFocused: Bool
+        let draftExact: Bool
+        let replyExact: Bool
+    }
+
+    @MainActor
+    private func expectProviderLayout(_ session: UUID, _ requirement: String, timeout: TimeInterval = 15,
+                                      where matches: (ProviderLayout) -> Bool) async throws -> ProviderLayout {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        repeat {
+            let (body, status) = try await visualFixture(session, "interaction")
+            guard status == 200 || status == 204 else { throw VisualFixtureFailure.status(status) }
+            if status == 200 {
+                let layout = try JSONDecoder().decode(ProviderLayout.self, from: body)
+                if matches(layout) { return layout }
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        capture("ipad-provider-interaction-failure")
+        throw VisualFixtureFailure.interaction(requirement)
+    }
+
+    private func tapProviderPoint(_ point: [Double]?, layout: ProviderLayout, in webFrame: CGRect,
+                                  app: XCUIApplication) throws {
+        guard let point, point.count == 2, layout.width > 0 else {
+            throw VisualFixtureFailure.interaction("Unoccluded semantic target with valid coordinates")
+        }
+        let scale = webFrame.width / CGFloat(layout.width)
+        let target = CGPoint(x: webFrame.minX + CGFloat(point[0]) * scale, y: webFrame.minY + CGFloat(point[1]) * scale)
+        let appFrame = app.frame
+        guard webFrame.contains(target), appFrame.contains(target) else {
+            throw VisualFixtureFailure.interaction("Native touch falls inside the presented WebView")
+        }
+        app.coordinate(withNormalizedOffset: .zero)
+           .withOffset(CGVector(dx: target.x - appFrame.minX, dy: target.y - appFrame.minY)).tap()
+    }
+
+    private func connectRuntime(_ app: XCUIApplication, inspectComposer: Bool) {
         if inspectComposer { app.launchArguments.append("-OMHInspectSimulatorComposer") }
         app.launch()
         XCTAssertTrue(app.navigationBars["OpenMind"].waitForExistence(timeout: 30))
-        let web = app.webViews.firstMatch
         let connect = app.buttons["Connect runtime"]
         if connect.exists {
             connect.tap()
@@ -395,6 +498,11 @@ final class WorkspaceTests: XCTestCase {
                           reason.exists ? reason.label : "The connection form did not dismiss")
         }
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15), "The connection keyboard still covers the workspace")
+    }
+
+    private func launchRuntime(_ app: XCUIApplication, inspectComposer: Bool = false) -> XCUIElement {
+        connectRuntime(app, inspectComposer: inspectComposer)
+        let web = app.webViews.firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 30), "The OpenUI WKWebView did not show up")
         let headingReady = web.staticTexts["What can I help you build?"].waitForExistence(timeout: 30)
         if !headingReady { attachOpenUI(web) }
@@ -546,13 +654,10 @@ final class WorkspaceTests: XCTestCase {
         field.tap()
         field.typeText(text)
         if field.elementType == .textField {
-            // A busy simulator can under-deliver synthesized key events. Finish
-            // only a known prefix, then still require the complete exact URL.
-            for _ in 0..<4 {
-                guard let entered = field.value as? String, !entered.isEmpty,
-                      entered != text, text.hasPrefix(entered) else { break }
-                field.typeText(String(text.dropFirst(entered.count)))
-            }
+            // SwiftUI accessibility may briefly report a partial value after
+            // the whole keyboard event was delivered. Wait without typing again.
+            let exact = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
+            _ = XCTWaiter.wait(for: [exact], timeout: 10)
             XCTAssertEqual(field.value as? String, text, "The URL was not entered verbatim")
         }
     }

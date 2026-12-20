@@ -444,11 +444,13 @@ private struct Dashboard: UIViewRepresentable {
                     (() => {
                         const endpoint = '/__omh_visual/\#(session.uuidString.lowercased())/report';
                         let lastReport = '', sequence = 0;
-                        const publish = state => {
-                            if (state === lastReport) return;
-                            lastReport = state;
+                        const publish = (state, layout) => {
+                            const ui = layout ? JSON.stringify(layout) : '';
+                            const combined = state + ui;
+                            if (combined === lastReport) return;
+                            lastReport = combined;
                             const seq = ++sequence;
-                            const url = endpoint + '?seq=' + seq + '&state=' + encodeURIComponent(state);
+                            const url = endpoint + '?seq=' + seq + '&state=' + encodeURIComponent(state) + '&ui=' + encodeURIComponent(ui);
                             const transmit = attempt => {
                                 const retry = () => {
                                     if (attempt < 3 && seq === sequence) setTimeout(() => transmit(attempt + 1), 150);
@@ -524,6 +526,43 @@ private struct Dashboard: UIViewRepresentable {
                                 style.animationPlayState !== 'running') return 'incorrect';
                             return moving(art, layer ?? 'base', style.transform);
                         };
+                        // Read only these known controls and categorical results; never
+                        // return arbitrary DOM text, input values or any credentials.
+                        const label = element => (element?.getAttribute('aria-label') ?? element?.textContent ?? '').trim();
+                        const layout = (shell, composer) => {
+                            const input = composer?.querySelector('textarea#message');
+                            const send = composer?.querySelector('button[type="submit"]');
+                            const select = shell?.querySelector('select#chat-provider');
+                            const viewport = visualViewport;
+                            const width = Math.round(viewport?.width ?? innerWidth);
+                            const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+                            const point = element => {
+                                if (!drawn(element) || element.disabled) return null;
+                                const r = element.getBoundingClientRect();
+                                const x = r.left + r.width / 2, y = r.top + r.height / 2;
+                                const target = document.elementFromPoint(x, y);
+                                if (!element.contains(target) || x < left || x >= left + width ||
+                                    y < top || y >= top + (viewport?.height ?? innerHeight)) return null;
+                                return [Math.round(x - left), Math.round(y - top)];
+                            };
+                            const buttons = [...document.querySelectorAll('button, [role="button"]')];
+                            const heading = shell?.querySelector('.empty-state h2');
+                            return {
+                                width, model: point(select), composer: point(input), send: point(send),
+                                shell: drawn(shell) && shell.classList.contains('native-design'),
+                                heading: drawn(heading) && label(heading) === 'What can I help you build?',
+                                composerNamed: drawn(input) && label(input) === 'Message composer',
+                                sendNamed: drawn(send) && label(send).startsWith('Send'),
+                                legacyConnect: buttons.some(b => label(b) === 'Connect'),
+                                legacyOpenCode: buttons.some(b => label(b) === 'OpenCode'),
+                                providerListed: Array.from(select?.options ?? []).some(o => o.value === 'ios-personal' && !o.disabled),
+                                providerSelected: select?.value === 'ios-personal',
+                                composerFocused: Boolean(input && document.activeElement === input),
+                                draftExact: input?.value === 'Verify the custom API',
+                                replyExact: [...document.querySelectorAll('article.message.assistant .message-body')].some(body =>
+                                    drawn(body) && body.innerText.trim() === 'Custom HTTPS model replied.'),
+                            };
+                        };
                         const correct = state => state === (motion.matches ? 'static' : 'animated');
                         const measure = () => {
                             frame = null;
@@ -553,7 +592,8 @@ private struct Dashboard: UIViewRepresentable {
                                 '; motion=' + (motion.matches ? 'reduced' : 'full') +
                                 '; silver=' + silver + '; thinking=' + thinking +
                                 '; observed-thinking=' + thinkingSeen + '; reply=' + reply;
-                            publish(state);
+                            publish(state, \#(UIDevice.current.userInterfaceIdiom == .pad ? "true" : "false")
+                                ? layout(shell, composer) : null);
                             if ([silver, thinking, reply].includes('sampling') && resample === null) {
                                 resample = setTimeout(() => { resample = null; schedule(); }, 80);
                             }
@@ -561,7 +601,10 @@ private struct Dashboard: UIViewRepresentable {
                         const schedule = () => { if (frame === null) frame = requestAnimationFrame(measure); };
                         const observer = new MutationObserver(schedule);
                         observer.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true,
-                            attributeFilter: ['class', 'data-active', 'data-drifting', 'data-renderer', 'style']});
+                            attributeFilter: ['class', 'data-active', 'data-drifting', 'data-renderer', 'style', 'disabled', 'aria-label']});
+                        for (const name of ['input', 'change', 'focusin', 'focusout']) {
+                            document.addEventListener(name, schedule, true);
+                        }
                         motion.addEventListener('change', () => {
                             thinkingSeen = false;
                             samples = new WeakMap();
