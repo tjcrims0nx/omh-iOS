@@ -1,0 +1,95 @@
+name: Source-only operator Linux boot and Apple SDK verification
+'on':
+  push:
+    branches:
+    - test/ios-native-chat
+    paths:
+    - embedded-ios/operator-apple-proof/**
+    - .github/workflows/operator-apple-proof.yml
+permissions:
+  contents: read
+env:
+  EMBEDDED_BASE_SHA: 8cc285b3ffead598baae3f8536141b80ce4174c8
+  EMBEDDED_APP_TREE: f66bd49946b280cc3577801c24b4db7b9c4f9a9e
+  EMBEDDED_CLEAN_TREE: 3ec6ed35d578ad6996b9a4ffd48739f92bb309eb
+  EMBEDDED_GUEST_SOURCE_TREE: 8e9fa424f627304828946f4deb1de0d525c6aa2d
+  EMBEDDED_GUEST_RUN: '50598119167'
+  EMBEDDED_GUEST_WORKFLOW_SHA: 3e866b5ddd9dbf9738c188d1d90dffcba41115a1
+  EMBEDDED_GUEST_SHA256: c234f3479dc2736258006128d40532d0209754497784dbfd2aae28f1b9983ec9
+jobs:
+  source:
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 260
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        persist-credentials: false
+    - name: Recreate verified hostless native app, then apply isolated operator candidate
+      shell: bash
+      run: bash embedded-ios/operator-apple-proof/materialize.sh
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        repository: buildroot/buildroot
+        ref: 28a9639599778b052b72ac15045f42f96d917743
+        path: official-buildroot
+        persist-credentials: false
+    - name: Install host tools
+      run: |
+        set -euo pipefail
+        sudo apt-get -qy update
+        sudo apt-get -qy install bc binutils bison build-essential bzip2 cpio file flex gawk git gzip libelf-dev libssl-dev make perl rsync unzip wget xz-utils
+    - name: Compile fixed Linux, BusyBox, libc and corresponding source; boot and exercise real console
+      shell: bash
+      run: |
+        set -euo pipefail
+        app="$RUNNER_TEMP/OpenMindExpandedSource"
+        out="$RUNNER_TEMP/operator-build"
+        JOBS=4 bash "$app/clean-ios/operator-source/build.sh" "$GITHUB_WORKSPACE/official-buildroot" "$out" >"$RUNNER_TEMP/compile.log" 2>&1 || { tail -150 "$RUNNER_TEMP/compile.log"; exit 1; }
+        tail -24 "$RUNNER_TEMP/compile.log"
+        (cd "$out/candidate" && sha256sum -c SHA256SUMS)
+
+        proof="$GITHUB_WORKSPACE/embedded-ios/operator-apple-proof"
+        brdigest=$(git -C "$GITHUB_WORKSPACE/official-buildroot" archive --format=tar --prefix=buildroot/ 28a9639599778b052b72ac15045f42f96d917743 | gzip -n | sha256sum | cut -d' ' -f1)
+        python3 "$proof/audit.py" audit "$out/candidate" "$app" "$brdigest"
+        cd "$out/candidate"
+        sha256sum build/* omh-operator-corresponding-source.tar.gz NOTICES.txt SOURCE.json
+        # Only allowlisted numeric sizes and lowercase SHA256s leave this runner. No artifact upload or cache.
+        python3 - <<'RECEIPT'
+        import json,os,re
+        from pathlib import Path
+        r=json.loads(Path('SOURCE.json').read_text())['files']
+        def digest(n):
+            s=r[n]['sha256']
+            if not re.fullmatch('[0-9a-f]{64}',s):raise SystemExit('Invalid digest')
+            return s
+        im='build/omh-operator-linux.img';size=r[im]['size']
+        if not 262144<=size<=24*1024*1024:raise SystemExit('Invalid size')
+        with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+            print('image='+digest(im),'size='+str(size),'pin='+digest('build/OperatorLinuxImagePin.swift'),sep='\n',file=f)
+        RECEIPT
+      id: receipt
+    name: Source-built Linux, notices and console boot (no file transfer)
+    outputs:
+      image: ${{ steps.receipt.outputs.image }}
+      size: ${{ steps.receipt.outputs.size }}
+      pin: ${{ steps.receipt.outputs.pin }}
+  apple:
+    name: Apple SDK compilers only (not device testing)
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
+    runs-on: macos-26
+    needs: source
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Verify exact old receipt and new combined tree
+      run: bash embedded-ios/operator-apple-proof/materialize.sh
+    - name: Type-check the real isolated terminal, bridging header and native XCTest with no guest transfer
+      env:
+        IMAGE_SHA: ${{ needs.source.outputs.image }}
+        IMAGE_SIZE: ${{ needs.source.outputs.size }}
+        PIN_SHA: ${{ needs.source.outputs.pin }}
+      run: bash embedded-ios/operator-apple-proof/sdk-check.sh
