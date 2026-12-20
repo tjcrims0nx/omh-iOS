@@ -1,9 +1,9 @@
 diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
 new file mode 100644
-index 0000000..fe7ec2a
+index 0000000000000000000000000000000000000000..d724b769d2c59610e03e923fd14365e7e4d1a9e4
 --- /dev/null
 +++ b/clean-ios/App/EmbeddedWorkspace.swift
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,376 @@
 +#if OMH_EMBEDDED_GUEST
 +import Foundation
 +import OMHMCP
@@ -117,7 +117,7 @@ index 0000000..fe7ec2a
 +        validation = Task { @MainActor [weak self] in
 +            do {
 +                let identity = try await candidate.verifyEmbeddedStatus()
-+                guard await candidate.reloadProviders() else { throw NativeChatFailure.malformed }
++                try await candidate.reloadEmbeddedProviders()
 +                guard let self, self.generation == launch, !Task.isCancelled, self.model === candidate,
 +                      self.phase == .authenticating else { candidate.disconnect(); return }
 +                self.proof = identity
@@ -125,7 +125,9 @@ index 0000000..fe7ec2a
 +                self.phase = .ready
 +            } catch {
 +                guard let self, self.generation == launch, !Task.isCancelled, self.phase == .authenticating else { return }
-+                self.stop(failure: "Could not authenticate the bundled Harness. Nothing was sent to an external runtime.")
++                let summary = (error as? EmbeddedBootstrapFailure)?.publicSummary
++                    ?? "The bundled Harness startup was interrupted. Nothing was sent to an external runtime."
++                self.stop(failure: summary)
 +            }
 +        }
 +    }
@@ -379,7 +381,7 @@ index 0000000..fe7ec2a
 +}
 +#endif
 diff --git a/clean-ios/App/NativeChatMessageBody.swift b/clean-ios/App/NativeChatMessageBody.swift
-index f7cc599..2e604eb 100644
+index f7cc599c8e048bfbd6790de340bd33bd9e5236f8..2e604ebe4eeda91968f2575ddd178a77518f739f 100644
 --- a/clean-ios/App/NativeChatMessageBody.swift
 +++ b/clean-ios/App/NativeChatMessageBody.swift
 @@ -9,0 +10 @@ struct NativeChatMessageBody: View, Equatable {
@@ -430,7 +432,7 @@ index f7cc599..2e604eb 100644
 -        .accessibilityIdentifier("native-chat-openui-card")
 +        .accessibilityIdentifier(isPreview ? "native-chat-openui-preview" : "native-chat-openui-card")
 diff --git a/clean-ios/App/NativeChatModel.swift b/clean-ios/App/NativeChatModel.swift
-index fe49ffb..1f6a4cf 100644
+index fe49ffb8517f66a5adad25716280c2998ebbdb1a..c66ad89f12862dd721a11dc6707fca8cfc1b620f 100644
 --- a/clean-ios/App/NativeChatModel.swift
 +++ b/clean-ios/App/NativeChatModel.swift
 @@ -2,0 +3,3 @@ import Foundation
@@ -439,7 +441,7 @@ index fe49ffb..1f6a4cf 100644
 +#endif
 @@ -38,0 +42 @@ final class NativeChatModel: ObservableObject {
 +    private var catalogCustomMode: PersonalProviderResponseMode?
-@@ -43,0 +48,16 @@ final class NativeChatModel: ObservableObject {
+@@ -43,0 +48,24 @@ final class NativeChatModel: ObservableObject {
 +#if OMH_EMBEDDED_GUEST
 +    init(embeddedPort: UInt16, launchToken: String) {
 +        client = NativeRuntimeChatClient(embeddedPort: embeddedPort, launchToken: launchToken)
@@ -449,6 +451,14 @@ index fe49ffb..1f6a4cf 100644
 +        try await client.verifyEmbeddedStatus()
 +    }
 +
++    func reloadEmbeddedProviders() async throws {
++        guard !disconnected else { throw CancellationError() }
++        let providers = try await client.verifyEmbeddedProviders()
++        try Task.checkCancellation()
++        guard !disconnected else { throw CancellationError() }
++        applyCatalog(providers)
++    }
++
 +    func makeEmbeddedMCPClient() -> MCPClient { client.makeEmbeddedMCPClient() }
 +
 +    func runEmbeddedWorkspaceExample() async throws -> NativeRuntimeChatClient.EmbeddedWorkspaceResult {
@@ -456,22 +466,53 @@ index fe49ffb..1f6a4cf 100644
 +    }
 +#endif
 +
-@@ -87,0 +108 @@ final class NativeChatModel: ObservableObject {
-+                self.catalogCustomMode = personal?.responseMode
-@@ -101,0 +123 @@ final class NativeChatModel: ObservableObject {
+@@ -83 +111 @@ final class NativeChatModel: ObservableObject {
+-                var providers = try await request.providers()
++                let providers = try await request.providers()
+@@ -86,11 +114 @@ final class NativeChatModel: ObservableObject {
+-                let personal = PersonalProvider.stored()
+-                self.catalogCustomEndpoint = personal?.endpoint
+-                if let personal {
+-                    providers.append(NativeChatProvider(id: NativeChatProvider.personalID, label: "Custom API",
+-                                                        model: personal.model, available: true))
+-                }
+-                self.providers = providers
+-                if !providers.contains(where: { $0.id == self.providerID && $0.available }) { self.providerID = "" }
+-                self.status = providers.contains(where: \.available)
+-                    ? "Connected. Choose a model provider."
+-                    : "Connected. No model is configured. Add a custom API or configure a provider on your runtime."
++                self.applyCatalog(providers)
+@@ -101,0 +120 @@ final class NativeChatModel: ObservableObject {
 +                self.catalogCustomMode = nil
-@@ -118,0 +141 @@ final class NativeChatModel: ObservableObject {
+@@ -109,0 +129,16 @@ final class NativeChatModel: ObservableObject {
++    private func applyCatalog(_ remote: [NativeChatProvider]) {
++        var providers = remote
++        let personal = PersonalProvider.stored()
++        catalogCustomEndpoint = personal?.endpoint
++        catalogCustomMode = personal?.responseMode
++        if let personal {
++            providers.append(NativeChatProvider(id: NativeChatProvider.personalID, label: "Custom API",
++                                                model: personal.model, available: true))
++        }
++        self.providers = providers
++        if !providers.contains(where: { $0.id == providerID && $0.available }) { providerID = "" }
++        status = providers.contains(where: \.available)
++            ? "Connected. Choose a model provider."
++            : "Connected. No model is configured. Add a custom API or configure a provider on your runtime."
++    }
++
+@@ -118,0 +154 @@ final class NativeChatModel: ObservableObject {
 +        catalogCustomMode = nil
-@@ -132,0 +156 @@ final class NativeChatModel: ObservableObject {
+@@ -132,0 +169 @@ final class NativeChatModel: ObservableObject {
 +        catalogCustomMode = nil
-@@ -149 +173 @@ final class NativeChatModel: ObservableObject {
+@@ -149 +186 @@ final class NativeChatModel: ObservableObject {
 -                  provider.model == configuration.model else {
 +                  catalogCustomMode == configuration.responseMode, provider.model == configuration.model else {
-@@ -161 +185,2 @@ final class NativeChatModel: ObservableObject {
+@@ -161 +198,2 @@ final class NativeChatModel: ObservableObject {
 -            encoded = try NativeChatWire.body(for: provider, history: messages + [question])
 +            encoded = try NativeChatWire.body(for: provider, history: messages + [question],
 +                                              personalMode: personal?.responseMode ?? .completeJSON)
-@@ -184,3 +209,3 @@ final class NativeChatModel: ObservableObject {
+@@ -184,3 +222,3 @@ final class NativeChatModel: ObservableObject {
 -                    let text = try await request.sendCustom(body: body, provider: personal)
 -                    try Task.checkCancellation()
 -                    self?.append(text, to: reply.id, in: ticket)
@@ -479,7 +520,7 @@ index fe49ffb..1f6a4cf 100644
 +                        self?.append(delta, to: reply.id, in: ticket)
 +                    }
 diff --git a/clean-ios/App/NativeChatProtocol.swift b/clean-ios/App/NativeChatProtocol.swift
-index 9713e1c..8948fb2 100644
+index 9713e1c730e8b03fb326178f82dc1e61b94ca1c2..8948fb2ced4d19cbd3e7a19689fd89ea195a91cf 100644
 --- a/clean-ios/App/NativeChatProtocol.swift
 +++ b/clean-ios/App/NativeChatProtocol.swift
 @@ -3,0 +4,4 @@ enum NativeChatRole: String, Codable, Sendable { case user, assistant }
@@ -504,7 +545,7 @@ index 9713e1c..8948fb2 100644
 +                    return (try encoder.encode(PersonalBody(model: provider.model, messages: messages,
 +                                                            stream: personalMode == .streaming)), false)
 diff --git a/clean-ios/App/NativeChatView.swift b/clean-ios/App/NativeChatView.swift
-index ce1c831..3cf9f3d 100644
+index ce1c831faed82749d8e58c9c2e4e9fdaaab8b49e..34ca7d4c4cc3930d4d9f812a7f4e161b3fc14e5a 100644
 --- a/clean-ios/App/NativeChatView.swift
 +++ b/clean-ios/App/NativeChatView.swift
 @@ -36 +36 @@ struct NativeChatView: View {
@@ -515,7 +556,7 @@ index ce1c831..3cf9f3d 100644
 @@ -69 +70,2 @@ struct NativeChatView: View {
 -        .init(message: model.messages.last?.id, bytes: model.messages.last?.text.utf8.count ?? 0, waiting: waitingForReply)
 +        .init(message: model.messages.last?.id, bytes: model.messages.last?.text.utf8.count ?? 0,
-+              waiting: waitingForReply, notice: typeSize.isAccessibilitySize ? model.status : nil)
++              waiting: waitingForReply, notice: model.status)
 @@ -74 +76,3 @@ struct NativeChatView: View {
 -            let wide = horizontalSize == .regular && geometry.size.width >= 760
 +            // A fixed-width tablet rail cannot fit system accessibility fonts.
@@ -674,26 +715,28 @@ index ce1c831..3cf9f3d 100644
 +                        if typeSize.isAccessibilitySize {
 +                            Color.clear.frame(height: 1).id(TranscriptMarker.top).accessibilityHidden(true)
 +                        }
-@@ -301,0 +363 @@ struct NativeChatView: View {
-+                        if typeSize.isAccessibilitySize && hasComposerNotices { composerNotices }
-@@ -343,0 +406,5 @@ struct NativeChatView: View {
+@@ -301,0 +363,2 @@ struct NativeChatView: View {
++                        if !model.messages.isEmpty { statusNotice }
++                        if typeSize.isAccessibilitySize && hasAttachmentNotices { attachmentNotices }
+@@ -343,0 +407,5 @@ struct NativeChatView: View {
 +                .onChange(of: model.messages.isEmpty) { empty in
 +                    if empty && typeSize.isAccessibilitySize {
 +                        proxy.scrollTo(TranscriptMarker.top, anchor: .top)
 +                    }
 +                }
-@@ -375 +442,2 @@ struct NativeChatView: View {
+@@ -375 +443,2 @@ struct NativeChatView: View {
 -        guard followsLatest, !draggingTranscript, followTask == nil else { return }
 +        guard followsLatest, !draggingTranscript, followTask == nil,
 +              !(typeSize.isAccessibilitySize && model.messages.isEmpty) else { return }
-@@ -381 +449,2 @@ struct NativeChatView: View {
+@@ -381 +450,2 @@ struct NativeChatView: View {
 -            guard followsLatest, !draggingTranscript else { return }
 +            guard followsLatest, !draggingTranscript,
 +                  !(typeSize.isAccessibilitySize && model.messages.isEmpty) else { return }
-@@ -395,3 +464,9 @@ struct NativeChatView: View {
+@@ -395,3 +465,10 @@ struct NativeChatView: View {
 -            ViewThatFits(in: .horizontal) {
 -                HStack(spacing: 8) { suggestionButtons(multiline: false) }
 -                VStack(alignment: .leading, spacing: 6) { suggestionButtons(multiline: true) }
++            statusNotice
 +            Group {
 +                if typeSize.isAccessibilitySize {
 +                    VStack(alignment: .leading, spacing: 8) { suggestionButtons(multiline: true) }
@@ -703,48 +746,55 @@ index ce1c831..3cf9f3d 100644
 +                        VStack(alignment: .leading, spacing: 6) { suggestionButtons(multiline: true) }
 +                    }
 +                }
-@@ -413 +488,3 @@ struct NativeChatView: View {
+@@ -413 +490,3 @@ struct NativeChatView: View {
 -                    Image(systemName: suggestion.icon).accessibilityHidden(true)
 +                    Image(systemName: suggestion.icon)
 +                        .font(controlGlyph(.subheadline.weight(.medium), size: 21))
 +                        .accessibilityHidden(true)
-@@ -414,0 +492 @@ struct NativeChatView: View {
+@@ -414,0 +494 @@ struct NativeChatView: View {
 +                        .multilineTextAlignment(.leading)
-@@ -416 +494 @@ struct NativeChatView: View {
+@@ -416 +496 @@ struct NativeChatView: View {
 -                        .font(.caption2.weight(.semibold))
 +                        .font(controlGlyph(.caption2.weight(.semibold), size: 17))
-@@ -423,0 +502 @@ struct NativeChatView: View {
+@@ -423,0 +504 @@ struct NativeChatView: View {
 +                .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
-@@ -488 +567,2 @@ struct NativeChatView: View {
+@@ -488 +569,2 @@ struct NativeChatView: View {
 -                    rendersOpenUI: entry.role == .assistant && !entry.incomplete,
 +                    interrupted: entry.role == .assistant && entry.incomplete && !streaming,
 +                    rendersOpenUI: entry.role == .assistant && (streaming || !entry.incomplete),
-@@ -548,3 +628,18 @@ struct NativeChatView: View {
+@@ -548,6 +630,18 @@ struct NativeChatView: View {
 -    private var composer: some View {
 -        VStack(alignment: .leading, spacing: 8) {
 -            if let notice = model.status, !notice.isEmpty {
-+    private var hasComposerNotices: Bool {
-+        (model.status?.isEmpty == false) || importProblem || model.readingAttachments || !model.attachments.isEmpty
+-                Label(notice, systemImage: "info.circle")
+-                    .font(.footnote)
+-                    .foregroundStyle(NativeChatPalette.muted)
++    private var hasAttachmentNotices: Bool {
++        importProblem || model.readingAttachments || !model.attachments.isEmpty
 +    }
 +
-+    @ViewBuilder private var composerNotices: some View {
++    @ViewBuilder private var statusNotice: some View {
 +        if let notice = model.status, !notice.isEmpty {
-+            if typeSize.isAccessibilitySize {
-+                HStack(alignment: .firstTextBaseline, spacing: 7) {
-+                    Image(systemName: "info.circle")
-+                        .font(controlGlyph(.footnote, size: 19))
-+                        .accessibilityHidden(true)
-+                    Text(notice).fixedSize(horizontal: false, vertical: true)
-+                }
-+                .font(.footnote)
-+                .foregroundStyle(NativeChatPalette.muted)
-+                .accessibilityElement(children: .combine)
-+                .accessibilityIdentifier("native-chat-status")
-+            } else {
-@@ -556,2 +651,16 @@ struct NativeChatView: View {
++            // Use the same scrollable, truly scaling Text and AX identity at
++            // every type size. A sudden Label → combined container swap makes
++            // this message a different accessibility node at larger sizes.
++            HStack(alignment: .firstTextBaseline, spacing: 7) {
++                Image(systemName: "info.circle")
++                    .font(controlGlyph(.footnote, size: 19))
++                    .accessibilityHidden(true)
++                Text(notice)
++                    .font(.body)
++                    .lineLimit(nil)
++                    .fixedSize(horizontal: false, vertical: true)
++                    .multilineTextAlignment(.leading)
+@@ -556,2 +650,20 @@ struct NativeChatView: View {
 -            if importProblem {
 -                Text("Couldn’t open the document picker. Try again.")
++            .foregroundStyle(NativeChatPalette.muted)
 +        }
++    }
++
++    @ViewBuilder private var attachmentNotices: some View {
 +        if importProblem {
 +            Text("Couldn’t open the document picker. Try again.")
 +                .font(.footnote)
@@ -760,9 +810,9 @@ index ce1c831..3cf9f3d 100644
 +            attachmentStrip
 +            if model.attachmentTypes.isEmpty {
 +                Text("Remove the attachments or select a model that accepts them.")
-@@ -559,0 +669 @@ struct NativeChatView: View {
+@@ -559,0 +672 @@ struct NativeChatView: View {
 +                    .fixedSize(horizontal: false, vertical: true)
-@@ -561,13 +671,8 @@ struct NativeChatView: View {
+@@ -561,13 +674,8 @@ struct NativeChatView: View {
 -            if model.readingAttachments {
 -                ProgressView("Preparing attachments")
 -                    .font(.footnote)
@@ -783,49 +833,49 @@ index ce1c831..3cf9f3d 100644
 +        VStack(alignment: .leading, spacing: 8) {
 +            // At system accessibility sizes these notices belong to the
 +            // scrollable workspace; they must not squeeze out the editor.
-+            if !typeSize.isAccessibilitySize { composerNotices }
-@@ -582,0 +688,5 @@ struct NativeChatView: View {
++            if !typeSize.isAccessibilitySize { attachmentNotices }
+@@ -582,0 +691,5 @@ struct NativeChatView: View {
 +            if typeSize.isAccessibilitySize {
 +                providerMenu
 +                    .frame(maxWidth: .infinity, alignment: .leading)
 +                    .padding(.horizontal, 10)
 +            }
-@@ -585 +695 @@ struct NativeChatView: View {
+@@ -585 +698 @@ struct NativeChatView: View {
 -                providerMenu
 +                if !typeSize.isAccessibilitySize { providerMenu }
-@@ -605 +715,3 @@ struct NativeChatView: View {
+@@ -605 +718,3 @@ struct NativeChatView: View {
 -        let sizingText = model.draft.isEmpty ? " " : String(model.draft.prefix(800)) + " "
 +        let large = typeSize.isAccessibilitySize
 +        let placeholder = large ? "Message" : "Message OpenMind Harness…"
 +        let sizingText = model.draft.isEmpty ? (large ? placeholder : " ") : String(model.draft.prefix(800)) + " "
-@@ -609 +721 @@ struct NativeChatView: View {
+@@ -609 +724 @@ struct NativeChatView: View {
 -                .lineLimit(5)
 +                .lineLimit(large ? 2 : 5)
-@@ -627 +739 @@ struct NativeChatView: View {
+@@ -627 +742 @@ struct NativeChatView: View {
 -                            Text("Message OpenMind Harness…")
 +                            Text(placeholder)
-@@ -629,0 +742 @@ struct NativeChatView: View {
+@@ -629,0 +745 @@ struct NativeChatView: View {
 +                                .fixedSize(horizontal: false, vertical: true)
-@@ -680 +793 @@ struct NativeChatView: View {
+@@ -680 +796 @@ struct NativeChatView: View {
 -                .font(.body.weight(.semibold))
 +                .font(controlGlyph(.body.weight(.semibold)))
-@@ -720 +833,3 @@ struct NativeChatView: View {
+@@ -720 +836,3 @@ struct NativeChatView: View {
 -                    .lineLimit(1)
 +                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
 +                    .fixedSize(horizontal: false, vertical: true)
 +                    .multilineTextAlignment(.leading)
-@@ -722 +837 @@ struct NativeChatView: View {
+@@ -722 +840 @@ struct NativeChatView: View {
 -                    .font(.caption2.weight(.medium))
 +                    .font(controlGlyph(.caption2.weight(.medium), size: 17))
-@@ -757 +872 @@ struct NativeChatView: View {
+@@ -757 +875 @@ struct NativeChatView: View {
 -                .font(.body.weight(.medium))
 +                .font(controlGlyph(.body.weight(.medium)))
-@@ -778 +893 @@ struct NativeChatView: View {
+@@ -778 +896 @@ struct NativeChatView: View {
 -                .font(.body.weight(.bold))
 +                .font(controlGlyph(.body.weight(.bold)))
 diff --git a/clean-ios/App/NativeOpenAIReplyStream.swift b/clean-ios/App/NativeOpenAIReplyStream.swift
 new file mode 100644
-index 0000000..0fc13a4
+index 0000000000000000000000000000000000000000..0fc13a499fc13d7c9773c69cf1ceadf919f260d6
 --- /dev/null
 +++ b/clean-ios/App/NativeOpenAIReplyStream.swift
 @@ -0,0 +1,143 @@
@@ -973,7 +1023,7 @@ index 0000000..0fc13a4
 +    }
 +}
 diff --git a/clean-ios/App/NativeOpenUICard.swift b/clean-ios/App/NativeOpenUICard.swift
-index 1141763..cd69473 100644
+index 114176333c368409d57ebe6b9831f3de4ff26793..cd69473c1ff96a24dc31accbe9db965d1a86b737 100644
 --- a/clean-ios/App/NativeOpenUICard.swift
 +++ b/clean-ios/App/NativeOpenUICard.swift
 @@ -39 +39 @@ struct NativeOpenUICard: Equatable, Sendable {
@@ -1210,7 +1260,7 @@ index 1141763..cd69473 100644
 +                return append(value, active: active.union([name]), depth: depth + 1,
 +                              allowingMissing: allowingMissing, revealing: revealing)
 diff --git a/clean-ios/App/NativeRuntimeChatClient.swift b/clean-ios/App/NativeRuntimeChatClient.swift
-index 23967d9..a4f0b9a 100644
+index 23967d93052035b7bbb71ae3872067d8e4e414b1..197ca324127bb5330ec2eea8d26f40ba6951a75c 100644
 --- a/clean-ios/App/NativeRuntimeChatClient.swift
 +++ b/clean-ios/App/NativeRuntimeChatClient.swift
 @@ -1,0 +2,3 @@ import Foundation
@@ -1235,12 +1285,74 @@ index 23967d9..a4f0b9a 100644
 +    }
 +#endif
 +
-@@ -38,2 +56,2 @@ struct NativeChatOrigin: Sendable {
+@@ -38,2 +56,64 @@ struct NativeChatOrigin: Sendable {
 -        return components.scheme?.lowercased() == "https" && components.host?.lowercased() == host &&
 -            (components.port ?? 443) == port && components.user == nil && components.password == nil
 +        return components.scheme?.lowercased() == scheme && components.host?.lowercased() == host &&
 +            (components.port ?? (scheme == "https" ? 443 : 80)) == port && components.user == nil && components.password == nil
-@@ -61,2 +79,122 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
++    }
++}
++
++/// Startup reports the actual failed proof phase without displaying any
++/// request URL, headers, private token, body, provider identity, or raw error.
++struct EmbeddedBootstrapFailure: Error, Sendable {
++    enum Stage: String, Sendable {
++        case session = "the private local session"
++        case identity = "the bundled runtime identity"
++        case catalog = "the on-device model catalog"
++    }
++
++    enum Reason: Equatable, Sendable {
++        case rejected, timedOut, transportPolicy, loopbackUnavailable, invalidProof, httpStatus(Int), unexpected
++
++        init(_ error: Error) {
++            if let failure = error as? NativeChatFailure {
++                switch failure {
++                case .unauthorized: self = .rejected
++                case .runtimeHTTP(let status) where (100...599).contains(status): self = .httpStatus(status)
++                case .invalidRuntime, .malformed, .oversized: self = .invalidProof
++                default: self = .unexpected
++                }
++                return
++            }
++            if let failure = error as? URLError {
++                switch failure.code {
++                case .timedOut: self = .timedOut
++                case .appTransportSecurityRequiresSecureConnection, .dataNotAllowed: self = .transportPolicy
++                case .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
++                     .resourceUnavailable, .notConnectedToInternet, .cancelled: self = .loopbackUnavailable
++                default: self = .unexpected
++                }
++                return
++            }
++            self = .unexpected
++        }
++
++        var publicSummary: String {
++            switch self {
++            case .rejected: return "authorization rejected"
++            case .timedOut: return "local connection timed out"
++            case .transportPolicy: return "local connection blocked by network policy"
++            case .loopbackUnavailable: return "local connection unavailable"
++            case .invalidProof: return "invalid or unexpected runtime response"
++            case .httpStatus(let status): return "HTTP \(status)"
++            case .unexpected: return "unexpected local startup failure"
++            }
++        }
++    }
++
++    let stage: Stage
++    let reason: Reason
++
++    init(stage: Stage, underlying: Error) {
++        self.stage = stage
++        self.reason = Reason(underlying)
++    }
++
++    var publicSummary: String {
++        "The bundled Harness could not verify \(stage.rawValue): \(reason.publicSummary). "
++        + "Nothing was sent to an external runtime."
+@@ -61,2 +141,144 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 -    init(runtimeURL: URL, runtimeToken: String) {
 -        origin = NativeChatOrigin(runtimeURL)
 +    convenience init(runtimeURL: URL, runtimeToken: String) {
@@ -1283,15 +1395,37 @@ index 23967d9..a4f0b9a 100644
 +        customSession = Self.session(request: 45, resource: 180)
 +    }
 +
-+    func verifyEmbeddedStatus() async throws -> EmbeddedStatus {
-+        guard origin?.root.scheme == "http" else { throw NativeChatFailure.invalidRuntime }
-+        let session = try await json(Session.self, request(path: "/api/session"), size: 4096)
-+        guard session.csrf.range(of: #"^[A-Za-z0-9_-]{16,128}$"#, options: .regularExpression) != nil else {
-+            throw NativeChatFailure.malformed
++    private func proveEmbedded<T>(_ stage: EmbeddedBootstrapFailure.Stage,
++                                  read: () async throws -> T) async throws -> T {
++        do {
++            return try await read()
++        } catch {
++            if Task.isCancelled || error is CancellationError { throw CancellationError() }
++            // Never retry a rejected identity or weaken an existing proof.
++            throw EmbeddedBootstrapFailure(stage: stage, underlying: error)
 +        }
-+        let value = try await json(EmbeddedStatus.self, request(path: "/api/mobile/status"), size: 16_384)
-+        guard value.isPinnedMobileHarness else { throw NativeChatFailure.malformed }
-+        return value
++    }
++
++    func verifyEmbeddedStatus() async throws -> EmbeddedStatus {
++        try await proveEmbedded(.session) {
++            guard origin?.root.scheme == "http" else { throw NativeChatFailure.invalidRuntime }
++            let session = try await json(Session.self, request(path: "/api/session"), size: 4096)
++            guard session.csrf.range(of: #"^[A-Za-z0-9_-]{16,128}$"#, options: .regularExpression) != nil else {
++                throw NativeChatFailure.malformed
++            }
++        }
++        return try await proveEmbedded(.identity) {
++            let value = try await json(EmbeddedStatus.self, request(path: "/api/mobile/status"), size: 16_384)
++            guard value.isPinnedMobileHarness else { throw NativeChatFailure.malformed }
++            return value
++        }
++    }
++
++    func verifyEmbeddedProviders() async throws -> [NativeChatProvider] {
++        try await proveEmbedded(.catalog) {
++            guard origin?.root.scheme == "http" else { throw NativeChatFailure.invalidRuntime }
++            return try await providers()
++        }
 +    }
 +
 +    static let embeddedReadOnlyTools: Set<String> = ["omh_status", "omh_task_list"]
@@ -1365,18 +1499,18 @@ index 23967d9..a4f0b9a 100644
 +
 +    private init(origin: NativeChatOrigin?, runtimeToken: String) {
 +        self.origin = origin
-@@ -66 +204 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+@@ -66 +288 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 -        customSession = Self.session(request: 30, resource: 60)
 +        customSession = Self.session(request: 45, resource: 180)
-@@ -76 +214 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+@@ -76 +298 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 -    private static func session(request: TimeInterval, resource: TimeInterval) -> URLSession {
 +    private static func session(request: TimeInterval, resource: TimeInterval, localOnly: Bool = false) -> URLSession {
-@@ -81,0 +220,4 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+@@ -81,0 +304,4 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 +        if localOnly {
 +            // A device's HTTP proxy must never receive the launch credential.
 +            configuration.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false, "ProxyAutoConfigEnable": false, "ProxyAutoDiscoveryEnable": false]
 +        }
-@@ -184,2 +326,5 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+@@ -184,2 +410,5 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 -    func sendCustom(body: Data, provider: PersonalProvider) async throws -> String {
 -        // The two sessions never share header credentials or a destination.
 +    @MainActor
@@ -1384,13 +1518,13 @@ index 23967d9..a4f0b9a 100644
 +        // The two sessions never share headers, credentials or a destination.
 +        guard provider.endpoint.scheme?.lowercased() == "https" else { throw NativeChatFailure.malformed }
 +        let streaming = provider.responseMode == .streaming
-@@ -191 +336 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+@@ -191 +420 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 -        request.setValue("application/json", forHTTPHeaderField: "Accept")
 +        request.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
-@@ -192,0 +338,2 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+@@ -192,0 +422,2 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 +        let transfer = bytes.task
 +        defer { transfer.cancel() }
-@@ -197,5 +344,29 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+@@ -197,5 +428,29 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 -        guard response.mimeType?.lowercased() == "application/json" else { throw NativeChatFailure.malformed }
 -        let data = try await Self.collect(bytes, limit: 524_288)
 -        guard let reply = try? JSONDecoder().decode(PersonalReply.self, from: data),
@@ -1426,7 +1560,7 @@ index 23967d9..a4f0b9a 100644
 +            transfer.cancel()
 +        }
 diff --git a/clean-ios/App/OpenMindApp.swift b/clean-ios/App/OpenMindApp.swift
-index fd3ece4..16a8a72 100644
+index fd3ece40ded0acb3bed8151fceff2f1f2bbdf910..16a8a72f272b33c6663c1187fb79fc3a31570f2a 100644
 --- a/clean-ios/App/OpenMindApp.swift
 +++ b/clean-ios/App/OpenMindApp.swift
 @@ -8,0 +9,4 @@ struct OpenMindApp: App {
@@ -1437,7 +1571,7 @@ index fd3ece4..16a8a72 100644
 @@ -9,0 +14 @@ struct OpenMindApp: App {
 +#endif
 diff --git a/clean-ios/App/PersonalProvider.swift b/clean-ios/App/PersonalProvider.swift
-index 6fb00b7..f3aabfc 100644
+index 6fb00b70bed211f344010acfb5c4c66242f6b5fc..f3aabfc97bdcc54c9c1b05e8134dab7714001d56 100644
 --- a/clean-ios/App/PersonalProvider.swift
 +++ b/clean-ios/App/PersonalProvider.swift
 @@ -10,0 +11 @@ struct PersonalProvider {
@@ -1553,7 +1687,7 @@ index 6fb00b7..f3aabfc 100644
 +                                                     responseMode: responseMode) else {
 diff --git a/clean-ios/EMBEDDED-IOS.md b/clean-ios/EMBEDDED-IOS.md
 new file mode 100644
-index 0000000..cf285f1
+index 0000000000000000000000000000000000000000..cf285f1cc05b133ce3f83b7c2c520fd571ae46c6
 --- /dev/null
 +++ b/clean-ios/EMBEDDED-IOS.md
 @@ -0,0 +1,28 @@
@@ -1587,7 +1721,7 @@ index 0000000..cf285f1
 +The isolated GitHub workflow restores the pinned clean app base and applies its audited overlay only in runner staging. It performs a fresh iPad test and only then builds the exact same guest payload for a physical ARM64 iPhone/iPad in one unsigned IPA. The checksum and provenance files name the workflow commit, app base, overlay digest and tested tree, and guest image. Signing is required to install on physical Apple devices. The workflow does not publish a release.
 diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.h b/clean-ios/Embedded/OMHEmbeddedGuest.h
 new file mode 100644
-index 0000000..ed2af0f
+index 0000000000000000000000000000000000000000..ed2af0faa0c2b73b7e9839c2cbc77199d7204ddf
 --- /dev/null
 +++ b/clean-ios/Embedded/OMHEmbeddedGuest.h
 @@ -0,0 +1,12 @@
@@ -1605,7 +1739,7 @@ index 0000000..ed2af0f
 +NS_ASSUME_NONNULL_END
 diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.m b/clean-ios/Embedded/OMHEmbeddedGuest.m
 new file mode 100644
-index 0000000..0729ad5
+index 0000000000000000000000000000000000000000..0729ad526800cf2eb700f85196534eac0de68c71
 --- /dev/null
 +++ b/clean-ios/Embedded/OMHEmbeddedGuest.m
 @@ -0,0 +1,349 @@
@@ -1960,7 +2094,7 @@ index 0000000..0729ad5
 +}
 diff --git a/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift b/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift
 new file mode 100644
-index 0000000..d6e0b0a
+index 0000000000000000000000000000000000000000..d6e0b0acb701f8657233aaf72bda9a0d6c33cce5
 --- /dev/null
 +++ b/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift
 @@ -0,0 +1,88 @@
@@ -2052,9 +2186,31 @@ index 0000000..d6e0b0a
 +        shot("06-native-relaunch")
 +    }
 +}
+diff --git a/clean-ios/NativeChatTests/NativeChatProtocolTests.swift b/clean-ios/NativeChatTests/NativeChatProtocolTests.swift
+index 6314cc845447ce73456e5e04e61c2253d634e194..5121d75e8ad2ecf657578fe086bdc9fe833944bf 100644
+--- a/clean-ios/NativeChatTests/NativeChatProtocolTests.swift
++++ b/clean-ios/NativeChatTests/NativeChatProtocolTests.swift
+@@ -84,0 +85,17 @@ final class NativeChatProtocolTests: XCTestCase {
++
++        let rejected = EmbeddedBootstrapFailure(stage: .session, underlying: NativeChatFailure.unauthorized)
++        XCTAssertEqual(rejected.reason, .rejected)
++        XCTAssertEqual(rejected.publicSummary,
++            "The bundled Harness could not verify the private local session: authorization rejected. Nothing was sent to an external runtime.")
++        let transport = EmbeddedBootstrapFailure(stage: .session,
++            underlying: URLError(.cannotConnectToHost, userInfo: [NSLocalizedDescriptionKey: "must-not-escape"]))
++        XCTAssertEqual(transport.reason, .loopbackUnavailable)
++        XCTAssertFalse(transport.publicSummary.contains("must-not-escape"))
++        XCTAssertEqual(EmbeddedBootstrapFailure(stage: .session, underlying: URLError(.timedOut)).reason, .timedOut)
++        XCTAssertEqual(EmbeddedBootstrapFailure(stage: .session,
++            underlying: URLError(.appTransportSecurityRequiresSecureConnection)).reason, .transportPolicy)
++        XCTAssertEqual(EmbeddedBootstrapFailure(stage: .identity, underlying: NativeChatFailure.malformed).reason, .invalidProof)
++        let unavailable = EmbeddedBootstrapFailure(stage: .catalog, underlying: NativeChatFailure.runtimeHTTP(503))
++        XCTAssertEqual(unavailable.reason, .httpStatus(503))
++        XCTAssertEqual(unavailable.publicSummary,
++            "The bundled Harness could not verify the on-device model catalog: HTTP 503. Nothing was sent to an external runtime.")
 diff --git a/clean-ios/NativeChatTests/NativeCustomStreamingTests.swift b/clean-ios/NativeChatTests/NativeCustomStreamingTests.swift
 new file mode 100644
-index 0000000..61c7b3e
+index 0000000000000000000000000000000000000000..61c7b3eb7f9b567f684ef194ba67545221a19cf8
 --- /dev/null
 +++ b/clean-ios/NativeChatTests/NativeCustomStreamingTests.swift
 @@ -0,0 +1,102 @@
@@ -2161,7 +2317,7 @@ index 0000000..61c7b3e
 +    }
 +}
 diff --git a/clean-ios/NativeChatTests/NativeOpenUICardTests.swift b/clean-ios/NativeChatTests/NativeOpenUICardTests.swift
-index 3abf403..966c217 100644
+index 3abf403dfa03a8f60b32fe350a2424e96925ed3e..966c217df292b7d67029957e49931e51533ddc14 100644
 --- a/clean-ios/NativeChatTests/NativeOpenUICardTests.swift
 +++ b/clean-ios/NativeChatTests/NativeOpenUICardTests.swift
 @@ -30,0 +31,81 @@ final class NativeOpenUICardTests: XCTestCase {
@@ -2248,7 +2404,7 @@ index 3abf403..966c217 100644
 +
 diff --git a/clean-ios/local-runtime/README.md b/clean-ios/local-runtime/README.md
 new file mode 100644
-index 0000000..6061089
+index 0000000000000000000000000000000000000000..60610891bb8d4abb2583406fe772a3c3338fa4e0
 --- /dev/null
 +++ b/clean-ios/local-runtime/README.md
 @@ -0,0 +1,21 @@
@@ -2275,7 +2431,7 @@ index 0000000..6061089
 +The native app's separate gate must launch the installed bundle in airplane mode (or with proven external network blocked), verify local guest provenance and port via the app-owned callback, execute the fixed Harness workspace proof, make a real local MCP initialize/list/call, check rejection without auth and absence of external traffic, then exercise restart/cancel, both SwiftUI sizes, and preserve verified unsigned packaging. Physical device installation requires normal signing; this stage does not sign.
 diff --git a/clean-ios/local-runtime/check-mobile-runtime.mjs b/clean-ios/local-runtime/check-mobile-runtime.mjs
 new file mode 100644
-index 0000000..b19f96e
+index 0000000000000000000000000000000000000000..b19f96e7f94687eaf39aeaf4113569540d6f8fb7
 --- /dev/null
 +++ b/clean-ios/local-runtime/check-mobile-runtime.mjs
 @@ -0,0 +1,104 @@
@@ -2385,7 +2541,7 @@ index 0000000..b19f96e
 +}
 diff --git a/clean-ios/local-runtime/mobile-runtime.mjs b/clean-ios/local-runtime/mobile-runtime.mjs
 new file mode 100644
-index 0000000..7169b2c
+index 0000000000000000000000000000000000000000..7169b2cab525e6c0f24100f6bdf864eca129deb7
 --- /dev/null
 +++ b/clean-ios/local-runtime/mobile-runtime.mjs
 @@ -0,0 +1,240 @@
@@ -2631,7 +2787,7 @@ index 0000000..7169b2c
 +}
 diff --git a/clean-ios/project-embedded.yml b/clean-ios/project-embedded.yml
 new file mode 100644
-index 0000000..6f702e4
+index 0000000000000000000000000000000000000000..6f702e4bf0e1ebf58d25fca3a4404f8fe156472f
 --- /dev/null
 +++ b/clean-ios/project-embedded.yml
 @@ -0,0 +1,98 @@
@@ -2735,7 +2891,7 @@ index 0000000..6f702e4
 +      targets: [OpenMindEmbeddedUnitTests, OpenMindEmbeddedUITests]
 diff --git a/clean-ios/scripts/build-embedded-ios-libraries.sh b/clean-ios/scripts/build-embedded-ios-libraries.sh
 new file mode 100644
-index 0000000..fc99f2d
+index 0000000000000000000000000000000000000000..fc99f2d6e1fb95506d13ec04d5e741fc433c1e6b
 --- /dev/null
 +++ b/clean-ios/scripts/build-embedded-ios-libraries.sh
 @@ -0,0 +1,49 @@
@@ -2790,7 +2946,7 @@ index 0000000..fc99f2d
 +done
 diff --git a/clean-ios/scripts/build-local-runtime.sh b/clean-ios/scripts/build-local-runtime.sh
 new file mode 100755
-index 0000000..15e01c7
+index 0000000000000000000000000000000000000000..15e01c7a6f8cf236d0fd965f9ba66fb667efe72b
 --- /dev/null
 +++ b/clean-ios/scripts/build-local-runtime.sh
 @@ -0,0 +1,110 @@
@@ -2906,7 +3062,7 @@ index 0000000..15e01c7
 +printf 'Verified bundled ARM64 guest archive: %s\n' "$OUT"
 diff --git a/clean-ios/scripts/package-embedded-ipa.sh b/clean-ios/scripts/package-embedded-ipa.sh
 new file mode 100644
-index 0000000..f43e68a
+index 0000000000000000000000000000000000000000..f43e68a529801cb2da59c748ebc2ca2407d90c34
 --- /dev/null
 +++ b/clean-ios/scripts/package-embedded-ipa.sh
 @@ -0,0 +1,60 @@

@@ -134,7 +134,14 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         let composer = app.textViews["native-chat-composer"]
         guard composer.waitForExistence(timeout: 200) else {
             evidence("failure-startup")
-            XCTFail("The production embedded composer never appeared")
+            let status = app.staticTexts["embedded-startup-status"]
+            let label = status.exists ? status.label : ""
+            // CI receives only the app's allowlisted static
+            // diagnostic. Do not emit any arbitrary accessible text.
+            let safe = #"^The bundled Harness could not verify (the private local session|the bundled runtime identity|the on-device model catalog): (authorization rejected|local connection timed out|local connection blocked by network policy|local connection unavailable|invalid or unexpected runtime response|HTTP [1-5][0-9]{2}|unexpected local startup failure)\. Nothing was sent to an external runtime\.$"#
+            let details = label.range(of: safe, options: .regularExpression) != nil
+                ? label : "No recognized handshake detail was visible."
+            XCTFail("The production embedded composer never appeared. " + details)
             throw LayoutFailure.startup
         }
         XCTAssertFalse(app.webViews.firstMatch.exists)
@@ -275,6 +282,14 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         XCTAssertEqual(newChat.label, "New chat", "The large-text icon-only control must keep its accessible action name")
         try requireOnScreen(composer, in: app)
         XCTAssertEqual(composer.label, "Message composer")
+        let status = app.staticTexts["native-chat-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue([
+            "Connected. Choose a model provider.",
+            "Connected. No model is configured. Add a custom API or configure a provider on your runtime."
+        ].contains(status.label), "The actual connection status must retain its full accessible label")
+        XCTAssertTrue(app.frame.contains(status.frame))
+        XCTAssertGreaterThanOrEqual(status.frame.height, 44, "The readable status must scale at the maximum system text size")
         evidence("06-system-large-chat")
         try audit(app, screen: "chat")
 
