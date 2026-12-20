@@ -305,6 +305,16 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         // button, stay fully visible, and dismiss through a real native tap.
         try requireOnScreen(done, in: app, minimum: 50)
         XCTAssertEqual(done.label, "Done")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let navigation = app.navigationBars["On-device Harness"]
+            XCTAssertGreaterThanOrEqual(navigation.frame.width, app.frame.width * 0.85,
+                "Maximum-text iPad must use the full presentation, not a compact form sheet")
+            let localOnly = app.staticTexts["embedded-local-only"]
+            try requireOnScreen(localOnly, in: app)
+            XCTAssertEqual(localOnly.label, "No external Harness host is required.")
+            XCTAssertLessThanOrEqual(localOnly.frame.maxY, done.frame.minY,
+                "The full explanation must fit above the pinned Done button")
+        }
         evidence("07-system-large-harness-settings")
         try audit(app, screen: "harness")
         try visibleButton("Done", in: app)
@@ -340,7 +350,7 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
             "Plan a project", "Review some code", "Explain a concept", "Message composer",
             "Message", "Message OpenMind Harness…", "Model", "Select a model", "Add files",
             "Send message", "On-device Harness", "Bundled Harness", "Read-only workspace check",
-            "Review workspace check", "Stop on-device Harness", "Done",
+            "Review workspace check", "Stop on-device Harness", "Workspace history", "Done",
             "No external Harness host is required.", "Connected. Choose a model provider.",
             "Connected. No model is configured. Add a custom API or configure a provider on your runtime.",
             "Reads one example included in the app. No personal file or model service is used."]
@@ -350,7 +360,8 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
             "native-chat-status", "native-chat-composer", "native-chat-attach", "native-chat-model",
             "native-chat-send", "native-chat-suggestion-plan", "native-chat-suggestion-review",
             "native-chat-suggestion-explain", "embedded-runtime-identity",
-            "embedded-review-workspace", "embedded-workspace-result", "embedded-stop"]
+            "embedded-review-workspace", "embedded-workspace-result", "embedded-stop",
+            "embedded-open-history", "embedded-local-only"]
         let element = issue.element
         let rawLabel = element?.label ?? ""
         let rawID = element?.identifier ?? ""

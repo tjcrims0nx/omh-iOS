@@ -144,15 +144,16 @@ index 0000000000000000000000000000000000000000..96bf60ed1e4a66cbcd822b430a3cb5b6
 +#endif
 diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a4457c856a69051a83496c49af1303d97071be65
+index 0000000000000000000000000000000000000000..6baffd66668691552fb00821dbd96a2a6fecc675
 --- /dev/null
 +++ b/clean-ios/App/EmbeddedWorkspace.swift
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,432 @@
 +#if OMH_EMBEDDED_GUEST
 +import Foundation
 +import OMHMCP
 +import Security
 +import SwiftUI
++import UIKit
 +
 +@MainActor
 +final class EmbeddedGuestCoordinator: ObservableObject {
@@ -296,7 +297,9 @@ index 0000000000000000000000000000000000000000..a4457c856a69051a83496c49af1303d9
 +@MainActor
 +struct EmbeddedWorkspace: View {
 +    @ObservedObject var guest: EmbeddedGuestCoordinator
++    @Environment(\.dynamicTypeSize) private var typeSize
 +    @State private var sheet: Sheet?
++    @State private var showingAccessibleHarness = false
 +    private enum Sheet: String, Identifiable {
 +        case runtime, provider, bridge
 +        var id: String { rawValue }
@@ -305,7 +308,7 @@ index 0000000000000000000000000000000000000000..a4457c856a69051a83496c49af1303d9
 +    var body: some View {
 +        Group {
 +            if guest.phase == .ready, let model = guest.model {
-+                NativeChatView(model: model, onSettings: { sheet = .runtime },
++                NativeChatView(model: model, onSettings: presentHarness,
 +                               onProviderSettings: { sheet = .provider },
 +                               onBridge: { sheet = .bridge })
 +            } else {
@@ -337,17 +340,36 @@ index 0000000000000000000000000000000000000000..a4457c856a69051a83496c49af1303d9
 +        .sheet(item: $sheet) { item in
 +            switch item {
 +            case .runtime:
-+                if let model = guest.model, let proof = guest.proof {
-+                    EmbeddedRuntimeInfo(model: model, proof: proof, stop: { guest.stop() })
-+                }
++                harnessInfo
 +            case .provider:
 +                PersonalProviderSettings { guest.model?.providerSettingsDidChange() }
 +            case .bridge:
 +                if let model = guest.model { EmbeddedBridgeView(model: model) }
 +            }
 +        }
++        .fullScreenCover(isPresented: $showingAccessibleHarness) {
++            harnessInfo
++        }
 +        .onAppear { guest.startIfNeeded() }
 +        .preferredColorScheme(.dark)
++    }
++
++    // The compact iPad sheet cannot fit the scaled form between the
++    // navigation title and Done. Present the same settings in the full
++    // viewport at accessibility text sizes, without capping Dynamic Type.
++    private func presentHarness() {
++        if UIDevice.current.userInterfaceIdiom == .pad && typeSize.isAccessibilitySize {
++            showingAccessibleHarness = true
++        } else {
++            sheet = .runtime
++        }
++    }
++
++    @ViewBuilder
++    private var harnessInfo: some View {
++        if let model = guest.model, let proof = guest.proof {
++            EmbeddedRuntimeInfo(model: model, proof: proof, stop: { guest.stop() })
++        }
 +    }
 +}
 +
@@ -366,23 +388,26 @@ index 0000000000000000000000000000000000000000..a4457c856a69051a83496c49af1303d9
 +        NavigationStack {
 +            Form {
 +                Section("Bundled Harness") {
-+                    Text("Linux \(proof.platform.arch), on this device")
++                    wrap(Text("Linux \(proof.platform.arch), on this device"))
 +                        .accessibilityIdentifier("embedded-runtime-identity")
-+                    Text(String(proof.revision.prefix(12))).monospaced()
-+                    Text("No external Harness host is required.")
++                    wrap(Text(String(proof.revision.prefix(12))).monospaced())
++                    wrap(Text("No external Harness host is required."))
++                        .accessibilityIdentifier("embedded-local-only")
 +                }
 +                Section("Read-only workspace check") {
-+                    Text("Reads one example included in the app. No personal file or model service is used.")
-+                    Button("Review workspace check") { confirming = true }
++                    wrap(Text("Reads one example included in the app. No personal file or model service is used."))
++                    Button { confirming = true } label: { wrap(Text("Review workspace check")) }
 +                        .disabled(work != nil)
 +                        .accessibilityIdentifier("embedded-review-workspace")
 +                    if !result.isEmpty {
-+                        Text(result).accessibilityIdentifier("embedded-workspace-result")
++                        wrap(Text(result)).accessibilityIdentifier("embedded-workspace-result")
 +                    }
 +                }
-+                Button("Stop on-device Harness", role: .destructive) { dismiss(); stop() }
-+                    .accessibilityIdentifier("embedded-stop")
-+                Button("Workspace history") { showingHistory = true }
++                Button(role: .destructive) { dismiss(); stop() } label: {
++                    wrap(Text("Stop on-device Harness"))
++                }
++                .accessibilityIdentifier("embedded-stop")
++                Button { showingHistory = true } label: { wrap(Text("Workspace history")) }
 +                    .accessibilityIdentifier("embedded-open-history")
 +            }
 +            .navigationTitle("On-device Harness")
@@ -416,6 +441,11 @@ index 0000000000000000000000000000000000000000..a4457c856a69051a83496c49af1303d9
 +            } message: { Text("OpenMind will read only its installed example file.") }
 +            .onDisappear { work?.cancel(); work = nil }
 +        }
++    }
++
++    private func wrap(_ text: Text) -> some View {
++        text.multilineTextAlignment(.leading)
++            .fixedSize(horizontal: false, vertical: true)
 +    }
 +
 +    private func check() {
