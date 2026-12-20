@@ -77,8 +77,24 @@ final class WorkspaceTests: XCTestCase {
                       "Tapping Connect did not dismiss the connection form")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15),
                       "The connection keyboard still covers the workspace")
+        let status = app.staticTexts["workspace-startup-status"]
+        let resolved = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false OR label == %@", "Runtime unavailable"), object: status)
+        // The app bounds the document at 45s and then the render at 15s.
+        // Observe the native gate instead of polling the hidden WebKit subtree.
+        let outcome = XCTWaiter.wait(for: [resolved], timeout: 65)
+        guard outcome == .completed, !status.exists else {
+            capture("04-attachments-connect-button-startup-failure")
+            let detail = app.staticTexts["workspace-startup-error"]
+            XCTFail(detail.exists ? detail.label : "OpenUI did not finish startup after tapping Connect.")
+            return
+        }
         let web = app.webViews.firstMatch
-        XCTAssertTrue(web.textViews["Message composer"].waitForExistence(timeout: 30))
+        guard web.textViews["Message composer"].waitForExistence(timeout: 5) else {
+            attachOpenUI(web)
+            XCTFail("The real OpenUI composer did not appear after explicit Connect.")
+            return
+        }
         verifyAttachmentMenu(in: web, scenario: "connect-button")
     }
 
@@ -103,7 +119,7 @@ final class WorkspaceTests: XCTestCase {
         if !found { attachOpenUI(web) }
         XCTAssertTrue(found, "The named attachment disclosure was not exposed")
         XCTAssertTrue(menu.isHittable)
-        if ["first-connect", "startup-retry"].contains(scenario), UIDevice.current.userInterfaceIdiom == .phone {
+        if ["first-connect", "connect-button", "startup-retry"].contains(scenario), UIDevice.current.userInterfaceIdiom == .phone {
             // Exercise a single physical tap at the visible control's center.
             // The element action can focus this WebKit AX node without delivering a touch.
             let buttonFrame = menu.frame
@@ -197,11 +213,13 @@ final class WorkspaceTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .pad { disconnectRuntimeAfterTest(app) }
     }
 
-    func testLiveOpenUIUsesPersonalModelProvider() {
+    @MainActor
+    func testLiveOpenUIUsesPersonalModelProvider() async throws {
         let app = XCUIApplication()
-        app.launchArguments.append("-OMHInspectVisualParity")
+        let session = UUID()
+        app.launchArguments += ["-OMHInspectVisualParity", session.uuidString.lowercased()]
         let web = launchRuntime(app, inspectComposer: true)
-        let motion = assertVisualParity(in: web, fields: ["palette=desktop", "chips=desktop"], animationField: "silver")
+        let motion = try await assertVisualParity(session, fields: ["palette=desktop", "chips=desktop"], animationField: "silver")
         capture("17-desktop-purple-palette-and-composer")
         app.buttons["Custom model provider"].tap()
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 10))
@@ -231,12 +249,14 @@ final class WorkspaceTests: XCTestCase {
         if !send.isHittable { web.swipeUp() }
         XCTAssertTrue(send.isHittable, "Could not reach Send in the model test")
         send.tap()
-        _ = assertVisualParity(in: web, fields: ["palette=desktop"], animationField: "thinking", motion: motion)
+        _ = try await assertVisualParity(session, fields: ["palette=desktop"], animationField: "thinking", motion: motion)
         capture("18-purple-chrome-thinking")
+        let (_, released) = try await visualFixture(session, "release", method: "POST")
+        guard released == 204 else { throw VisualFixtureFailure.status(released) }
         let answer = web.staticTexts["Custom HTTPS model replied."]
         XCTAssertTrue(answer.waitForExistence(timeout: 30), "Custom model did not return a visible reply")
-        _ = assertVisualParity(in: web, fields: ["palette=desktop", "silver=" + motion, "observed-thinking=true"],
-                               animationField: "reply", motion: motion)
+        _ = try await assertVisualParity(session, fields: ["palette=desktop", "silver=" + motion, "observed-thinking=true"],
+                                         animationField: "reply", motion: motion)
         capture("19-desktop-purple-reply-and-silver-composer")
         app.buttons["Custom model provider"].tap()
         let remove = app.buttons["Remove provider"]
@@ -313,26 +333,50 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, "Startup fixture did not complete " + path)
     }
 
-    private func assertVisualParity(in web: XCUIElement, fields: [String], animationField: String,
-                                    motion: String? = nil) -> String {
+    private enum VisualFixtureFailure: LocalizedError {
+        case status(Int)
+        case missing([String], String)
+
+        var errorDescription: String? {
+            switch self {
+            case .status(let code): return "HTTPS visual fixture returned \(code)"
+            case .missing(let fields, let observed): return "Expected \(fields.joined(separator: ", ")); observed \(observed)"
+            }
+        }
+    }
+
+    private func visualFixture(_ session: UUID, _ action: String, method: String = "GET") async throws -> (Data, Int) {
+        // Simulator-only fixture token, not the provider Bearer or an account credential.
+        let url = URL(string: "https://[::1]:4443/__omh_visual/" + session.uuidString.lowercased() + "/" + action)!
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        request.httpMethod = method
+        let authorization = Data("omh:runtime-simulator-fixture-not-a-secret".utf8).base64EncodedString()
+        request.setValue("Basic " + authorization, forHTTPHeaderField: "Authorization")
+        let (body, response) = try await URLSession.shared.data(for: request)
+        return (body, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    @MainActor
+    private func assertVisualParity(_ session: UUID, fields: [String], animationField: String,
+                                    motion: String? = nil) async throws -> String {
         let expectedMotion = motion ?? (UIAccessibility.isReduceMotionEnabled ? "static" : "animated")
         let expectedFields = fields + [animationField + "=" + expectedMotion,
                                        expectedMotion == "static" ? "motion=reduced" : "motion=full"]
         let prefix = "Visual parity: "
-        let fieldPredicates = expectedFields.map { field in
-            NSPredicate(format: "label BEGINSWITH %@ OR label CONTAINS %@ OR label ENDSWITH %@",
-                        prefix + field + "; ", "; " + field + "; ", "; " + field)
-        }
-        let condition = NSCompoundPredicate(andPredicateWithSubpredicates:
-            [NSPredicate(format: "label BEGINSWITH %@", prefix)] + fieldPredicates)
-        // Evaluate all exact tokens together in each AX snapshot. Reading
-        // .label from a matched element re-resolves its changing identity.
-        let probe = web.staticTexts.matching(condition).firstMatch
-        if !probe.waitForExistence(timeout: 10) {
-            capture("visual-parity-\(animationField)-failure")
-            XCTFail("Expected one visual probe with \(expectedFields.joined(separator: ", "))")
-        }
-        return expectedMotion
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        var observed = "no visual report"
+        repeat {
+            let (body, status) = try await visualFixture(session, "snapshot")
+            guard status == 200 || status == 204 else { throw VisualFixtureFailure.status(status) }
+            if status == 200, let report = String(data: body, encoding: .utf8), report.hasPrefix(prefix) {
+                observed = report
+                let tokens = Set(String(report.dropFirst(prefix.count)).components(separatedBy: "; "))
+                if expectedFields.allSatisfy(tokens.contains) { return expectedMotion }
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        capture("visual-parity-\(animationField)-failure")
+        throw VisualFixtureFailure.missing(expectedFields, observed)
     }
 
     private func launchRuntime(_ app: XCUIApplication, inspectComposer: Bool = false) -> XCUIElement {

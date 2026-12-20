@@ -8,8 +8,8 @@ import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
-import {setTimeout as delay} from 'node:timers/promises';
 import {makeCompanion} from './https.mjs';
+import {makeVisualFixture} from './visual-fixture.mjs';
 
 const [harness, bridge, dir, python] = process.argv.slice(2).map(p => resolve(p));
 const from = (base, name) => import(pathToFileURL(join(base, name)));
@@ -40,6 +40,12 @@ await writeFile(join(dir, 'evidence.sha256'), createHash('sha256').update(await 
 const evidence = await connectEvidence({executable: process.execPath, python, database, server: join(bridge, 'evidence/server.mjs')});
 const {server: dashboard} = await startDashboardServer(join(dir, 'harness-state'), {port: 0, workspace: dir, chatEnv: {}});
 const companion = makeCompanion({...tls, token: runtimeToken, upstreamPort: dashboard.address().port});
+const visualFixture = makeVisualFixture(runtimeToken);
+const [companionRequest] = companion.listeners('request');
+companion.removeListener('request', companionRequest);
+companion.on('request', (req, res) => {
+ if (!visualFixture.handle(req, res)) companionRequest(req, res);
+});
 let stateRequestSequence = 0;
 companion.on('request', (req, res) => {
  if (req.url === '/api/state') {
@@ -179,8 +185,9 @@ const models = createServer(tls, async (req, res) => {
   if (body.model !== 'fixture/model' || body.stream !== false ||
       body.messages?.at(-1)?.content !== 'Verify the custom API') { res.writeHead(400).end(); return; }
   await record({kind:'personal-provider', model:'fixture/model', bearer:true});
-  // Hold the fixture response long enough for both simulators to capture the live orb.
-  await delay(9000);
+  // Release only after XCTest observed the actual thinking frame and captured it.
+  // The genuine request and its Bearer proof above are unchanged.
+  if (!await visualFixture.waitForRelease()) { res.writeHead(504).end(); return; }
   res.writeHead(200, {'Content-Type':'application/json'});
   res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'Custom HTTPS model replied.'}}]}));
  } catch {

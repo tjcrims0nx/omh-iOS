@@ -433,13 +433,31 @@ private struct Dashboard: UIViewRepresentable {
                 schedule();
                 """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
             configuration.userContentController.addUserScript(script)
-            if ProcessInfo.processInfo.arguments.contains("-OMHInspectVisualParity") {
-                // Evidence only, in the isolated world of the local simulator fixture.
+            let arguments = ProcessInfo.processInfo.arguments
+            if runtime.url.absoluteString == "https://[::1]:4443",
+               let flag = arguments.firstIndex(of: "-OMHInspectVisualParity"),
+               let raw = arguments.dropFirst(flag + 1).first,
+               let session = UUID(uuidString: raw) {
+                // DEBUG-only, for the exact synthetic HTTPS fixture. Keep visual
+                // observations out of WebKit AX and never read or send chat/keys.
                 let visualProbe = WKUserScript(source: #"""
                     (() => {
-                        const output = document.createElement('span');
-                        output.style.cssText = 'position:fixed;right:1px;top:1px;pointer-events:none;font-size:1px';
-                        document.body.appendChild(output);
+                        const endpoint = '/__omh_visual/\#(session.uuidString.lowercased())/report';
+                        let lastReport = '', sequence = 0;
+                        const publish = state => {
+                            if (state === lastReport) return;
+                            lastReport = state;
+                            const seq = ++sequence;
+                            const url = endpoint + '?seq=' + seq + '&state=' + encodeURIComponent(state);
+                            const transmit = attempt => {
+                                const retry = () => {
+                                    if (attempt < 3 && seq === sequence) setTimeout(() => transmit(attempt + 1), 150);
+                                };
+                                fetch(url, {cache:'no-store', credentials:'same-origin'})
+                                    .then(result => { if (!result.ok) retry(); }, retry);
+                            };
+                            transmit(1);
+                        };
                         const motion = matchMedia('(prefers-reduced-motion: reduce)');
                         let chipsSeen = false, thinkingSeen = false, frame = null, resample = null;
                         let samples = new WeakMap();
@@ -535,15 +553,13 @@ private struct Dashboard: UIViewRepresentable {
                                 '; motion=' + (motion.matches ? 'reduced' : 'full') +
                                 '; silver=' + silver + '; thinking=' + thinking +
                                 '; observed-thinking=' + thinkingSeen + '; reply=' + reply;
-                            if (output.textContent !== state) output.textContent = state;
+                            publish(state);
                             if ([silver, thinking, reply].includes('sampling') && resample === null) {
                                 resample = setTimeout(() => { resample = null; schedule(); }, 80);
                             }
                         };
                         const schedule = () => { if (frame === null) frame = requestAnimationFrame(measure); };
-                        const observer = new MutationObserver(changes => {
-                            if (changes.some(change => !output.contains(change.target))) schedule();
-                        });
+                        const observer = new MutationObserver(schedule);
                         observer.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true,
                             attributeFilter: ['class', 'data-active', 'data-drifting', 'data-renderer', 'style']});
                         motion.addEventListener('change', () => {
@@ -630,11 +646,19 @@ private struct Dashboard: UIViewRepresentable {
         }
         func open(_ view: WKWebView) {
             initialNavigation = view.load(URLRequest(url: runtime.url, cachePolicy: .reloadIgnoringLocalCacheData))
+            // A new private WebKit session can cold-start both child processes
+            // before beginning TLS. Give the document its own finite budget.
+            armOpeningWatchdog(45_000_000_000,
+                               failure: "The trusted HTTPS workspace document did not finish loading in time.",
+                               in: view)
+        }
+
+        private func armOpeningWatchdog(_ nanoseconds: UInt64, failure: String, in view: WKWebView) {
+            watchdog?.cancel()
             watchdog = Task { @MainActor [weak self, weak view] in
-                // Bound even a navigation that never returns or a suspended WebContent process.
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                try? await Task.sleep(nanoseconds: nanoseconds)
                 guard !Task.isCancelled, let self, self.opening else { return }
-                self.fail("The trusted HTTPS workspace did not open in time.")
+                self.fail(failure)
                 view?.stopLoading()
             }
         }
@@ -709,6 +733,10 @@ private struct Dashboard: UIViewRepresentable {
         }
         func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
             guard opening, let navigation, initialNavigation === navigation, runtime.accepts(view.url) else { return }
+            let renderFailure = "The trusted runtime loaded, but OpenUI did not render. Check the mobile OpenUI build."
+            // Replace, rather than extend, the document watchdog. The native
+            // render deadline still runs if the WebContent timer cannot run.
+            armOpeningWatchdog(15_000_000_000, failure: renderFailure, in: view)
             // A successful document load is not a mounted OpenUI app. In an
             // isolated world, give the actual visible React shell two frames
             // before revealing it. This check sends no credentials or bridge messages.
@@ -739,7 +767,7 @@ private struct Dashboard: UIViewRepresentable {
                     self.clearOpening()
                     self.ready()
                 } else {
-                    self.fail("The trusted runtime loaded, but OpenUI did not render. Check the mobile OpenUI build.")
+                    self.fail(renderFailure)
                 }
             }
         }
