@@ -38,7 +38,12 @@ def check(ok, why):
         raise ValueError(why)
 
 def gh(route):
-    return subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{route}"])
+    argv = ["gh", "api", "--hostname", "github.com"]
+    if re.fullmatch(r"actions/jobs/[1-9][0-9]*/logs", route):
+        # Raw GitHub console logs contain SGR attributes. Capture only in memory;
+        # never print them to a terminal, report, or artifact.
+        argv.append("--allow-escape-sequences")
+    return subprocess.check_output([*argv, f"repos/{REPO}/{route}"])
 
 def obj(route):
     return json.loads(gh(route))

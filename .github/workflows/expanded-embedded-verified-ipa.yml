@@ -4,6 +4,7 @@ on:
     branches: [test/ios-native-chat]
     paths:
       - archive-ios-expanded/candidate.json
+      - archive-ios-expanded/acceptance.py
       - .github/workflows/expanded-embedded-verified-ipa.yml
 
 permissions:

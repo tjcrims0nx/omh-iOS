@@ -2,7 +2,8 @@
 """Offline fail-closed contract tests; not Apple or simulator acceptance."""
 import copy, hashlib, io, json, tarfile, tempfile, unittest
 from pathlib import Path
-from acceptance import BRANCH, COUNT, FAMILIES, GUEST_PROOFS, REPO, ROOTFS, STEPS, WORKFLOW, artifact_meta, guest, log_receipt, metadata, pictures
+from unittest.mock import patch
+from acceptance import BRANCH, COUNT, FAMILIES, GUEST_PROOFS, REPO, ROOTFS, STEPS, WORKFLOW, artifact_meta, gh, guest, log_receipt, metadata, pictures
 from identifiers import identifiers
 
 HERE=Path(__file__).resolve().parent
@@ -54,6 +55,14 @@ class Gate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"zip";path.write_bytes(b"wrong")
             with self.assertRaises(ValueError):pictures(path,Path(tmp),P,"iPhone",HERE)
+    def test_raw_console_sequences_kept_only_in_exact_in_memory_log_fetch(self):
+        payload=b"\x1b[31mnever sent to terminal\x1b[0m"
+        routes=("actions/jobs/123/logs","actions/jobs/123/logs/","actions/artifacts/123/zip","actions/runs/123")
+        with patch("acceptance.subprocess.check_output",return_value=payload) as run:
+            for i,route in enumerate(routes):
+                self.assertEqual(gh(route),payload)
+                argv,=run.call_args.args
+                self.assertEqual("--allow-escape-sequences" in argv,i==0)
     def test_guest_requires_two_fixed_receipts_and_installed_runtime(self):
         runtime=b"known test bytes; not an executable"
         g=copy.deepcopy(P["guest"])
