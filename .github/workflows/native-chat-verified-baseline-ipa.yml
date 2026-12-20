@@ -1,0 +1,150 @@
+name: Package previously verified native iPhone and iPad IPA
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - .github/workflows/native-chat-verified-baseline-ipa.yml
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  VERIFIED_IOS_SHA: '8cc285b3ffead598baae3f8536141b80ce4174c8'
+  VERIFIED_IOS_SOURCE_TREE: '39bff2f2824c2b840a60c199f5eac220346653d9'
+  VERIFIED_IOS_RUN: '50574482035'
+
+jobs:
+  archive-native:
+    if: >-
+      github.event_name == 'push' &&
+      github.event.repository.private == false &&
+      github.repository == 'tjcrims0nx/omh-iOS' &&
+      github.ref == 'refs/heads/test/ios-native-chat'
+    name: Verified 8cc285b3 native iPhone and iPad unsigned IPA
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ env.VERIFIED_IOS_SHA }}
+      - name: Verify isolated push, tested source, and both previous passing simulator jobs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/test/ios-native-chat ]]
+          [[ "$GITHUB_SERVER_URL" == https://github.com && "$GITHUB_REPOSITORY" == tjcrims0nx/omh-iOS ]]
+          test "$(git rev-parse HEAD)" = "$VERIFIED_IOS_SHA"
+          test "$(git rev-parse HEAD:clean-ios)" = "$VERIFIED_IOS_SOURCE_TREE"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          gh api --hostname github.com "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_IOS_RUN" > "$RUNNER_TEMP/verified-run.json"
+          gh api --hostname github.com "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_IOS_RUN/jobs?filter=latest" > "$RUNNER_TEMP/verified-jobs.json"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          temp = Path(sys.argv[1])
+          run = json.loads((temp / "verified-run.json").read_text())
+          jobs = json.loads((temp / "verified-jobs.json").read_text())["jobs"]
+          sha, branch, repo = os.environ["VERIFIED_IOS_SHA"], "test/ios-native-chat", os.environ["GITHUB_REPOSITORY"]
+          assert run["id"] == int(os.environ["VERIFIED_IOS_RUN"]) and run["run_attempt"] == 1
+          assert run["head_sha"] == sha and run["head_branch"] == branch and run["event"] == "push"
+          assert run["path"] == ".github/workflows/native-chat-simulator.yml"
+          assert run["repository"]["full_name"] == repo and run["head_repository"]["full_name"] == repo
+          assert run["status"] == "completed" and run["conclusion"] == "success"
+          expected_jobs = {"Native chat / iPhone": 156053666298, "Native chat / iPad": 156053666501}
+          required = {"Exercise native app via real interactions",
+                      "Export named screenshots and individual chrome frames",
+                      "Require all requested screenshot evidence",
+                      "Preserve synthetic evidence only"}
+          assert len(jobs) == 2 and {job["name"]: job["id"] for job in jobs} == expected_jobs
+          for job in jobs:
+              assert job["head_sha"] == sha and job["status"] == "completed" and job["conclusion"] == "success"
+              assert required <= {step["name"] for step in job["steps"] if step["status"] == "completed" and step["conclusion"] == "success"}
+          print("Verified exact prior native iPhone and iPad CI and screenshot gates. No simulator rerun.")
+          PY
+          printf '%s\n' "$VERIFIED_IOS_SHA" > "$RUNNER_TEMP/verified-ios-source.txt"
+          printf '%s\n' "$VERIFIED_IOS_SOURCE_TREE" > "$RUNNER_TEMP/SOURCE-TREE.txt"
+          printf '%s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_IOS_RUN" > "$RUNNER_TEMP/SIMULATOR-RUN.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/PACKAGING-WORKFLOW-COMMIT.txt"
+      - name: Archive for physical iOS devices without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          cd clean-ios
+          xcodegen generate
+          xcodebuild -project OpenMind.xcodeproj -scheme OpenMindNative \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/OpenMind-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO archive
+      - name: Verify one universal device app without uploading it
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/OpenMind-unsigned.xcarchive" <<'PY'
+          import pathlib, plistlib, sys
+          archive = pathlib.Path(sys.argv[1])
+          apps = list((archive / "Products" / "Applications").glob("*.app"))
+          assert len(apps) == 1, apps
+          app = apps[0]
+          with (app / "Info.plist").open("rb") as f:
+              info = plistlib.load(f)
+          assert info.get("UIDeviceFamily") == [1, 2], info.get("UIDeviceFamily")
+          assert info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], info.get("CFBundleSupportedPlatforms")
+          assert info.get("CFBundleIdentifier") == "app.jackfruit686.openmind-harness.clean"
+          assert (app / info["CFBundleExecutable"]).is_file()
+          assert not (app / "embedded.mobileprovision").exists()
+          assert not (app / "_CodeSignature").exists()
+          print("Verified one physical-device app for iPhone and iPad. Unsigned; no installable IPA exported.")
+          PY
+      - name: Package and test one unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/OpenMind-unsigned.xcarchive/Products/Applications/OpenMind.app"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          mkdir -p "$stage/Payload" "$RUNNER_TEMP/unsigned-ipa"
+          ditto "$app" "$stage/Payload/OpenMind.app"
+          output="$RUNNER_TEMP/unsigned-ipa"
+          ditto -c -k --keepParent "$stage/Payload" "$output/OpenMind-unsigned.ipa"
+          python3 - "$output/OpenMind-unsigned.ipa" <<'PY'
+          import plistlib, re, subprocess, sys, tempfile, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as ipa:
+              assert ipa.testzip() is None
+              app = "Payload/OpenMind.app/"
+              names = ipa.namelist()
+              assert len(names) == len(set(names))
+              assert all(name == "Payload/" or name.startswith(app) for name in names)
+              assert all(".." not in name.split("/") for name in names)
+              assert not any("embedded.mobileprovision" in name or "_CodeSignature/" in name for name in names)
+              info = plistlib.loads(ipa.read(app + "Info.plist"))
+              assert info["UIDeviceFamily"] == [1, 2]
+              assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
+              assert info["CFBundleIdentifier"] == "app.jackfruit686.openmind-harness.clean"
+              executable = ipa.read(app + info["CFBundleExecutable"])
+              with tempfile.NamedTemporaryFile() as binary:
+                  binary.write(executable)
+                  binary.flush()
+                  platform = subprocess.check_output(["xcrun", "vtool", "-show-build", binary.name], text=True)
+                  assert re.search(r"^\s*platform\s+IOS\s*$", platform, re.MULTILINE), platform
+                  architecture = subprocess.check_output(["xcrun", "lipo", "-archs", binary.name], text=True).split()
+                  assert architecture == ["arm64"], architecture
+          print("Unsigned IPA passed: readable Payload, iPhone+iPad, iOS device executable, no provisioning profile.")
+          PY
+          (cd "$output" && shasum -a 256 OpenMind-unsigned.ipa > SHA256SUMS)
+          cat "$output/SHA256SUMS"
+          cp "$RUNNER_TEMP/verified-ios-source.txt" "$output/SOURCE-COMMIT.txt"
+          cp "$RUNNER_TEMP/SOURCE-TREE.txt" "$RUNNER_TEMP/SIMULATOR-RUN.txt" "$RUNNER_TEMP/PACKAGING-WORKFLOW-COMMIT.txt" "$output/"
+          printf '%s\n' 'Unsigned iPhone/iPad device payload. Not installable without signing.' > "$output/README.txt"
+      - name: Keep the unsigned test IPA for download
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: OpenMind-native-8cc285b3-universal-unsigned-IPA
+          path: ${{ runner.temp }}/unsigned-ipa/
+          if-no-files-found: error
+          retention-days: 5
