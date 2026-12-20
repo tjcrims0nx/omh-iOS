@@ -142,6 +142,22 @@ final class EmbeddedUXTests: XCTestCase {
         let model = app.textFields["Model ID"]
         let key = app.secureTextFields["Bearer key"]
         let save = app.buttons["personal-provider-save"]
+        // Each provider test owns its synthetic fixture. The preceding SSE
+        // scenario can fail before its cleanup, so clear only its exact known
+        // test URL through the normal Remove provider control.
+        if let previous = endpoint.value as? String,
+           previous == "https://[::1]:4446/v1/chat/completions" {
+            let remove = app.buttons["Remove provider"]
+            for _ in 0..<4 {
+                if remove.isHittable { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 12))
+            remove.tap()
+            XCTAssertTrue(provider.waitForNonExistence(timeout: 12))
+            namedControl(app, id: "native-chat-provider-settings")
+            XCTAssertTrue(provider.waitForExistence(timeout: 10))
+        }
         let insecureEndpoint = "http://[::1]:4445/v1/chat/completions"
         let secureEndpoint = "https://[::1]:4445/v1/chat/completions"
         type(endpoint, text: insecureEndpoint, in: app)

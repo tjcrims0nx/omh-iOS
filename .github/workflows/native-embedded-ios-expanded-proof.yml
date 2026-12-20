@@ -13,9 +13,10 @@ permissions:
 
 env:
   EMBEDDED_BASE_SHA: '8cc285b3ffead598baae3f8536141b80ce4174c8'
-  EMBEDDED_APP_TREE: '1f13b4d33a52079423508a9d891344a77c9f3fb5'
-  EMBEDDED_CLEAN_TREE: '78eebb924b137935756dfdb6c35fea2b8ee6a7ce'
-  EMBEDDED_OVERLAY_SHA256: 'ef21d4bf37b6b2dca8a661f89ee2efc95a8f91261a18b72c018a21f94d744e1c'
+  EMBEDDED_APP_TREE: '5893f36a253f7c673b416a55476784b6fc43507b'
+  EMBEDDED_CLEAN_TREE: '29e5d55a1078a5cb0ac7d7dbe1735c01140d6f4e'
+  EMBEDDED_OVERLAY_SHA256: 'f63e811f4aaa9a6d29a5605d18e88b2f55b1f90364c06765ee45a376b88e1667'
+  EMBEDDED_ENGINE_TREE: '3356fe5a253263eb8a5632337cc9e5c71dcc7a09'
   EMBEDDED_GUEST_SOURCE_TREE: '8e9fa424f627304828946f4deb1de0d525c6aa2d'
   EMBEDDED_GUEST_RUN: '50598119167'
   EMBEDDED_GUEST_WORKFLOW_SHA: '3e866b5ddd9dbf9738c188d1d90dffcba41115a1'
@@ -57,7 +58,8 @@ jobs:
           test "$(git -C "$work" rev-parse HEAD)" = "$EMBEDDED_BASE_SHA"
           test "$(git -C "$work" write-tree)" = "$EMBEDDED_APP_TREE"
           test "$(git -C "$work" rev-parse "$EMBEDDED_APP_TREE:clean-ios")" = "$EMBEDDED_CLEAN_TREE"
-          test -z "$(git -C "$work" diff --cached --name-only | grep -v '^clean-ios/' || true)"
+          test "$(git -C "$work" rev-parse "$EMBEDDED_APP_TREE:ish-arm64")" = "$EMBEDDED_ENGINE_TREE"
+          test -z "$(git -C "$work" diff --cached --name-only | grep -Ev '^(clean-ios/|ish-arm64/(fs/poll\.c|kernel/(exec\.c|fork\.c|futex\.c|task\.h))$)' || true)"
           echo "Tested app tree $EMBEDDED_APP_TREE, bundled guest source $EMBEDDED_GUEST_SOURCE_TREE, workflow $GITHUB_SHA"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:

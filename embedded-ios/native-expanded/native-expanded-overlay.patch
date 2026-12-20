@@ -1940,10 +1940,10 @@ index 0000000000000000000000000000000000000000..b7c06f6c50c59a4d023d87a5add75ae8
 +NS_ASSUME_NONNULL_END
 diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.m b/clean-ios/Embedded/OMHEmbeddedGuest.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..0729ad526800cf2eb700f85196534eac0de68c71
+index 0000000000000000000000000000000000000000..c64cb7d9441d2f5456c0d3ef66dbbf37589a434e
 --- /dev/null
 +++ b/clean-ios/Embedded/OMHEmbeddedGuest.m
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,354 @@
 +/*
 + * Minimal embedded guest startup adapted from the pinned project iSH-ARM64
 + * app/AppDelegate.m and app/ISHShellExecutor.m. See upstream's licenses.
@@ -2251,6 +2251,11 @@ index 0000000000000000000000000000000000000000..0729ad526800cf2eb700f85196534eac
 +        close(out[0]);
 +        return -122;
 +    }
++    // This exact fixed Node executable is the app-owned always-ready
++    // listener. Idle socket and worker waits are valid, not process exits.
++    // Keep startup timeout, real signal/error handling, and the explicit
++    // SIGKILL/reap path; the kernel drops the opt-in on fork and exec.
++    atomic_store_explicit(&child->group->host_managed_idle, true, memory_order_relaxed);
 +    childPID = child->pid;
 +    DrainOutput(out[0], childPID, launch);
 +    task_start(child);
@@ -2530,10 +2535,10 @@ index 0000000000000000000000000000000000000000..5a5ea8c54bb79288e7ddcaa44e0ffe5d
 +#endif
 diff --git a/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift b/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d6e0b0acb701f8657233aaf72bda9a0d6c33cce5
+index 0000000000000000000000000000000000000000..d37f39d9fbe63e6d291d38284f95d08d36f9228d
 --- /dev/null
 +++ b/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,117 @@
 +import XCTest
 +
 +@MainActor
@@ -2620,6 +2625,35 @@ index 0000000000000000000000000000000000000000..d6e0b0acb701f8657233aaf72bda9a0d
 +        XCTAssertFalse(app.buttons["Connect runtime"].exists)
 +        XCTAssertFalse(app.webViews.firstMatch.exists)
 +        shot("06-native-relaunch")
++
++        // A healthy headless listener and its idle workers must survive the
++        // emulator's old 60s/180s heuristics with zero keepalive requests.
++        // This waits in XCTest, not in the app or the guest process.
++        let silence: TimeInterval = 215
++        let beforeIdle = ProcessInfo.processInfo.systemUptime
++        Thread.sleep(forTimeInterval: silence)
++        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - beforeIdle, silence)
++        XCTAssertTrue(composer.exists && composer.isHittable, "The original foreground runtime stopped during genuine idle")
++        XCTAssertFalse(app.buttons["embedded-start"].exists)
++        shot("08-idle-listener-still-ready")
++
++        // The production app authenticates directly to the still-live
++        // bundled listener. No restart, mock, or app-test hook is used.
++        try openLocalControl(app, "native-chat-connection")
++        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 12))
++        review.tap()
++        XCTAssertTrue(decision.waitForExistence(timeout: 12))
++        decision.buttons["Allow once"].tap()
++        XCTAssertTrue(result.wait(for: \.label, toEqual: "OpenMind Harness local workspace verified.", timeout: 75))
++        shot("09-authenticated-read-after-idle")
++
++        let stop = app.buttons["embedded-stop"]
++        XCTAssertTrue(stop.wait(for: \.isHittable, toEqual: true, timeout: 12))
++        stop.tap()
++        XCTAssertTrue(app.buttons["embedded-start"].waitForExistence(timeout: 45))
++        XCTAssertTrue(composer.waitForNonExistence(timeout: 12))
++        XCTAssertFalse(app.buttons["Connect runtime"].exists)
++        shot("10-explicit-stop-after-idle")
 +    }
 +}
 diff --git a/clean-ios/NativeChatTests/NativeChatProtocolTests.swift b/clean-ios/NativeChatTests/NativeChatProtocolTests.swift
@@ -3746,3 +3780,49 @@ index 0000000000000000000000000000000000000000..f43e68a529801cb2da59c748ebc2ca24
 +cp build/omh-mobile-root.tar.gz.sha256 "$out/GUEST-ROOTFS-SHA256"
 +printf '%s\n' "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-tjcrims0nx/omh-iOS}/actions/runs/${GITHUB_RUN_ID:-local}" > "$out/ACCEPTANCE-RUN.txt"
 +printf '%s\n' 'Unsigned iPhone/iPad device payload with embedded ARM64 Linux Harness. Verified on a fresh iPad simulator; a signed physical-device install was not tested.' > "$out/README.txt"
+diff --git a/ish-arm64/fs/poll.c b/ish-arm64/fs/poll.c
+index 0162c82f697e7e5d1b7f47042781ee1ce62d7627..8cb7df74d10906adac86401c222083da48125d2b 100644
+--- a/ish-arm64/fs/poll.c
++++ b/ish-arm64/fs/poll.c
+@@ -411 +411,2 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
+-            if (current->pid != 1 && current->group->tty == NULL) {
++            if (current->pid != 1 && current->group->tty == NULL &&
++                    !atomic_load_explicit(&current->group->host_managed_idle, memory_order_relaxed)) {
+diff --git a/ish-arm64/kernel/exec.c b/ish-arm64/kernel/exec.c
+index 430a58401ea9d3e28337d4cbb48843c82619079f..efb8e67cec30cd7c3c7bc21ed0c36e807e3e06f0 100644
+--- a/ish-arm64/kernel/exec.c
++++ b/ish-arm64/kernel/exec.c
+@@ -670 +670 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp)
+-    if (current && current->group)
++    if (current && current->group) {
+@@ -671,0 +672,4 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp)
++        // Drop the old executable's host opt-in before attempting another
++        // exec, even if the attempted replacement subsequently fails.
++        atomic_store_explicit(&current->group->host_managed_idle, false, memory_order_relaxed);
++    }
+diff --git a/ish-arm64/kernel/fork.c b/ish-arm64/kernel/fork.c
+index c89907857e9a39229c0a9466339a7113a461b44d..cc8b19d10d8361540d513e283f88d82b2d4eea6b 100644
+--- a/ish-arm64/kernel/fork.c
++++ b/ish-arm64/kernel/fork.c
+@@ -66,0 +67,2 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
++    // An opt-in applies to one host-owned process, not its descendants.
++    atomic_store_explicit(&group->host_managed_idle, false, memory_order_relaxed);
+diff --git a/ish-arm64/kernel/futex.c b/ish-arm64/kernel/futex.c
+index e3fbe09e88d9ed0ea4821042e618295f35fdcc2d..fc79df4078e801b0a891e0fc86ba58d01137b7de 100644
+--- a/ish-arm64/kernel/futex.c
++++ b/ish-arm64/kernel/futex.c
+@@ -276 +276,4 @@ static int futex_wait(addr_t uaddr, dword_t val, struct timespec *timeout) {
+-            if (timeout == NULL && stall_count >= 1800) { // 1800 * 100ms = 180s
++            // A host-managed server's libuv worker may sleep indefinitely
++            // while the foreground app talks directly to a model provider.
++            if (timeout == NULL && stall_count >= 1800 &&
++                    !atomic_load_explicit(&current->group->host_managed_idle, memory_order_relaxed)) {
+diff --git a/ish-arm64/kernel/task.h b/ish-arm64/kernel/task.h
+index 8820993cb61dcb3941d1dd3636b019261db67a37..6aa6eff19c986e508f6974d74a851e0ad2d718e5 100644
+--- a/ish-arm64/kernel/task.h
++++ b/ish-arm64/kernel/task.h
+@@ -226,0 +227,4 @@ struct tgroup {
++    // Opt-in by the host for its own pinned long-lived server. Guest
++    // children and replacement executables always start with normal policy.
++    atomic_bool host_managed_idle;
++

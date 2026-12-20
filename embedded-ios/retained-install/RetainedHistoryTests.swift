@@ -20,15 +20,31 @@ final class RetainedHistoryTests: XCTestCase {
     }
     private func openWorkspace(_ app: XCUIApplication) {
         app.launchArguments = ["-runtimeAddress", "https://not-a-harness.invalid"]
+        XCUIDevice.shared.orientation = .portrait
         app.launch()
-        XCTAssertTrue(app.textViews["native-chat-composer"].waitForExistence(timeout: 200))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "Retained install must first enter the foreground")
+        let composer = app.textViews["native-chat-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 200), "The actual upgraded Harness must reach chat")
+        XCTAssertTrue(composer.wait(for: \.isHittable, toEqual: true, timeout: 20))
         let settings = app.buttons["native-chat-connection"]
         if !settings.isHittable {
             let menu = app.buttons["native-chat-navigation"]
-            XCTAssertTrue(menu.waitForExistence(timeout: 20))
+            XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 20),
+                          "The real drawer button must be available after native boot")
+            XCTAssertTrue(menu.wait(for: \.isEnabled, toEqual: true, timeout: 12))
             menu.tap()
+            let drawerChat = app.buttons["native-chat-sidebar-chat"]
+            guard drawerChat.wait(for: \.isHittable, toEqual: true, timeout: 16) else {
+                shot("failure-drawer-after-one-tap")
+                XCTFail("The drawer did not open after one real tap of the ready control")
+                return
+            }
         }
-        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        guard settings.wait(for: \.isHittable, toEqual: true, timeout: 12) else {
+            shot("failure-drawer-missing-connection")
+            XCTFail("The actual Connection button was not hittable")
+            return
+        }
         settings.tap()
         XCTAssertTrue(app.navigationBars["On-device Harness"].waitForExistence(timeout: 12))
     }
