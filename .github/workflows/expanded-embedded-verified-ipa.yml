@@ -1,0 +1,149 @@
+name: Package exact simulator-verified embedded Harness IPA
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - archive-ios-expanded/candidate.json
+      - .github/workflows/expanded-embedded-verified-ipa.yml
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  acceptance:
+    name: Verify both exact simulator jobs and sealed evidence
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      receipt: ${{ steps.seal.outputs.digest }}
+      source: ${{ steps.pins.outputs.source }}
+      guest_run: ${{ steps.pins.outputs.guest_run }}
+      guest_id: ${{ steps.pins.outputs.guest_id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: pins
+        name: Read fixed source and guest identifiers
+        run: |
+          set -euo pipefail
+          python3 archive-ios-expanded/identifiers.py archive-ios-expanded/candidate.json >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ steps.pins.outputs.source }}
+          path: accepted
+          persist-credentials: false
+      - name: Verify original simulator run, exact IDs, sealed artifact digests and coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git -C accepted rev-parse HEAD)" = "${{ steps.pins.outputs.source }}"
+          (cd accepted/embedded-ios/native-expanded && sha256sum -c PROOF-SOURCES-SHA256)
+          python3 -I archive-ios-expanded/acceptance.py archive-ios-expanded/candidate.json \
+            accepted/embedded-ios/native-expanded "$RUNNER_TEMP/ACCEPTANCE.json"
+      - id: seal
+        run: |
+          set -euo pipefail
+          echo "digest=$(sha256sum "$RUNNER_TEMP/ACCEPTANCE.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: expanded-archive-gate-receipt
+          path: ${{ runner.temp }}/ACCEPTANCE.json
+          if-no-files-found: error
+          retention-days: 5
+
+  archive:
+    name: Unsigned embedded iPhone and iPad device IPA
+    needs: acceptance
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      RECEIPT_SHA256: ${{ needs.acceptance.outputs.receipt }}
+      ACCEPTED_COMMIT: ${{ needs.acceptance.outputs.source }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.acceptance.outputs.source }}
+          path: accepted
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: expanded-archive-gate-receipt
+          path: ${{ runner.temp }}/gate
+      - name: Pin accepted production source and overlay
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C accepted rev-parse HEAD)" = "$ACCEPTED_COMMIT"
+          test "$(shasum -a 256 "$RUNNER_TEMP/gate/ACCEPTANCE.json" | cut -d' ' -f1)" = "$RECEIPT_SHA256"
+          python3 -I archive-ios-expanded/identifiers.py archive-ios-expanded/candidate.json \
+            --environment --receipt "$RUNNER_TEMP/gate/ACCEPTANCE.json" >> "$GITHUB_ENV"
+      - name: Materialize exact tested application
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/accepted/embedded-ios/native-expanded"
+          (cd "$proof" && shasum -a 256 -c PROOF-SOURCES-SHA256)
+          patch="$proof/native-expanded-overlay.patch"
+          test "$(shasum -a 256 "$patch" | cut -d' ' -f1)" = "$EMBEDDED_OVERLAY_SHA256"
+          work="$RUNNER_TEMP/OpenMindExpandedSource"
+          git -c credential.helper= fetch --no-tags --depth=1 origin "$EMBEDDED_BASE_SHA"
+          git worktree add --detach "$work" "$EMBEDDED_BASE_SHA"
+          git -C "$work" apply --check --index --unidiff-zero "$patch"
+          git -C "$work" apply --index --unidiff-zero "$patch"
+          test "$(git -C "$work" write-tree)" = "$EMBEDDED_APP_TREE"
+          test "$(git -C "$work" rev-parse "$EMBEDDED_APP_TREE:clean-ios")" = "$EMBEDDED_CLEAN_TREE"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: embedded-ios-guest
+          run-id: ${{ needs.acceptance.outputs.guest_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/OpenMindExpandedSource/build
+      - name: Build device archive using tested source and pinned guest
+        working-directory: ${{ runner.temp }}/OpenMindExpandedSource
+        run: |
+          set -euo pipefail
+          python3 -I "$GITHUB_WORKSPACE/archive-ios-expanded/acceptance.py" \
+            "$GITHUB_WORKSPACE/archive-ios-expanded/candidate.json" "$GITHUB_WORKSPACE/accepted/embedded-ios/native-expanded" \
+            "$RUNNER_TEMP/gate/GUEST-VERIFIED.json" --verify-guest-dir build --require-receipt "$RUNNER_TEMP/gate/ACCEPTANCE.json"
+          test "$(cat build/embedded-app-source.txt)" = "$EMBEDDED_GUEST_SOURCE_TREE"
+          test "$(cat build/embedded-workflow-source.txt)" = "$EMBEDDED_GUEST_WORKFLOW_SHA"
+          test "$(tr -d '[:space:]' < build/omh-mobile-root.tar.gz.sha256)" = "$EMBEDDED_GUEST_SHA256"
+          test "$(shasum -a 256 build/omh-mobile-root.tar.gz | cut -d' ' -f1)" = "$EMBEDDED_GUEST_SHA256"
+          brew install meson ninja lld libarchive xcodegen
+          export PATH="$(brew --prefix lld)/bin:$PATH"
+          bash clean-ios/scripts/build-embedded-ios-libraries.sh iphoneos
+          cd clean-ios
+          xcodegen generate --spec project-embedded.yml
+          xcodebuild -project OpenMindEmbedded.xcodeproj -scheme OpenMindEmbedded -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Expanded-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= archive
+          git diff --exit-code -- App Embedded project-embedded.yml
+      - name: Verify device executable, exact bundled runtime, package digest and provenance
+        working-directory: ${{ runner.temp }}/OpenMindExpandedSource
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/expanded-device"
+          bash clean-ios/scripts/package-embedded-ipa.sh "$RUNNER_TEMP/Expanded-unsigned.xcarchive" "$out"
+          (cd "$out" && shasum -a 256 -c SHA256SUMS)
+          mv "$out/ACCEPTANCE-RUN.txt" "$out/ARCHIVE-RUN.txt"
+          printf '%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$SIM_RUN" > "$out/ACCEPTANCE-RUN.txt"
+          cp "$RUNNER_TEMP/gate/ACCEPTANCE.json" "$RUNNER_TEMP/gate/GUEST-VERIFIED.json" "$out/"
+          cp build/omh-mobile-root.tar.gz.proof "$out/GUEST-PROOF.txt"
+          cp build/embedded-runtime-source.sha256 "$out/GUEST-RUNTIME-SHA256"
+          cp "$GITHUB_WORKSPACE/archive-ios-expanded/candidate.json" "$out/CANDIDATE.json"
+          printf '%s\n' 'Unsigned ARM64 device IPA for iPhone and iPad. The source and embedded Harness guest passed 22 tests on each simulator. This device archive was inspected, not installed on physical hardware. A matching signature and provisioning are needed for physical installation. No interactive in-app shell or external iSH acceptance is claimed.' > "$out/README.txt"
+          (cd "$out" && shasum -a 256 *.ipa *.txt *.json GUEST-ROOTFS-SHA256 GUEST-RUNTIME-SHA256 SOURCE-OVERLAY-SHA256 > PROVENANCE-SHA256SUMS && shasum -a 256 -c PROVENANCE-SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: OpenMind-Expanded-Embedded-unsigned-device-IPA
+          path: ${{ runner.temp }}/expanded-device/
+          if-no-files-found: error
+          retention-days: 5
