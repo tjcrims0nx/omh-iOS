@@ -55,6 +55,7 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 
     private let origin: NativeChatOrigin?
     private let authorization: String?
+    private let catalogSession: URLSession
     private let runtimeSession: URLSession
     private let customSession: URLSession
 
@@ -62,6 +63,9 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
         origin = NativeChatOrigin(runtimeURL)
         authorization = runtimeToken.range(of: #"^[A-Za-z0-9_-]{32,128}$"#, options: .regularExpression) == nil ? nil :
             "Basic " + Data(("omh:" + runtimeToken).utf8).base64EncodedString()
+        // Startup uses one short, independently bounded metadata transaction.
+        // Do not reuse the long streaming deadline for the connection screen.
+        catalogSession = Self.session(request: 22, resource: 28)
         runtimeSession = Self.session(request: 185, resource: 190)
         customSession = Self.session(request: 30, resource: 60)
     }
@@ -69,6 +73,7 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
     deinit { invalidate() }
 
     func invalidate() {
+        catalogSession.invalidateAndCancel()
         runtimeSession.invalidateAndCancel()
         customSession.invalidateAndCancel()
     }
@@ -122,8 +127,9 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
         return data
     }
 
-    private func json<T: Decodable>(_ type: T.Type, _ request: URLRequest, size: Int) async throws -> T {
-        let (bytes, response) = try await runtimeSession.bytes(for: request)
+    private func json<T: Decodable>(_ type: T.Type, _ request: URLRequest, size: Int,
+                                    over session: URLSession) async throws -> T {
+        let (bytes, response) = try await session.bytes(for: request)
         let http = try validateRuntime(response)
         guard http.mimeType?.lowercased() == "application/json" else { throw NativeChatFailure.malformed }
         let data = try await Self.collect(bytes, limit: size)
@@ -132,7 +138,9 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
     }
 
     func providers() async throws -> [NativeChatProvider] {
-        let response = try await json(Catalog.self, request(path: "/api/chat"), size: 65_536)
+        var metadata = try request(path: "/api/chat")
+        metadata.timeoutInterval = 22
+        let response = try await json(Catalog.self, metadata, size: 65_536, over: catalogSession)
         let remote = response.providers
         guard remote.count <= 64, Set(remote.map(\.id)).count == remote.count,
               remote.allSatisfy({ provider in
@@ -147,7 +155,7 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
 
     @MainActor
     func streamRuntime(body: Data, attachments: Bool, update: (String) -> Void) async throws {
-        let session = try await json(Session.self, request(path: "/api/session"), size: 4096)
+        let session = try await json(Session.self, request(path: "/api/session"), size: 4096, over: runtimeSession)
         guard session.csrf.range(of: #"^[A-Za-z0-9_-]{16,128}$"#, options: .regularExpression) != nil else {
             throw NativeChatFailure.malformed
         }

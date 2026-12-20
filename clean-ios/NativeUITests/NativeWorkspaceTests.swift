@@ -13,7 +13,7 @@ final class NativeWorkspaceTests: XCTestCase {
         add(attachment)
     }
 
-    private enum ActionFailure: Error { case notTappable, fixtureFailed, incorrectDraft }
+    private enum ActionFailure: Error { case notTappable, fixtureFailed, incorrectDraft, unexpectedRuntimeState }
 
     private func press(_ el: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
         guard el.waitForExistence(timeout: 15), el.isHittable || el.wait(for: \.isHittable, toEqual: true, timeout: 4) else {
@@ -40,14 +40,41 @@ final class NativeWorkspaceTests: XCTestCase {
         el.typeText(value)
     }
 
-    private func submit(_ app: XCUIApplication) throws {
+    private func submit(_ app: XCUIApplication, exactAddress: String? = nil,
+                        file: StaticString = #filePath, line: UInt = #line) throws {
         let keyboard = app.keyboards.firstMatch
         if keyboard.exists {
             try press(keyboard.buttons["Done"])
             XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
             XCTAssertTrue(app.navigationBars["Runtime connection"].exists, "Done must dismiss, not connect")
         }
-        try press(app.buttons["runtime-connect-submit"])
+        if let exactAddress {
+            let url = app.textFields["https://runtime.example"]
+            // Check the real edited field after Done has settled the keyboard.
+            // A wrong/stale address must not masquerade as a transport failure.
+            let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", exactAddress),
+                                                  object: url)
+            guard XCTWaiter.wait(for: [value], timeout: 4) == .completed else {
+                photo("Runtime-Address-Failure-at-" + String(line))
+                XCTFail("The typed runtime address was not the exact intended HTTPS origin", file: file, line: line)
+                throw ActionFailure.unexpectedRuntimeState
+            }
+        }
+        try press(app.buttons["runtime-connect-submit"], file: file, line: line)
+    }
+
+    private func requireRejectedRuntime(_ app: XCUIApplication, file: StaticString = #filePath,
+                                        line: UInt = #line) throws {
+        let failure = app.staticTexts["workspace-startup-error"]
+        let expected = "The runtime rejected this connection. Check its URL and access token."
+        guard failure.waitForExistence(timeout: 35), failure.label == expected else {
+            photo("Runtime-Authentication-Failure-at-" + String(line))
+            let phase = !failure.exists ? "no failure state" :
+                (failure.label == "The HTTPS request timed out." ? "transport timeout" : "different failure state")
+            XCTFail("Expected an authenticated HTTP rejection from the fixture, not " + phase,
+                    file: file, line: line)
+            throw ActionFailure.unexpectedRuntimeState
+        }
     }
 
     private func navigate(_ app: XCUIApplication, _ id: String) throws {
@@ -189,17 +216,18 @@ final class NativeWorkspaceTests: XCTestCase {
         try type(token, String(repeating: "a", count: 32))
         try submit(app)
         XCTAssertTrue(app.staticTexts["runtime-connect-error"].waitForExistence(timeout: 8))
-        try type(url, "https://[::1]:4443", clear: true)
-        try submit(app)
-        XCTAssertTrue(app.staticTexts["workspace-startup-error"].waitForExistence(timeout: 35))
+        let fixtureAddress = "https://[::1]:4443"
+        try type(url, fixtureAddress, clear: true)
+        try submit(app, exactAddress: fixtureAddress)
+        try requireRejectedRuntime(app)
         XCTAssertFalse(app.textViews["native-chat-composer"].exists)
         XCTAssertFalse(app.webViews.firstMatch.exists)
         photo("02-authentication-rejected")
         try press(app.buttons["Retry"])
-        XCTAssertTrue(app.staticTexts["workspace-startup-error"].waitForExistence(timeout: 35))
+        try requireRejectedRuntime(app)
         try press(app.buttons["Edit connection"])
         try type(token, "runtime-simulator-fixture-not-a-secret")
-        try submit(app)
+        try submit(app, exactAddress: fixtureAddress)
         let composer = app.textViews["native-chat-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         XCTAssertFalse(app.webViews.firstMatch.exists, "Chat must not depend on a full-screen OR hidden web workspace")
@@ -335,8 +363,8 @@ final class NativeWorkspaceTests: XCTestCase {
         for mustRelaunch in [true, false] {
             try navigate(app, "native-chat-connection")
             try type(app.secureTextFields["Runtime access token"], String(repeating: "b", count: 32))
-            try submit(app)
-            XCTAssertTrue(app.staticTexts["workspace-startup-error"].waitForExistence(timeout: 35))
+            try submit(app, exactAddress: fixtureAddress)
+            try requireRejectedRuntime(app)
             let saved = app.buttons["workspace-use-saved-runtime"]
             XCTAssertTrue(saved.waitForExistence(timeout: 8))
             XCTAssertFalse(composer.exists)
