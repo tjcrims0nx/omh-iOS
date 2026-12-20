@@ -315,7 +315,7 @@ index b68beb4..7193af6 100644
 +      targets: [OperatorTerminalUITests]
 diff --git a/clean-ios/scripts/build-external-ish-fixture.sh b/clean-ios/scripts/build-external-ish-fixture.sh
 new file mode 100755
-index 0000000..8d2a222
+index 0000000..2e7580a
 --- /dev/null
 +++ b/clean-ios/scripts/build-external-ish-fixture.sh
 @@ -0,0 +1,65 @@
@@ -357,7 +357,7 @@ index 0000000..8d2a222
 +# iSH uses its own application ID and private app group. No OMH container/keychain
 +# entitlements, fixture data, bridge URL, launch token or LaunchServices hook is provided.
 +xcodebuild -project "$work/ish/iSH.xcodeproj" -scheme iSH -configuration Release \
-+  -arch arm64 -sdk iphonesimulator -destination "id=$DISPOSABLE_SIMULATOR_UDID" \
++  -sdk iphonesimulator -destination "platform=iOS Simulator,id=$DISPOSABLE_SIMULATOR_UDID" \
 +  -derivedDataPath "$work/DerivedData" CODE_SIGN_IDENTITY=- \
 +  CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
 +app="$work/DerivedData/Build/Products/Release-iphonesimulator/iSH.app"
