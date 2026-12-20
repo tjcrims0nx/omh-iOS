@@ -1,0 +1,61 @@
+name: Build and verify isolated Apple terminal guest from source
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - embedded-ios/operator-linux-source/**
+      - .github/workflows/operator-linux-source-proof.yml
+permissions:
+  contents: read
+jobs:
+  console-source:
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 260
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Recreate verified hostless native app, then apply isolated operator candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/embedded-ios/operator-linux-source"
+          base=8cc285b3ffead598baae3f8536141b80ce4174c8
+          accepted_wrapper=5253df17bf42689a0af8863dbb62a57bbe740ae3
+          accepted="$RUNNER_TEMP/previous-accepted-expanded.patch"
+          git -c credential.helper= fetch --no-tags --depth=1 origin "$accepted_wrapper"
+          git show "$accepted_wrapper:embedded-ios/native-expanded/native-expanded-overlay.patch" >"$accepted"
+          test "$(sha256sum "$accepted" | cut -d' ' -f1)" = 3eb2910c201ec6eba38c3dbb0b570fbdd11d7a6be576f6a6927fb857d8b93b7d
+          test "$(sha256sum "$proof/changes.patch" | cut -d' ' -f1)" = 68fbac80d0547a4512d4aaae304e028ec856b0edb5b4ec9c97582abb049c3819
+          git -c credential.helper= fetch --no-tags --depth=1 origin "$base"
+          git worktree add --detach "$RUNNER_TEMP/operator-app" "$base"
+          git -C "$RUNNER_TEMP/operator-app" apply --index --unidiff-zero "$accepted"
+          test "$(git -C "$RUNNER_TEMP/operator-app" write-tree)" = 8e9fa424f627304828946f4deb1de0d525c6aa2d
+          git -C "$RUNNER_TEMP/operator-app" apply --index "$proof/changes.patch"
+          test "$(git -C "$RUNNER_TEMP/operator-app" write-tree)" = 554bf3c83d75c74e577b11d43830c72420ce563f
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: buildroot/buildroot
+          ref: 28a9639599778b052b72ac15045f42f96d917743
+          path: official-buildroot
+          persist-credentials: false
+      - name: Install host tools
+        run: |
+          set -euo pipefail
+          sudo apt-get -qy update
+          sudo apt-get -qy install bc binutils bison build-essential bzip2 cpio file flex gawk git gzip libelf-dev libssl-dev make perl rsync unzip wget xz-utils
+      - name: Compile fixed Linux, BusyBox, libc and corresponding source; boot and exercise real console
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/operator-app"
+          out="$RUNNER_TEMP/operator-build"
+          JOBS=4 bash "$app/clean-ios/operator-source/build.sh" "$GITHUB_WORKSPACE/official-buildroot" "$out" >"$RUNNER_TEMP/compile.log" 2>&1 || { tail -150 "$RUNNER_TEMP/compile.log"; exit 1; }
+          tail -24 "$RUNNER_TEMP/compile.log"
+          (cd "$out/candidate" && sha256sum -c SHA256SUMS)
+          exec >"$GITHUB_STEP_SUMMARY"
+          echo 'Source-only guest, local shell and corresponding-source collection passed. No IPA, image or source archive uploaded. Apple simulators and physical acceptance remain separate.'
+          echo '~~~'
+          cat "$out/candidate/SHA256SUMS"
+          echo '~~~'
