@@ -1,0 +1,58 @@
+name: Verify guest-history retention across iOS updates
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - .github/workflows/ios-retained-install.yml
+      - embedded-ios/retained-install/**
+      - embedded-ios/native-expanded/native-expanded-overlay.patch
+permissions:
+  contents: read
+  actions: read
+jobs:
+  retained:
+    if: github.event.repository.private == false && github.repository == 'tjcrims0nx/omh-iOS'
+    name: Retained guest update / ${{ matrix.family }}
+    runs-on: macos-26
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm two exact earlier-run guest deliveries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = tjcrims0nx/omh-iOS
+          test "$GITHUB_REF" = refs/heads/test/ios-native-chat
+          test "$(uname -m)" = arm64
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17347700816/zip" > "$RUNNER_TEMP/retained-old.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17354846518/zip" > "$RUNNER_TEMP/retained-new.zip"
+      - name: Build two independently pinned simulator app products
+        run: |
+          set -euo pipefail
+          brew install meson ninja lld libarchive xcodegen
+          export PATH="$(brew --prefix lld)/bin:$PATH"
+          bash embedded-ios/retained-install/prepare.sh
+      - name: Verify a reviewed receipt survived an in-place image change without replay
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          python3 embedded-ios/retained-install/gate.py "$FAMILY"             "$RUNNER_TEMP/retained-old-dd/Build/Products" "$RUNNER_TEMP/retained-new-dd/Build/Products"             "$RUNNER_TEMP/retained-proof"
+          cp "$RUNNER_TEMP/retention-sources.txt" "$RUNNER_TEMP/retained-proof/sources.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retained-install-${{ matrix.family }}
+          path: |
+            ${{ runner.temp }}/retained-proof/summary.json
+            ${{ runner.temp }}/retained-proof/sources.txt
+            ${{ runner.temp }}/retained-proof/screens/
+          if-no-files-found: error
+          retention-days: 3

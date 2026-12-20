@@ -1,9 +1,153 @@
+diff --git a/clean-ios/App/EmbeddedReceiptHistory.swift b/clean-ios/App/EmbeddedReceiptHistory.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..96bf60ed1e4a66cbcd822b430a3cb5b6c48ea75d
+--- /dev/null
++++ b/clean-ios/App/EmbeddedReceiptHistory.swift
+@@ -0,0 +1,138 @@
++#if OMH_EMBEDDED_GUEST
++import Foundation
++import SwiftUI
++
++private struct WorkspaceReceipt: Identifiable, Hashable, Sendable {
++    let image: String
++    let task: String
++    var id: String { image + " " + task }
++
++    static func decode(_ raw: UnsafeMutablePointer<CChar>?) throws -> [WorkspaceReceipt] {
++        guard let raw else { throw HistoryError.unavailable }
++        defer { free(raw) }
++        guard let text = String(validatingUTF8: raw) else { throw HistoryError.unavailable }
++        return try text.split(separator: "\n").map { line in
++            let pair = line.split(separator: " ", omittingEmptySubsequences: false)
++            guard pair.count == 2, pair[0].utf8.count == 64, pair[1].utf8.count == 36 else {
++                throw HistoryError.unavailable
++            }
++            return WorkspaceReceipt(image: String(pair[0]), task: String(pair[1]))
++        }
++    }
++}
++private enum HistoryError: Error { case unavailable }
++private enum HistoryOperation: Sendable {
++    case saved, review, save(Set<WorkspaceReceipt>)
++}
++
++// Only this native screen calls these functions. Neither model messages, local
++// tools, remote providers, nor a URL can trigger a scan or an archive write.
++private struct ReceiptSnapshot: Sendable {
++    let saved: [WorkspaceReceipt]
++    let available: [WorkspaceReceipt]?
++    static func perform(_ operation: HistoryOperation) throws -> Self {
++        guard let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
++        else { throw HistoryError.unavailable }
++        let base = url.path
++        switch operation {
++        case .saved:
++            return Self(saved: try WorkspaceReceipt.decode(omh_history_saved(base)), available: nil)
++        case .review:
++            let selected = try WorkspaceReceipt.decode(omh_history_saved(base))
++            let alreadySaved = Set(selected)
++            let receipts = try WorkspaceReceipt.decode(omh_history_review(base))
++            return Self(saved: selected, available: receipts.filter { !alreadySaved.contains($0) })
++        case .save(let selected):
++            let text = selected.map(\.id).sorted().map { $0 + "\n" }.joined()
++            guard !selected.isEmpty, omh_history_save(base, text) == 0 else { throw HistoryError.unavailable }
++            return Self(saved: try WorkspaceReceipt.decode(omh_history_saved(base)), available: nil)
++        }
++    }
++}
++
++@MainActor
++struct EmbeddedReceiptHistory: View {
++    @Environment(\.dismiss) private var dismiss
++    @State private var saved = [WorkspaceReceipt]()
++    @State private var available: [WorkspaceReceipt]?
++    @State private var selected = Set<WorkspaceReceipt>()
++    @State private var busy = false
++    @State private var message = ""
++    private func run(_ op: HistoryOperation) {
++        guard !busy else { return }
++        busy = true; message = ""
++        Task {
++            defer { busy = false }
++            do {
++                let snap = try await Task.detached(priority: .userInitiated) {
++                    try ReceiptSnapshot.perform(op)
++                }.value
++                saved = snap.saved
++                available = snap.available
++                selected.removeAll()
++            } catch {
++                message = "Could not complete that action. Your original workspace has not been changed."
++                available = nil; selected.removeAll()
++            }
++        }
++    }
++    var body: some View {
++        NavigationStack {
++            List {
++                Section {
++                    Text("A new Harness image starts with its own workspace. Here you can review and keep receipts for completed checks of the built-in example. This does not import chats, files, approvals, or queued work. Nothing runs again.")
++                    Button("Review available receipts") { run(.review) }
++                        .accessibilityIdentifier("embedded-review-history")
++                        .disabled(busy)
++                }
++                if let available {
++                    Section("Available to save") {
++                        if available.isEmpty { Text("No new receipts found.") }
++                        ForEach(available) { row in
++                            Button {
++                                if !selected.insert(row).inserted { selected.remove(row) }
++                            } label: {
++                                HStack {
++                                    Image(systemName: selected.contains(row) ? "checkmark.circle.fill" : "circle")
++                                        .accessibilityHidden(true)
++                                    receipt(row)
++                                }
++                            }
++                            .accessibilityIdentifier("embedded-history-select-" + row.task)
++                            .accessibilityValue(selected.contains(row) ? "Selected" : "Not selected")
++                            .disabled(busy)
++                        }
++                        if !available.isEmpty {
++                            Button("Save selected receipts") { run(.save(selected)) }
++                                .disabled(selected.isEmpty || busy)
++                                .accessibilityIdentifier("embedded-save-history")
++                        }
++                    }
++                }
++                Section("Saved on this device") {
++                    if saved.isEmpty { Text("No saved receipts.") }
++                    ForEach(saved) { row in
++                        receipt(row).accessibilityIdentifier("embedded-history-saved-" + row.task)
++                    }
++                }
++                if !message.isEmpty { Text(message) }
++            }
++            .navigationTitle("Workspace history")
++            .safeAreaInset(edge: .bottom) {
++                Button("Close history") { dismiss() }
++                    .frame(maxWidth: .infinity, minHeight: 44)
++                    .background(.regularMaterial)
++            }
++        }.onAppear { run(.saved) }
++    }
++    private func receipt(_ row: WorkspaceReceipt) -> some View {
++        VStack(alignment: .leading, spacing: 4) {
++            Text("Completed workspace check").font(.headline)
++            Text(row.task).font(.footnote.monospaced()).fixedSize(horizontal: false, vertical: true)
++            Text("Image " + String(row.image.prefix(12))).font(.caption)
++        }
++        .accessibilityElement(children: .ignore)
++        .accessibilityLabel("Completed workspace check, " + row.task + ", image " + String(row.image.prefix(12)))
++    }
++}
++#endif
 diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..49bcaf5f62aa36d82150850db0ca9b75f0940ebb
+index 0000000000000000000000000000000000000000..a4457c856a69051a83496c49af1303d97071be65
 --- /dev/null
 +++ b/clean-ios/App/EmbeddedWorkspace.swift
-@@ -0,0 +1,398 @@
+@@ -0,0 +1,402 @@
 +#if OMH_EMBEDDED_GUEST
 +import Foundation
 +import OMHMCP
@@ -216,6 +360,7 @@ index 0000000000000000000000000000000000000000..49bcaf5f62aa36d82150850db0ca9b75
 +    @State private var work: Task<Void, Never>?
 +    @State private var result = ""
 +    @State private var confirming = false
++    @State private var showingHistory = false
 +
 +    var body: some View {
 +        NavigationStack {
@@ -237,8 +382,11 @@ index 0000000000000000000000000000000000000000..49bcaf5f62aa36d82150850db0ca9b75
 +                }
 +                Button("Stop on-device Harness", role: .destructive) { dismiss(); stop() }
 +                    .accessibilityIdentifier("embedded-stop")
++                Button("Workspace history") { showingHistory = true }
++                    .accessibilityIdentifier("embedded-open-history")
 +            }
 +            .navigationTitle("On-device Harness")
++            .sheet(isPresented: $showingHistory) { EmbeddedReceiptHistory() }
 +            // A navigation-bar confirmation item caps its text size. Keep the
 +            // real dismiss action reachable, readable and outside that bar.
 +            .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1743,11 +1891,12 @@ index 0000000000000000000000000000000000000000..cf285f1cc05b133ce3f83b7c2c520fd5
 +The isolated GitHub workflow restores the pinned clean app base and applies its audited overlay only in runner staging. It performs a fresh iPad test and only then builds the exact same guest payload for a physical ARM64 iPhone/iPad in one unsigned IPA. The checksum and provenance files name the workflow commit, app base, overlay digest and tested tree, and guest image. Signing is required to install on physical Apple devices. The workflow does not publish a release.
 diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.h b/clean-ios/Embedded/OMHEmbeddedGuest.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed2af0faa0c2b73b7e9839c2cbc77199d7204ddf
+index 0000000000000000000000000000000000000000..b7c06f6c50c59a4d023d87a5add75ae81e80ca26
 --- /dev/null
 +++ b/clean-ios/Embedded/OMHEmbeddedGuest.h
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,13 @@
 +#import <Foundation/Foundation.h>
++#include "OMHHistory.h"
 +#include <stdint.h>
 +
 +NS_ASSUME_NONNULL_BEGIN
@@ -2114,6 +2263,241 @@ index 0000000000000000000000000000000000000000..0729ad526800cf2eb700f85196534eac
 +    atomic_store(&shouldStop, true);
 +    dispatch_async(engineQueue, ^{ RequestChildStop(); });
 +}
+diff --git a/clean-ios/Embedded/OMHHistory.c b/clean-ios/Embedded/OMHHistory.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcc53fbd80ca1b3e8cadf25acfea71e8529602e5
+--- /dev/null
++++ b/clean-ios/Embedded/OMHHistory.c
+@@ -0,0 +1,213 @@
++#include "OMHHistory.h"
++#include <sys/file.h>
++#include <stdint.h>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <dirent.h>
++#include <errno.h>
++#include <sqlite3.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum { MAX_RECEIPTS=512, MAX_IMAGES=24, MAX_ENTRIES=128, QUEUE_LIMIT=2*1024*1024,
++       KEY=101, LINE=102, INDEX_LIMIT=MAX_RECEIPTS*LINE };
++typedef struct { size_t n; char keys[MAX_RECEIPTS][LINE]; } Keys;
++static int hex(char c) { return (c>='0' && c<='9') || (c>='a' && c<='f'); }
++static int digest(const char *s) {
++    if (!s || strlen(s)!=64) return 0;
++    for (int i=0;i<64;i++) if (!hex(s[i])) return 0;
++    return 1;
++}
++static int uuid4(const char *s) {
++    if (!s || strlen(s)!=36 || s[14]!='4' || !strchr("89ab",s[19])) return 0;
++    for (int i=0;i<36;i++) {
++        if (i==8||i==13||i==18||i==23) { if (s[i]!='-') return 0; }
++        else if (!hex(s[i])) return 0;
++    }
++    return 1;
++}
++static int has(const Keys *out,const char *key) {
++    for (size_t i=0;i<out->n;i++) if (!strcmp(out->keys[i],key)) return 1;
++    return 0;
++}
++static int add(Keys *out,const char *key) {
++    if (has(out,key)) return 0;
++    if (out->n>=MAX_RECEIPTS) return -1;
++    memcpy(out->keys[out->n++],key,LINE); return 0;
++}
++static int cmpkey(const void *a,const void *b) { return strcmp(a,b); }
++static char *render(Keys *k) {
++    qsort(k->keys,k->n,sizeof k->keys[0],cmpkey);
++    char *s=malloc(k->n*LINE+1); if (!s) return NULL;
++    for (size_t i=0;i<k->n;i++) {
++        memcpy(s+i*LINE,k->keys[i],KEY); s[(i+1)*LINE-1]='\n';
++    }
++    s[k->n*LINE]='\0'; return s;
++}
++static int parse(Keys *k,const char *s,size_t len) {
++    if (!s||len>INDEX_LIMIT||len%LINE) return -1;
++    for (size_t i=0;i<len;i+=LINE) {
++        char image[65], id[37], key[LINE];
++        memcpy(image,s+i,64); image[64]=0;
++        memcpy(id,s+i+65,36); id[36]=0;
++        if (s[i+64]!=' '||s[i+101]!='\n'||!digest(image)||!uuid4(id)) return -1;
++        memcpy(key,s+i,KEY); key[KEY]=0;
++        if (has(k,key)||add(k,key)) return -1;
++    }
++    return 0;
++}
++static int dir(int base,const char *name) {
++    return openat(base,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++}
++static int support_dir(const char *path) {
++    return path ? open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) : -1;
++}
++// Read from the opened inode only; reject links, non-regular objects, file
++// replacement, short reads and unbounded inputs. Never open meta.db or locks
++// belonging to a guest, or repair/replay anything in an image.
++static int read_regular(int parent,const char *name,size_t limit,char **buf,size_t *size) {
++    *buf=NULL; *size=0;
++    int fd=openat(parent,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
++    if (fd<0) return errno==ENOENT ? 1 : -1;
++    struct stat st,end,path;
++    int rc=-1; char *p=NULL;
++    if (fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<0||(uint64_t)st.st_size>limit) goto done;
++    size_t n=(size_t)st.st_size, off=0; p=malloc(n+1); if (!p) goto done;
++    while (off<n) {
++        ssize_t r=read(fd,p+off,n-off);
++        if (r<0 && errno==EINTR) continue;
++        if (r<=0) goto done;
++        off+=(size_t)r;
++    }
++    if (fstat(fd,&end)||fstatat(parent,name,&path,AT_SYMLINK_NOFOLLOW)||
++        end.st_size!=st.st_size||path.st_dev!=st.st_dev||path.st_ino!=st.st_ino||
++        end.st_nlink!=1||!S_ISREG(path.st_mode)) goto done;
++    if (memchr(p,0,n)) goto done;
++    p[n]=0; *buf=p; *size=n; p=NULL; rc=0;
++done:
++    free(p); close(fd); return rc;
++}
++static int extract(const char *json,size_t n,const char *image,Keys *out) {
++    // SQLite has been linked by the iSH target from the outset. Memory-only,
++    // fixed SQL; no extension loading, user SQL, attachment, or file I/O.
++    sqlite3 *db=NULL; sqlite3_stmt *st=NULL; int rc=-1;
++    if (sqlite3_open_v2(":memory:",&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,NULL)!=SQLITE_OK) goto done;
++    if (sqlite3_exec(db,"PRAGMA temp_store=MEMORY",NULL,NULL,NULL)!=SQLITE_OK) goto done;
++    sqlite3_limit(db,SQLITE_LIMIT_LENGTH,QUEUE_LIMIT+8192);
++    const char *shape="SELECT json_valid(?1), json_type(?1,'$.version')='integer' AND "
++      "json_extract(?1,'$.version')=2 AND json_type(?1,'$.tasks')='array' AND "
++      "json_array_length(?1,'$.tasks')<=8192";
++    if (sqlite3_prepare_v2(db,shape,-1,&st,NULL)!=SQLITE_OK||
++        sqlite3_bind_text(st,1,json,(int)n,SQLITE_STATIC)!=SQLITE_OK||
++        sqlite3_step(st)!=SQLITE_ROW||sqlite3_column_int(st,0)!=1||sqlite3_column_int(st,1)!=1) goto done;
++    sqlite3_finalize(st); st=NULL;
++    const char *rows="SELECT json_extract(value,'$.id') FROM json_each(?1,'$.tasks') "
++      "WHERE type='object' AND json_type(value,'$.id')='text' AND json_extract(value,'$.kind')='workspace.read' "
++      "AND json_extract(value,'$.status')='completed' "
++      "AND json_extract(value,'$.input.path')='omh-local-workspace.txt' "
++      "AND json_extract(value,'$.result')='OpenMind Harness local workspace verified.'||char(10)";
++    if (sqlite3_prepare_v2(db,rows,-1,&st,NULL)!=SQLITE_OK||
++        sqlite3_bind_text(st,1,json,(int)n,SQLITE_STATIC)!=SQLITE_OK) goto done;
++    int step;
++    while ((step=sqlite3_step(st))==SQLITE_ROW) {
++        const char *id=(const char*)sqlite3_column_text(st,0);
++        if (sqlite3_column_bytes(st,0)!=36||!uuid4(id)) goto done;
++        char key[LINE]; memcpy(key,image,64); key[64]=' '; memcpy(key+65,id,37);
++        if (has(out,key)||add(out,key)) goto done; // ambiguous identity, fail closed
++    }
++    if (step==SQLITE_DONE) rc=0;
++done:
++    sqlite3_finalize(st); if (db) sqlite3_close(db); return rc;
++}
++static int scan_image(int base,const char *sha,Keys *out) {
++    int p=dir(base,sha); if (p<0) return -1;
++    char *stamp=NULL,*json=NULL; size_t len=0; int rc=-1;
++    if (read_regular(p,"bundled-image.sha256",64,&stamp,&len)||len!=64||memcmp(stamp,sha,64)) goto done;
++    const char *parts[]={"data","root","workspace",".omh"};
++    for (size_t i=0;i<4;i++) {
++        int next=dir(p,parts[i]); int saved=errno; close(p); p=next;
++        if (p<0) { if (i==3 && saved==ENOENT) rc=0; goto done; }
++    }
++    int code=read_regular(p,"tasks.json",QUEUE_LIMIT,&json,&len);
++    if (code==1) rc=0;
++    if (!code) rc=extract(json,len,sha,out);
++done:
++    if (p>=0) close(p);
++    free(stamp); free(json); return rc;
++}
++static int scan(int support,Keys *out) {
++    int base=dir(support,"EmbeddedOpenMindGuest");
++    if (base<0) return errno==ENOENT ? 0 : -1;
++    DIR *list=fdopendir(base); if (!list) { close(base); return -1; }
++    size_t images=0, entries=0; int rc=-1; struct dirent *ent;
++    while (1) {
++        errno=0; ent=readdir(list); if (!ent) { if (!errno) rc=0; break; }
++        if (++entries>MAX_ENTRIES) break;
++        if (!digest(ent->d_name)) continue;
++        if (++images>MAX_IMAGES || scan_image(base,ent->d_name,out)) break;
++    }
++    closedir(list); return rc;
++}
++static int load_saved(int d,Keys *k) {
++    char *b=NULL; size_t n=0; int res=read_regular(d,"v1.index",INDEX_LIMIT,&b,&n);
++    if (res==1) return 0;
++    if (res==0) res=parse(k,b,n);
++    free(b); return res;
++}
++static char *list(const char *path,int review) {
++    int s=support_dir(path); if (s<0) return NULL;
++    Keys *k=calloc(1,sizeof *k); int ok=-1;
++    if (k && review) ok=scan(s,k);
++    if (k && !review) {
++        int d=dir(s,"OMHWorkspaceReceipts");
++        if (d<0) ok=(errno==ENOENT ? 0 : -1);
++        else { ok=load_saved(d,k); close(d); }
++    }
++    close(s); char *ret= ok ? NULL : render(k); free(k); return ret;
++}
++char *omh_history_saved(const char *support) { return list(support,0); }
++char *omh_history_review(const char *support) { return list(support,1); }
++int omh_history_save(const char *path,const char *selection) {
++    int s=-1,d=-1,lock=-1,f=-1,rc=-1,created=0; char *body=NULL;
++    Keys *chosen=calloc(1,sizeof(Keys)), *available=calloc(1,sizeof(Keys)), *saved=calloc(1,sizeof(Keys));
++    if (!chosen||!available||!saved||!selection||parse(chosen,selection,strnlen(selection,INDEX_LIMIT+1))||!chosen->n) goto done;
++    s=support_dir(path); if (s<0||scan(s,available)) goto done;
++    for (size_t i=0;i<chosen->n;i++) if (!has(available,chosen->keys[i])) goto done;
++    if (mkdirat(s,"OMHWorkspaceReceipts",0700) && errno!=EEXIST) goto done;
++    d=dir(s,"OMHWorkspaceReceipts"); if (d<0) goto done;
++    struct stat lst;
++    lock=openat(d,"v1.lock",O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
++    if (lock<0||fstat(lock,&lst)||!S_ISREG(lst.st_mode)||lst.st_nlink!=1||flock(lock,LOCK_EX|LOCK_NB)||load_saved(d,saved)) goto done;
++    for (size_t i=0;i<chosen->n;i++) if (add(saved,chosen->keys[i])) goto done;
++    body=render(saved); if (!body) goto done;
++    // Only the locked app-owned staging pathname is ever replaced. Reclaim an
++    // interrupted write; never touch an existing guest or a malformed index.
++    if (unlinkat(d,"v1.index.pending",0) && errno!=ENOENT) goto done;
++    f=openat(d,"v1.index.pending",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
++    if (f<0) goto done;
++    created=1;
++    size_t off=0,n=strlen(body);
++    while (off<n) {
++        ssize_t wrote=write(f,body+off,n-off);
++        if (wrote<0&&errno==EINTR) continue;
++        if (wrote<=0) goto done;
++        off+=(size_t)wrote;
++    }
++    if (fsync(f)) goto done;
++    if (close(f)) { f=-1; goto done; } f=-1;
++    if (renameat(d,"v1.index.pending",d,"v1.index")) goto done;
++    created=0;
++    // Some Apple file systems do not offer directory fsync. The complete
++    // regular file was synced before atomic rename; never roll it back.
++    if (fsync(d) && errno!=EINVAL && errno!=ENOTSUP) goto done;
++    rc=0;
++done:
++    if (f>=0) close(f);
++    if (created) unlinkat(d,"v1.index.pending",0);
++    if (lock>=0) close(lock);
++    if (d>=0) close(d);
++    if (s>=0) close(s);
++    free(body); free(chosen); free(available); free(saved); return rc;
++}
+diff --git a/clean-ios/Embedded/OMHHistory.h b/clean-ios/Embedded/OMHHistory.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a5ea8c54bb79288e7ddcaa44e0ffe5d486357ca
+--- /dev/null
++++ b/clean-ios/Embedded/OMHHistory.h
+@@ -0,0 +1,10 @@
++#ifndef OMH_HISTORY_H
++#define OMH_HISTORY_H
++// App-sandbox Application Support path, never external input. Returned text
++// contains only canonical receipt keys; the caller frees it. NULL = fail closed.
++// Saved receipts and candidate discovery are separate: opening History never
++// reads old task snapshots. Saving revalidates selected keys under one lock.
++char *omh_history_saved(const char *support);
++char *omh_history_review(const char *support);
++int omh_history_save(const char *support, const char *selection);
++#endif
 diff --git a/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift b/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6e0b0acb701f8657233aaf72bda9a0d6c33cce5

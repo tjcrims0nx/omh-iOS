@@ -1,0 +1,13 @@
+import {mkdir, writeFile} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const [workspace,checkout] = process.argv.slice(2), state = join(workspace,'.omh');
+const mod = (name) => import(pathToFileURL(resolve(checkout,'modules',name)));
+const {TaskQueue} = await mod('task-queue.mjs'), {makeHandlers} = await mod('queue-handlers.mjs');
+await mkdir(workspace,{recursive:true});
+const name='omh-local-workspace.txt', expected='OpenMind Harness local workspace verified.\n';
+await writeFile(join(workspace,name),expected,{flag:'wx'});
+const q=await new TaskQueue(join(state,'tasks.json'),{'workspace.read':makeHandlers(workspace,{stateDir:state})['workspace.read']}).load();
+const task=await q.enqueue('workspace.read',{path:name}), finished=await q.runById(task.id);
+if(finished.status!=='completed'||finished.result!==expected) throw new Error('Real task did not complete.');
+console.log(task.id);
