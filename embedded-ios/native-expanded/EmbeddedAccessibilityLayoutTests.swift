@@ -1,4 +1,6 @@
+import ImageIO
 import UIKit
+import Vision
 import XCTest
 
 /// These scenarios exercise the production embedded app in a disposable
@@ -67,16 +69,46 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
     }
 
     private func requireDraft(_ expected: String, composer: XCUIElement,
-                              file: StaticString = #filePath, line: UInt = #line) throws {
-        // Compare the actual editable draft after the focus/geometry settles;
-        // never inject model state or copy matching text into the composer.
-        let exact = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected),
-                                               object: composer)
-        guard XCTWaiter.wait(for: [exact], timeout: 6) == .completed else {
-            evidence("failure-draft-" + String(line))
-            XCTFail("The real unsent draft did not survive the layout/navigation change", file: file, line: line)
-            throw LayoutFailure.incorrectDraft
+                              file: StaticString = #filePath, line: UInt = #line) async throws {
+        // The exact iPad failure showed the correct draft in the native editor
+        // despite XCUI's value predicate failing. Prove the editable field's
+        // rendered pixels, not a separate label/suggestion or an app test hook.
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        repeat {
+            if composer.exists, composer.isHittable,
+               let rendered = try? renderedDraft(in: composer), rendered == expected { return }
+            try await Task.sleep(nanoseconds: 180_000_000)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        evidence("failure-draft-" + String(line))
+        XCTFail("The exact draft was not visible in the native composer", file: file, line: line)
+        throw LayoutFailure.incorrectDraft
+    }
+
+    private func renderedDraft(in composer: XCUIElement) throws -> String {
+        let image = composer.screenshot().image
+        let pixels = try XCTUnwrap(image.cgImage)
+        let orientation: CGImagePropertyOrientation
+        switch image.imageOrientation {
+        case .up: orientation = .up
+        case .down: orientation = .down
+        case .left: orientation = .left
+        case .right: orientation = .right
+        case .upMirrored: orientation = .upMirrored
+        case .downMirrored: orientation = .downMirrored
+        case .leftMirrored: orientation = .leftMirrored
+        case .rightMirrored: orientation = .rightMirrored
+        @unknown default: throw LayoutFailure.incorrectDraft
         }
+        let read = VNRecognizeTextRequest()
+        read.recognitionLevel = .accurate
+        read.recognitionLanguages = ["en-US"]
+        read.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: pixels, orientation: orientation, options: [:]).perform([read])
+        // All synthetic drafts are single-line. Include every recognized chunk
+        // in reading order so a matching substring cannot hide added text.
+        return (read.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: " ")
     }
 
     private func rotate(to orientation: UIDeviceOrientation, app: XCUIApplication) async throws {
@@ -128,10 +160,21 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone {
             try requireOnScreen(app.buttons["native-chat-navigation"], in: app, minimum: 43.5)
         }
+        // Exercise actual UIKit text input before the separate suggestion.
+        // Never select a provider, send a message, or set the value directly.
+        try tap(composer)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+        let typedDraft = "Layout proof"
+        composer.typeText(typedDraft)
+        try tap(app.buttons["native-chat-dismiss-keyboard"])
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+        try await requireDraft(typedDraft, composer: composer)
+
         let draft = "Explain a concept"
         try tap(app.buttons["native-chat-suggestion-explain"])
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        try requireDraft(draft, composer: composer)
+        try await requireDraft(draft, composer: composer)
         evidence("01-portrait-draft")
 
         // Rotate the real app with a draft. The title, editor and controls must
@@ -139,24 +182,24 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         try await rotate(to: .landscapeLeft, app: app)
         try requireOnScreen(newChat, in: app, minimum: 43.5)
         try requireOnScreen(composer, in: app)
-        try requireDraft(draft, composer: composer)
+        try await requireDraft(draft, composer: composer)
         if UIDevice.current.userInterfaceIdiom == .pad {
             try requireOnScreen(app.buttons["native-chat-provider-settings"], in: app, minimum: 43.5)
             XCTAssertFalse(app.buttons["native-chat-navigation"].exists, "Wide iPad must use its native sidebar, not an extra drawer")
         }
         evidence("02-landscape-draft")
         try await rotate(to: .portrait, app: app)
-        try requireDraft(draft, composer: composer)
+        try await requireDraft(draft, composer: composer)
 
         let drawer = app.buttons["native-chat-navigation"]
         if drawer.exists {
             try tap(drawer)
             try tap(app.buttons["native-chat-sidebar-chat"])
             XCTAssertTrue(app.buttons["native-chat-sidebar-chat"].waitForNonExistence(timeout: 8))
-            try requireDraft(draft, composer: composer)
+            try await requireDraft(draft, composer: composer)
         } else {
             try tap(app.buttons["native-chat-sidebar-chat"])
-            try requireDraft(draft, composer: composer)
+            try await requireDraft(draft, composer: composer)
         }
 
         try navigate("native-chat-provider-settings", in: app)
@@ -167,7 +210,7 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["Bearer key"].exists)
         try visibleButton("Cancel", in: app)
         XCTAssertTrue(providerSheet.waitForNonExistence(timeout: 10))
-        try requireDraft(draft, composer: composer)
+        try await requireDraft(draft, composer: composer)
 
         try navigate("native-chat-bridge", in: app)
         let localMCP = app.buttons["embedded-mcp-connect"]
@@ -185,7 +228,7 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         XCTAssertTrue(localMCP.wait(for: \.isHittable, toEqual: true, timeout: 10))
         try visibleButton("Done", in: app)
         XCTAssertTrue(localMCP.waitForNonExistence(timeout: 10))
-        try requireDraft(draft, composer: composer)
+        try await requireDraft(draft, composer: composer)
 
         try navigate("native-chat-connection", in: app)
         XCTAssertTrue(app.navigationBars["On-device Harness"].waitForExistence(timeout: 10))

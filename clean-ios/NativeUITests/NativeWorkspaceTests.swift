@@ -131,7 +131,14 @@ final class NativeWorkspaceTests: XCTestCase {
 
     private func sendFixturePrompt(_ prompt: String, in app: XCUIApplication, composer: XCUIElement,
                                    file: StaticString = #filePath, line: UInt = #line) throws {
-        try type(composer, prompt)
+        try press(composer, file: file, line: line)
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.waitForExistence(timeout: 10) else {
+            photo("Send-Keyboard-Failure-at-" + String(line))
+            XCTFail("The real native keyboard was not visible before typing", file: file, line: line)
+            throw ActionFailure.incorrectDraft
+        }
+        composer.typeText(prompt)
         let send = app.buttons["native-chat-send"]
         guard send.isEnabled || send.wait(for: \.isEnabled, toEqual: true, timeout: 5) else {
             photo("Send-Draft-Failure-at-" + String(line))
@@ -140,14 +147,20 @@ final class NativeWorkspaceTests: XCTestCase {
         }
         try press(send, file: file, line: line)
 
-        // A focused TextEditor can expose a different XCUI value from its
-        // visible text. Verify the exact committed user bubble instead. Each
-        // independent TLS fixture also rejects any nonmatching request prompt.
+        // Require both an exact committed user bubble and a cleared editor.
+        // The independent TLS fixture also rejects any nonmatching prompt;
+        // no test path rewrites or completes text for a user.
         let submitted = app.staticTexts.matching(NSPredicate(format: "label == %@", prompt)).firstMatch
         guard submitted.waitForExistence(timeout: 8), !submitted.frame.isEmpty,
               app.frame.intersects(submitted.frame) else {
             photo("Submitted-Draft-Failure-at-" + String(line))
             XCTFail("The exact typed prompt did not become a visible user message", file: file, line: line)
+            throw ActionFailure.incorrectDraft
+        }
+        guard keyboard.waitForNonExistence(timeout: 8), composer.waitForExistence(timeout: 8),
+              composer.value == nil || (composer.value as? String) == "" else {
+            photo("Remaining-Draft-Failure-at-" + String(line))
+            XCTFail("A submitted draft left unexpected text or editing state in the composer", file: file, line: line)
             throw ActionFailure.incorrectDraft
         }
     }

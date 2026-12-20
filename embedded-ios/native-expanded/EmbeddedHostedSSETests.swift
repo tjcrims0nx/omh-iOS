@@ -7,6 +7,12 @@ final class EmbeddedHostedSSETests: XCTestCase {
     private let modelKey = "embedded-sse-model-fixture-key"
     private let controlKey = "embedded-sse-control-fixture-key"
 
+    private struct SetupFailure: LocalizedError {
+        let errorDescription: String?
+
+        init(_ message: String) { errorDescription = message }
+    }
+
     private func shot(_ name: String) {
         let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         item.name = "Embedded-SSE-" + name
@@ -84,6 +90,48 @@ final class EmbeddedHostedSSETests: XCTestCase {
         custom.tap()
     }
 
+    private func configureStreamingProvider(_ app: XCUIApplication) throws {
+        openProviderSettings(app)
+        let identifier = "personal-provider-streaming"
+        let toggle = app.switches[identifier]
+        guard toggle.waitForExistence(timeout: 8) else { throw SetupFailure("Stream replies switch missing") }
+        if !toggle.isHittable { app.swipeUp() }
+        guard toggle.isHittable else { throw SetupFailure("Stream replies switch is not tappable") }
+        if toggle.value as? String != "1" { toggle.tap() }
+        let enabled = app.switches.matching(identifier: identifier)
+            .matching(NSPredicate(format: "value == %@", "1")).firstMatch
+        guard enabled.waitForExistence(timeout: 8) else {
+            shot("failure-stream-switch-still-off")
+            throw SetupFailure("One real tap did not enable Stream replies")
+        }
+        shot("00-stream-mode-enabled-before-key-entry")
+
+        let address = endpoint + "/v1/chat/completions"
+        let urlField = app.textFields["HTTPS chat completions URL"]
+        let modelField = app.textFields["Model ID"]
+        type(address, into: urlField)
+        guard urlField.value as? String == address else {
+            throw SetupFailure("Settings did not retain the exact fixture HTTPS URL")
+        }
+        type("fixture/sse-own", into: modelField)
+        guard modelField.value as? String == "fixture/sse-own" else {
+            throw SetupFailure("Settings did not retain the exact fixture model")
+        }
+        type(modelKey, into: app.secureTextFields["Bearer key"])
+        let providerSheet = app.navigationBars["Custom model provider"]
+        let save = app.buttons["personal-provider-save"]
+        guard save.waitForExistence(timeout: 8) && save.isHittable else {
+            throw SetupFailure("Provider Save is not reachable while entering credentials")
+        }
+        save.tap()
+        guard providerSheet.waitForNonExistence(timeout: 12) else {
+            let error = app.staticTexts["personal-provider-error"]
+            throw SetupFailure(error.exists
+                ? "The provider form rejected the entered fixture settings"
+                : "The provider form remained open after tapping Save")
+        }
+    }
+
     func testEmbeddedOwnHTTPSProviderStreamsRichReplyAndCancelsWithoutFallback() async throws {
         continueAfterFailure = false
         executionTimeAllowance = 18 * 60
@@ -95,21 +143,7 @@ final class EmbeddedHostedSSETests: XCTestCase {
         XCTAssertTrue(app.textViews["native-chat-composer"].waitForExistence(timeout: 220),
                       "The embedded runtime must be usable without a remote Harness host")
         XCTAssertFalse(app.webViews.firstMatch.exists)
-        openProviderSettings(app)
-        let toggle = app.switches["personal-provider-streaming"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
-        if !toggle.isHittable { app.swipeUp() }
-        XCTAssertTrue(toggle.isHittable)
-        if toggle.value as? String != "1" { toggle.tap() }
-        XCTAssertEqual(toggle.value as? String, "1")
-        type(endpoint + "/v1/chat/completions", into: app.textFields["HTTPS chat completions URL"])
-        type("fixture/sse-own", into: app.textFields["Model ID"])
-        type(modelKey, into: app.secureTextFields["Bearer key"])
-        let save = app.buttons["Save provider"]
-        if !save.isHittable { app.swipeUp() }
-        XCTAssertTrue(save.isHittable)
-        save.tap()
-        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 12))
+        try configureStreamingProvider(app)
         selectCustom(app)
         try await NativeOrbEvidence.check(app, id:"native-orb-silver", name:"Embedded-SSE-full-idle", reduced:false, in:self)
 

@@ -58,6 +58,8 @@ else:
         "Embedded-Beta-awaiting-own-https-model",
         "Embedded-Beta-own-https-model-responded",
         "Embedded-Beta-own-model-stopped",
+        "Embedded-Beta-own-provider-rejected-http",
+        "Embedded-SSE-00-stream-mode-enabled-before-key-entry",
         "Embedded-SSE-01-provider-thinking-before-any-delta",
         "Embedded-SSE-02-real-openui-heading-while-provider-held",
         "Embedded-SSE-03-completed-native-table-from-real-sse",

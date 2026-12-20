@@ -1125,7 +1125,7 @@ index fd3ece4..16a8a72 100644
 @@ -9,0 +14 @@ struct OpenMindApp: App {
 +#endif
 diff --git a/clean-ios/App/PersonalProvider.swift b/clean-ios/App/PersonalProvider.swift
-index 6fb00b7..cf1d069 100644
+index 6fb00b7..5876073 100644
 --- a/clean-ios/App/PersonalProvider.swift
 +++ b/clean-ios/App/PersonalProvider.swift
 @@ -10,0 +11 @@ struct PersonalProvider {
@@ -1158,12 +1158,55 @@ index 6fb00b7..cf1d069 100644
 +                     responseMode: value.responseMode ?? .completeJSON)
 @@ -47,0 +57 @@ struct PersonalProviderSettings: View {
 +    @State private var streamReplies = PersonalProvider.stored()?.responseMode == .streaming
-@@ -60 +70,3 @@ struct PersonalProviderSettings: View {
+@@ -48,0 +59 @@ struct PersonalProviderSettings: View {
++    @FocusState private var bearerFocused: Bool
+@@ -54,2 +65,16 @@ struct PersonalProviderSettings: View {
+-                    TextField("HTTPS chat completions URL", text: $url)
+-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
++                    HStack {
++                        TextField("HTTPS chat completions URL", text: $url)
++                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
++                        if !url.isEmpty {
++                            Button { url = "" } label: {
++                                Image(systemName: "xmark.circle.fill")
++                                    .foregroundStyle(.secondary)
++                                    .frame(minWidth: 44, minHeight: 44)
++                                    .contentShape(Rectangle())
++                            }
++                            .buttonStyle(.borderless)
++                            .accessibilityLabel("Clear endpoint URL")
++                            .accessibilityIdentifier("personal-provider-clear-url")
++                        }
++                    }
++                    .frame(minHeight: 44)
+@@ -60 +85,14 @@ struct PersonalProviderSettings: View {
 -                    Text("Use the full HTTPS URL ending in /chat/completions. Your key stays in this device’s Keychain.")
-+                    Toggle("Stream replies", isOn: $streamReplies)
-+                        .accessibilityIdentifier("personal-provider-streaming")
++                        .focused($bearerFocused)
++                        .submitLabel(.done)
++                        .onSubmit { bearerFocused = false }
++                    HStack(spacing: 12) {
++                        Text("Stream replies")
++                            .accessibilityHidden(true) // The switch retains this same label.
++                        Spacer()
++                        Toggle("Stream replies", isOn: $streamReplies)
++                            .toggleStyle(.switch)
++                            .labelsHidden()
++                            .fixedSize()
++                            .accessibilityIdentifier("personal-provider-streaming")
++                    }
 +                    Text("Your key is stored in Keychain and sent only to this HTTPS endpoint. Turn on streaming if the provider supports Server-Sent Events (SSE).")
-@@ -86 +98,2 @@ struct PersonalProviderSettings: View {
+@@ -63 +100,0 @@ struct PersonalProviderSettings: View {
+-                Button("Save provider") { save() }
+@@ -74,0 +112,8 @@ struct PersonalProviderSettings: View {
++                ToolbarItem(placement: .confirmationAction) {
++                    Button("Save") {
++                        bearerFocused = false
++                        save()
++                    }
++                    .accessibilityLabel("Save provider")
++                    .accessibilityIdentifier("personal-provider-save")
++                }
+@@ -86 +131,2 @@ struct PersonalProviderSettings: View {
 -        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token) else {
 +        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token,
 +                                                     responseMode: streamReplies ? .streaming : .completeJSON) else {

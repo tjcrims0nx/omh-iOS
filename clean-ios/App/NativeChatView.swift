@@ -14,7 +14,8 @@ struct NativeChatView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSize
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
+    @StateObject private var composerInput = NativeComposerInput()
     @State private var drawerOpen = false
     @State private var deferredNavigation: (() -> Void)?
     @State private var importOpen = false
@@ -134,7 +135,7 @@ struct NativeChatView: View {
         HStack(spacing: 10) {
             if showsDrawerButton {
                 Button {
-                    composerFocused = false
+                    finishComposerEditing()
                     drawerOpen = true
                 } label: {
                     Image(systemName: "sidebar.left")
@@ -239,7 +240,7 @@ struct NativeChatView: View {
 
     private func newChatButton(iconOnly: Bool = false) -> some View {
         Button {
-            composerFocused = false
+            finishComposerEditing()
             if model.messages.isEmpty && model.draft.isEmpty && model.attachments.isEmpty {
                 beginNewChat()
             } else {
@@ -277,11 +278,12 @@ struct NativeChatView: View {
         followTask?.cancel()
         followTask = nil
         followsLatest = true
-        composerFocused = false
+        finishComposerEditing()
         activeReplyID = nil
         completedReplyID = nil
         clearSettling()
         model.newChat()
+        composerInput.synchronize(to: model.draft)
     }
 
     private var transcript: some View {
@@ -615,14 +617,7 @@ struct NativeChatView: View {
                 .accessibilityHidden(true)
         }
         .overlay {
-                TextEditor(text: $model.draft)
-                    .font(.body)
-                    .foregroundStyle(NativeChatPalette.primary)
-                    .tint(NativeChatPalette.accent)
-                    .scrollContentBackground(.hidden)
-                    .focused($composerFocused)
-                    .accessibilityLabel("Message composer")
-                    .accessibilityIdentifier("native-chat-composer")
+                NativeComposerEditor(draft: $model.draft, focused: $composerFocused, input: composerInput)
                     .overlay(alignment: .topLeading) {
                         if model.draft.isEmpty {
                             Text("Message OpenMind Harness…")
@@ -674,7 +669,7 @@ struct NativeChatView: View {
             guard allowed else { return }
             importProblem = false
             importTypes = model.attachmentTypes
-            composerFocused = false
+            finishComposerEditing()
             importOpen = true
         } label: {
             Image(systemName: "paperclip")
@@ -734,9 +729,9 @@ struct NativeChatView: View {
 
     private func chooseProvider(_ id: String) {
         guard model.providerID != id else { return }
+        finishComposerEditing()
         let hasContent = !model.messages.isEmpty || !model.attachments.isEmpty || !model.draft.isEmpty
         if hasContent {
-            composerFocused = false
             proposedProviderID = id
             confirmingProviderSwitch = true
         } else {
@@ -750,9 +745,15 @@ struct NativeChatView: View {
         model.providerID = id
     }
 
+    private func finishComposerEditing() {
+        let committed = composerInput.finishEditing(fallback: model.draft)
+        if model.draft != committed { model.draft = committed }
+        composerFocused = false
+    }
+
     private var dismissKeyboardButton: some View {
         Button {
-            composerFocused = false
+            finishComposerEditing()
         } label: {
             Image(systemName: "keyboard.chevron.compact.down")
                 .font(.body.weight(.medium))
@@ -770,9 +771,13 @@ struct NativeChatView: View {
             if model.busy {
                 model.stop()
             } else if canSend {
+                finishComposerEditing()
+                guard canSend else { return }
                 followsLatest = true
-                composerFocused = false
                 model.send()
+                // A successful send consumes the exact draft immediately;
+                // don't let stale UIKit content survive the user's action.
+                composerInput.synchronize(to: model.draft)
             }
         } label: {
             Image(systemName: model.busy ? "stop.fill" : "arrow.up")
@@ -801,7 +806,7 @@ struct NativeChatView: View {
     }
 
     private func navigate(_ operation: @escaping () -> Void) {
-        composerFocused = false
+        finishComposerEditing()
         if drawerOpen {
             deferredNavigation = operation
             drawerOpen = false

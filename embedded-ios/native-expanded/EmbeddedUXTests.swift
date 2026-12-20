@@ -22,13 +22,18 @@ final class EmbeddedUXTests: XCTestCase {
         target.tap()
     }
 
-    private func type(_ control: XCUIElement, text: String, replaces: Bool = false) {
+    private func type(_ control: XCUIElement, text: String) {
         XCTAssertTrue(control.waitForExistence(timeout: 12))
         control.tap()
-        if replaces, let value = control.value as? String, value != control.placeholderValue, !value.isEmpty {
-            control.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
-        }
         control.typeText(text)
+    }
+
+    private func expectEndpoint(_ control: XCUIElement, equals expected: String) throws {
+        let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
+        guard XCTWaiter.wait(for: [value], timeout: 8) == .completed else {
+            XCTFail("Provider endpoint did not contain the full expected URL after editing")
+            throw URLError(.badURL)
+        }
     }
 
     private func fixtureControl(_ suffix: String, expected: Int) async throws {
@@ -98,21 +103,35 @@ final class EmbeddedUXTests: XCTestCase {
         let endpoint = app.textFields["HTTPS chat completions URL"]
         let model = app.textFields["Model ID"]
         let key = app.secureTextFields["Bearer key"]
-        let save = app.buttons["Save provider"]
-        type(endpoint, text: "http://[::1]:4445/v1/chat/completions")
+        let save = app.buttons["personal-provider-save"]
+        let insecureEndpoint = "http://[::1]:4445/v1/chat/completions"
+        let secureEndpoint = "https://[::1]:4445/v1/chat/completions"
+        type(endpoint, text: insecureEndpoint)
+        try expectEndpoint(endpoint, equals: insecureEndpoint)
         type(model, text: "fixture/local")
         type(key, text: "embedded-provider-fixture-key")
-        if !save.isHittable { app.swipeUp() }
-        XCTAssertTrue(save.isHittable)
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
         save.tap()
         let rejected = app.staticTexts["personal-provider-error"]
         XCTAssertTrue(rejected.waitForExistence(timeout: 8))
         XCTAssertTrue(provider.exists)
-        type(endpoint, text: "https://[::1]:4445/v1/chat/completions", replaces: true)
-        if !save.isHittable { app.swipeUp() }
-        XCTAssertTrue(save.isHittable)
+        screen("own-provider-rejected-http")
+
+        // A normal tap inside an existing URL does not place the caret at its end.
+        // Use the actual clear control and verify the replacement, not a backspace count.
+        let clearEndpoint = app.buttons["personal-provider-clear-url"]
+        XCTAssertTrue(clearEndpoint.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        clearEndpoint.tap()
+        XCTAssertTrue(clearEndpoint.waitForNonExistence(timeout: 8))
+        type(endpoint, text: secureEndpoint)
+        try expectEndpoint(endpoint, equals: secureEndpoint)
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 10))
         save.tap()
-        XCTAssertTrue(provider.waitForNonExistence(timeout: 12))
+        guard provider.waitForNonExistence(timeout: 12) else {
+            screen("own-provider-valid-save-failure")
+            XCTFail(rejected.exists ? "The corrected HTTPS settings were rejected" : "Save provider did not close the settings form")
+            throw URLError(.cannotWriteToFile)
+        }
 
         let picker = app.buttons["native-chat-model"]
         XCTAssertTrue(picker.waitForExistence(timeout: 12))
