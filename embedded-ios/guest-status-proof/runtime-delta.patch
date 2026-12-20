@@ -1,0 +1,155 @@
+diff --git a/clean-ios/local-runtime/check-mobile-runtime.mjs b/clean-ios/local-runtime/check-mobile-runtime.mjs
+index b19f96e7f94687eaf39aeaf4113569540d6f8fb7..6655e308dd3e1785f186078ac3fa6e18645dc773 100644
+--- a/clean-ios/local-runtime/check-mobile-runtime.mjs
++++ b/clean-ios/local-runtime/check-mobile-runtime.mjs
+@@ -83,0 +84,3 @@ try {
++  const after = await call('/api/mobile/status');
++  assert.equal(after.status,200);
++  assert.equal(after.body.counts.completed,status.body.counts.completed+1,'Status must reflect the one committed local task');
+diff --git a/clean-ios/local-runtime/check-mobile-status.mjs b/clean-ios/local-runtime/check-mobile-status.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fb7dce43ccabc059dc194653d8d10ca7072fb12
+--- /dev/null
++++ b/clean-ios/local-runtime/check-mobile-status.mjs
+@@ -0,0 +1,67 @@
++import assert from 'node:assert/strict';
++import {randomBytes} from 'node:crypto';
++import {mkdtemp, open, readFile, readdir, rm, symlink, writeFile, mkdir} from 'node:fs/promises';
++import {request} from 'node:http';
++import {join} from 'node:path';
++import {tmpdir} from 'node:os';
++import {startMobileRuntime} from './mobile-runtime.mjs';
++const workspace = await mkdtemp(join(tmpdir(),'omh-status-proof-'));
++const state = join(workspace,'.omh'), tasks = join(state,'tasks.json');
++const token = randomBytes(32).toString('hex');
++const authorization = 'Basic ' + Buffer.from('omh:'+token).toString('base64');
++let runtime, lock;
++try {
++  runtime = await startMobileRuntime({token, workspace});
++  function call(path, auth = authorization) {
++    return new Promise((resolve,reject) => {
++      const req = request({hostname:'127.0.0.1',port:runtime.port,path,headers:{Authorization:auth}}, res => {
++        const chunks = []; let size = 0;
++        res.on('error',reject);
++        res.on('data', b => { size += b.length; if (size > 32768) req.destroy(new Error('Oversized proof response')); else chunks.push(b); });
++        res.on('end', () => { try { resolve({status:res.statusCode, body:JSON.parse(Buffer.concat(chunks).toString('utf8'))}); } catch (e) { reject(e); } });
++      });
++      req.on('error',reject); req.setTimeout(20000,() => req.destroy(new Error('Proof timed out'))); req.end();
++    });
++  }
++  const path = '/api/mobile/status';
++  const counts = {queued:0,running:0,completed:0,failed:0,cancelled:0};
++  const proof = (value) => ({status:200,body:{runtime:'OpenMind Harness',revision:'0f6648944df1a5fb267ed5e16f4042b4bf66d1d9',platform:{os:process.platform,arch:process.arch},counts:value}});
++  assert.equal((await call('/api/session')).status,200);
++  assert.equal((await call(path,'Basic invalid')).status,401);
++  // This is the actual upstream Scheduler writer-lock protocol. It owns an
++  // unrelated store for the entire request. The status path must not attempt
++  // to reclaim/remove the lock or depend on when its legitimate writer exits.
++  lock = await open(join(state,'schedules.json.lock'),'wx',0o600);
++  const emptyNames = await readdir(state);
++  assert.deepEqual(await call(path),proof(counts),'Identity/counts must not require the independent scheduler writer lock');
++  assert.deepEqual(await readdir(state),emptyNames,'Status initialized or changed unrelated stores');
++  assert.deepEqual(await readFile(join(state,'schedules.json.lock'),'utf8'),'');
++  const snapshot = JSON.stringify({version:2,tasks:['queued','queued','running','completed','failed','cancelled'].map((status,i)=>({id:String(i),kind:'workspace.read',status,input:{path:'synthetic-must-not-be-returned'}}))});
++  await writeFile(tasks,snapshot);
++  assert.deepEqual(await call(path),proof({queued:2,running:1,completed:1,failed:1,cancelled:1}));
++  assert.equal(await readFile(tasks,'utf8'),snapshot);
++  for (const bad of ['{', '{"tasks":{}}','{"tasks":[{"id":"t","kind":"workspace.read","status":"unknown"}]}','{"tasks":[null]}']) {
++    await writeFile(tasks,bad);
++    const rejected = await call(path);
++    assert.equal(rejected.status,500,'Bad persisted task data must not report healthy zero counters');
++    assert.equal(rejected.body.counts,undefined);
++    assert.equal(await readFile(tasks,'utf8'),bad,'A status GET repaired or quarantined the task store');
++  }
++  await rm(tasks);
++  await mkdir(tasks);
++  assert.equal((await call(path)).status,500,'A non-regular queue cannot masquerade as empty');
++  await rm(tasks,{recursive:true});
++  const target = join(state,'not-the-queue.json');
++  await writeFile(target,snapshot);
++  await symlink(target,tasks);
++  assert.equal((await call(path)).status,500,'A symlink is not a queue snapshot');
++  await rm(tasks);
++  const huge = await open(tasks,'wx',0o600);
++  try { await huge.truncate(16 * 1024 * 1024 + 1); } finally { await huge.close(); }
++  assert.equal((await call(path)).status,500,'Oversize queue must fail closed before allocating it');
++  console.log('PASS authenticated identity and exact queue counts under a held unrelated writer lock; invalid stores fail closed without mutation.');
++} finally {
++  if(lock) await lock.close();
++  if(runtime) await runtime.stop();
++  await rm(workspace,{recursive:true,force:true});
++}
+diff --git a/clean-ios/local-runtime/mobile-runtime.mjs b/clean-ios/local-runtime/mobile-runtime.mjs
+index 7169b2cab525e6c0f24100f6bdf864eca129deb7..ef2e5a9c676d5dc3f9437a1699b48e4cb422c39b 100644
+--- a/clean-ios/local-runtime/mobile-runtime.mjs
++++ b/clean-ios/local-runtime/mobile-runtime.mjs
+@@ -3 +3,2 @@ import {get} from 'node:http';
+-import {lstat, mkdir, readFile, writeFile} from 'node:fs/promises';
++import {constants} from 'node:fs';
++import {lstat, mkdir, open, readFile, writeFile} from 'node:fs/promises';
+@@ -6 +7 @@ import {pathToFileURL} from 'node:url';
+-import {createDashboardServer, readState} from './harness/scripts/omh-dashboard.mjs';
++import {createDashboardServer} from './harness/scripts/omh-dashboard.mjs';
+@@ -24,0 +26,41 @@ const localTools = new Set(['omh_status', 'omh_task_list']);
++// Read the last committed task snapshot, not the desktop Dashboard aggregate:
++// its readState() acquires multiple writer locks, recovers unrelated stores,
++// and probes a desktop sandbox. TaskQueue commits via same-directory rename;
++// one read-only descriptor therefore refers to one old or new snapshot. The
++// queue still owns all mutation, recovery and execution decisions.
++async function committedTaskCounts(state) {
++  const counts = {queued:0, running:0, completed:0, failed:0, cancelled:0};
++  let handle;
++  try {
++    handle = await open(join(state, 'tasks.json'),
++      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
++  } catch (error) {
++    if (error.code === 'ENOENT') return counts; // Fresh installed workspace.
++    throw error;
++  }
++  try {
++    const info = await handle.stat();
++    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size <= 0 ||
++        info.size > 16 * 1024 * 1024) throw new Error('Invalid queue snapshot');
++    // Bound bytes read even if a non-cooperating writer grows a file in place.
++    const bytes = Buffer.alloc(info.size + 1);
++    let offset = 0;
++    while (offset < bytes.length) {
++      const {bytesRead} = await handle.read(bytes, offset, bytes.length - offset, offset);
++      if (!bytesRead) break;
++      offset += bytesRead;
++    }
++    if (offset !== info.size) throw new Error('Unstable queue snapshot');
++    const store = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes.subarray(0,offset)));
++    if (!store || !Array.isArray(store.tasks)) throw new Error('Invalid queue snapshot');
++    for (const row of store.tasks) {
++      if (!row || typeof row.id !== 'string' || typeof row.kind !== 'string' ||
++          typeof row.status !== 'string' || !Object.hasOwn(counts,row.status)) {
++        throw new Error('Invalid queue record');
++      }
++      counts[row.status]++;
++    }
++    return counts;
++  } finally { await handle.close(); }
++}
++
+@@ -122 +164 @@ export async function startMobileRuntime({token, workspace, state = join(workspa
+-      const runtimeState = await readState(state);
++      const counts = await committedTaskCounts(state);
+@@ -127 +169 @@ export async function startMobileRuntime({token, workspace, state = join(workspa
+-        counts:runtimeState.counts,
++        counts,
+diff --git a/clean-ios/scripts/build-local-runtime.sh b/clean-ios/scripts/build-local-runtime.sh
+index 15e01c7a6f8cf236d0fd965f9ba66fb667efe72b..e0361626b2d9f80a5dca7831ff6560acc805466b 100755
+--- a/clean-ios/scripts/build-local-runtime.sh
++++ b/clean-ios/scripts/build-local-runtime.sh
+@@ -92,0 +93,10 @@ image="$WORK/omh-mobile-root.tar.gz"
++source_sha="$(shasum -a 256 "$APP_ROOT/mobile-runtime.mjs" | awk '{print $1}')"
++installed_sha="$("$ISH_BUILD/ish" -f "$WORK/smoke-root" /bin/busybox sha256sum /opt/omh/mobile-runtime.mjs | awk '{print $1}')"
++[[ "$source_sha" =~ ^[0-9a-f]{64}$ && "$source_sha" == "$installed_sha" ]] || {
++  echo "Delivered guest runtime does not match the approved source." >&2; exit 1;
++}
++echo "Verified installed runtime source SHA-256: $source_sha"
++# Exercise the actual installed Node/runtime and filesystem in the exported
++# image. Feed the test to stdin; no test code or fixture credentials ship.
++"$ISH_BUILD/ish" -f "$WORK/smoke-root" /bin/sh -c \
++  'cd /opt/omh && exec /usr/bin/node --input-type=module' < "$APP_ROOT/check-mobile-status.mjs"

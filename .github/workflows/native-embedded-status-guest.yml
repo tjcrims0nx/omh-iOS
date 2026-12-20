@@ -1,0 +1,100 @@
+name: Rebuild and prove embedded mobile status guest (no app publication)
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - 'embedded-ios/guest-status-proof/**'
+      - .github/workflows/native-embedded-status-guest.yml
+permissions:
+  contents: read
+env:
+  EMBEDDED_BASE_SHA: '8cc285b3ffead598baae3f8536141b80ce4174c8'
+  EMBEDDED_PROOF_PARENT: '2f1d3132359c33447e704b492b14cfc6b182797a'
+  EMBEDDED_PARENT_APP_TREE: '92631da4a4c2ae57c95d0746a30e5c772373875c'
+  EMBEDDED_APP_TREE: '3433bbcf49188f627ec58c9874377b4d4e5a87b0'
+  EMBEDDED_CLEAN_TREE: '8197576acb052c028644e06fb45ae3a478df0f58'
+  EMBEDDED_PARENT_OVERLAY_SHA256: 'fa5db410178ffcf866d649701f1ec029d4284173ec37f57be363cbf03e4daed7'
+  EMBEDDED_DELTA_SHA256: '06d3a69ef5dbfeae1acc80bf1bf03f5a4ff8201ac625ad014b96fecc4d531ad6'
+  EMBEDDED_RUNTIME_SHA256: 'e0ca10ebb31a9f8f7fe9b607250e31daa0b0e8e6747516f2b075f4da8bac8a8c'
+
+jobs:
+  guest-image:
+    if: github.event.repository.private == false && github.repository == 'tjcrims0nx/omh-iOS'
+    name: Build and run pinned guest payload
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Materialize the exact previous app plus the reviewed guest delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/test/ios-native-chat
+          test "$GITHUB_EVENT_NAME" = push
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git -c credential.helper= fetch --no-tags --depth=1 origin "$EMBEDDED_PROOF_PARENT" "$EMBEDDED_BASE_SHA"
+          baseline="$RUNNER_TEMP/status-guest-parent.patch"
+          delta="$GITHUB_WORKSPACE/embedded-ios/guest-status-proof/runtime-delta.patch"
+          git show "$EMBEDDED_PROOF_PARENT:embedded-ios/native-expanded/native-expanded-overlay.patch" > "$baseline"
+          test "$(shasum -a 256 "$baseline" | cut -d' ' -f1)" = "$EMBEDDED_PARENT_OVERLAY_SHA256"
+          test "$(shasum -a 256 "$delta" | cut -d' ' -f1)" = "$EMBEDDED_DELTA_SHA256"
+          work="$RUNNER_TEMP/OpenMindEmbeddedSource"
+          git worktree add --detach "$work" "$EMBEDDED_BASE_SHA"
+          git -C "$work" apply --check --index --unidiff-zero "$baseline"
+          git -C "$work" apply --index --unidiff-zero "$baseline"
+          test "$(git -C "$work" write-tree)" = "$EMBEDDED_PARENT_APP_TREE"
+          git -C "$work" apply --check --index --unidiff-zero "$delta"
+          git -C "$work" apply --index --unidiff-zero "$delta"
+          test "$(shasum -a 256 "$work/clean-ios/local-runtime/mobile-runtime.mjs" | cut -d' ' -f1)" = "$EMBEDDED_RUNTIME_SHA256"
+          test "$(git -C "$work" rev-parse HEAD)" = "$EMBEDDED_BASE_SHA"
+          test "$(git -C "$work" write-tree)" = "$EMBEDDED_APP_TREE"
+          test "$(git -C "$work" rev-parse "$EMBEDDED_APP_TREE:clean-ios")" = "$EMBEDDED_CLEAN_TREE"
+          test -z "$(git -C "$work" diff --cached --name-only | grep -v '^clean-ios/' || true)"
+          echo "Tested source target: base $EMBEDDED_BASE_SHA, applied tree $EMBEDDED_APP_TREE, workflow $GITHUB_SHA"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tjcrims0nx/openmind-harness
+          ref: 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Prepare pinned ARM64 emulation build
+        working-directory: ${{ runner.temp }}/OpenMindEmbeddedSource
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD:ish-arm64)" = a4d4daf98122953869f158a9241c29ca6fe4db82
+          brew install meson ninja lld libarchive
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+      - name: Build and verify ARM64 guest without legacy UI
+        working-directory: ${{ runner.temp }}/OpenMindEmbeddedSource
+        env:
+          HARNESS_DIR: ${{ github.workspace }}/harness
+        run: |
+          set -euo pipefail
+          make emulator
+          bash clean-ios/scripts/build-local-runtime.sh
+          test -s build/omh-mobile-root.tar.gz
+          test -s build/omh-mobile-root.tar.gz.sha256
+          test "$(shasum -a 256 build/omh-mobile-root.tar.gz | cut -d' ' -f1)" = "$(tr -d '[:space:]' < build/omh-mobile-root.tar.gz.sha256)"
+          test "$(git write-tree)" = "$EMBEDDED_APP_TREE"
+          printf '%s\n' "$EMBEDDED_APP_TREE" > build/embedded-app-source.txt
+          printf '%s\n' "$GITHUB_SHA" > build/embedded-workflow-source.txt
+          printf '%s\n' "$EMBEDDED_RUNTIME_SHA256" > build/embedded-runtime-source.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: embedded-ios-guest
+          path: |
+            ${{ runner.temp }}/OpenMindEmbeddedSource/build/omh-mobile-root.tar.gz
+            ${{ runner.temp }}/OpenMindEmbeddedSource/build/omh-mobile-root.tar.gz.sha256
+            ${{ runner.temp }}/OpenMindEmbeddedSource/build/embedded-app-source.txt
+            ${{ runner.temp }}/OpenMindEmbeddedSource/build/embedded-workflow-source.txt
+            ${{ runner.temp }}/OpenMindEmbeddedSource/build/embedded-runtime-source.sha256
+          if-no-files-found: error
+          retention-days: 2
