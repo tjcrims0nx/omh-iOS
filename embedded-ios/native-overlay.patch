@@ -632,10 +632,10 @@ index 0000000..ed2af0f
 +NS_ASSUME_NONNULL_END
 diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.m b/clean-ios/Embedded/OMHEmbeddedGuest.m
 new file mode 100644
-index 0000000..78e6066
+index 0000000..0729ad5
 --- /dev/null
 +++ b/clean-ios/Embedded/OMHEmbeddedGuest.m
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,349 @@
 +/*
 + * Minimal embedded guest startup adapted from the pinned project iSH-ARM64
 + * app/AppDelegate.m and app/ISHShellExecutor.m. See upstream's licenses.
@@ -659,6 +659,7 @@ index 0000000..78e6066
 +#include "kernel/task.h"
 +#include "fs/devices.h"
 +#include "fs/fd.h"
++#include "fs/path.h"  // iSH guest AT_PWD, not Darwin AT_FDCWD.
 +#include "fs/real.h"
 +#include "fs/sock.h"
 +#include "tools/fakefs.h"
