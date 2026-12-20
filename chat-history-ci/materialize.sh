@@ -14,15 +14,15 @@ git worktree add --detach "$p" "$wrapper"
 existing="$p/embedded-ios/native-expanded/native-expanded-overlay.patch"
 test "$(shasum -a 256 "$existing" | cut -d' ' -f1)" = 374721c5530e3a767a8c66bac08e456a2bbe2f18d4c250263332be110fc184a2
 forward="$GITHUB_WORKSPACE/chat-history-ci/forward-overlay.patch"
-test "$(shasum -a 256 "$forward" | cut -d' ' -f1)" = 73cd60bce0aa1457e006e0c7d5419a9cc9ac5086ff6f1fd8e4226419d7bcee29
+test "$(shasum -a 256 "$forward" | cut -d' ' -f1)" = 7b137b331dea165a675d2dfe6326b569b23ea854ad294cd6b3c9c9150583079f
 git worktree add --detach "$w" "$base"
 git -C "$w" apply --index --unidiff-zero "$existing"
 test "$(git -C "$w" write-tree)" = 2651b1f94f07bf4598e56b8b9ec815da67b9b0a0
 git -C "$w" apply --check --index --unidiff-zero "$forward"
 git -C "$w" apply --index --unidiff-zero "$forward"
-test "$(git -C "$w" write-tree)" = 143efc78db7842035ed3bf0afd39a80cf350e6d9
-test "$(git -C "$w" rev-parse 143efc78db7842035ed3bf0afd39a80cf350e6d9:clean-ios)" = 86cf491c56d0194dd2ba2cda51d32e45dad7fb2b
+test "$(git -C "$w" write-tree)" = 2794713b8c7ff8df3d5c17ee37ce980998bc7959
+test "$(git -C "$w" rev-parse 2794713b8c7ff8df3d5c17ee37ce980998bc7959:clean-ios)" = 4de694c324a5ee07a743411ac9bc77ee695ea690
 test "$(shasum -a 256 "$w/clean-ios/local-runtime/mobile-runtime.mjs" | cut -d' ' -f1)" = 9a9924b2f69aa885225c4bd431c9fa45f0981eea6cb7e048832fd1532f37e423
 printf 'wrapper=%s\nworkflow=%s\napp=%s\nclean=%s\nguest=%s\nfamily=%s\n' "$wrapper" "$GITHUB_SHA" \
-  143efc78db7842035ed3bf0afd39a80cf350e6d9 86cf491c56d0194dd2ba2cda51d32e45dad7fb2b \
+  2794713b8c7ff8df3d5c17ee37ce980998bc7959 4de694c324a5ee07a743411ac9bc77ee695ea690 \
   c234f3479dc2736258006128d40532d0209754497784dbfd2aae28f1b9983ec9 "$FAMILY" > "$RUNNER_TEMP/chat-history-source-receipt.txt"

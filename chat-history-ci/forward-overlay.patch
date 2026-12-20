@@ -12,16 +12,23 @@ index a4457c856a69051a83496c49af1303d97071be65..d2d0ee0f9aa03f284cfb600300ce4fb7
 +            .sheet(isPresented: $showingSavedChats) { LocalChatHistoryView(model: model) }
 diff --git a/clean-ios/App/LocalChatArchive.swift b/clean-ios/App/LocalChatArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..356628cabdabbe49aedd80306fd8121dd047fe60
+index 0000000000000000000000000000000000000000..3d4733448ce81b803fe797f03b7e36a4ac80ee39
 --- /dev/null
 +++ b/clean-ios/App/LocalChatArchive.swift
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,208 @@
 +#if OMH_EMBEDDED_GUEST
 +import CryptoKit
 +import Darwin
 +import Foundation
 +
-+enum ChatArchiveFailure: Error, Equatable { case disabled, invalid, unavailable, full }
++enum ChatArchiveFailure: Error, Equatable {
++    case disabled, invalid, unavailable, full
++    // Intentionally only fixed stage names, a fixed protection vocabulary,
++    // and numeric OS status. No paths, key material, entries or NSError info.
++    case stagedIOFailed(phase: String, domain: String, code: Int)
++    case stagedProtectionMismatch(observedClass: String)
++    case atomicReplacementFailed(posixCode: Int32)
++}
 +struct ChatArchiveLine: Codable, Identifiable, Equatable {
 +    let id: UUID
 +    let role: NativeChatRole
@@ -158,11 +165,32 @@ index 0000000000000000000000000000000000000000..356628cabdabbe49aedd80306fd8121d
 +        // the actual inode before replacing any previously committed data.
 +        let staged = root.appendingPathComponent(".pending-"+UUID().uuidString)
 +        defer { try? fs.removeItem(at:staged) }
-+        try sealed.write(to:staged,options:[.withoutOverwriting,.completeFileProtection])
-+        try (staged as NSURL).setResourceValue(URLFileProtection.complete,forKey:.fileProtectionKey)
-+        let verified=try URL(fileURLWithPath:staged.path).resourceValues(forKeys:[.fileProtectionKey]).fileProtection
-+        guard verified == .complete else { throw ChatArchiveFailure.unavailable }
-+        guard rename(staged.path,blob.path)==0 else { throw ChatArchiveFailure.unavailable }
++        do { try sealed.write(to:staged,options:[.withoutOverwriting,.completeFileProtection]) }
++        catch { throw Self.classifiedIO(phase:"ciphertext-write",error) }
++        do { try (staged as NSURL).setResourceValue(URLFileProtection.complete,forKey:.fileProtectionKey) }
++        catch { throw Self.classifiedIO(phase:"class-set",error) }
++        let verified:URLFileProtection?
++        do { verified=try URL(fileURLWithPath:staged.path).resourceValues(forKeys:[.fileProtectionKey]).fileProtection }
++        catch { throw Self.classifiedIO(phase:"class-read",error) }
++        guard verified == .complete else {
++            throw ChatArchiveFailure.stagedProtectionMismatch(observedClass:Self.className(verified))
++        }
++        guard rename(staged.path,blob.path)==0 else {
++            throw ChatArchiveFailure.atomicReplacementFailed(posixCode:errno)
++        }
++    }
++    nonisolated static func className(_ value:URLFileProtection?) -> String {
++        guard let value else { return "missing" }
++        if value == .complete { return "complete" }
++        if value == .completeUntilFirstUserAuthentication { return "until-first-unlock" }
++        if value == .completeUnlessOpen { return "unless-open" }
++        if value == .none { return "none" }
++        return "other"
++    }
++    nonisolated static func classifiedIO(phase:String,_ error:Error) -> ChatArchiveFailure {
++        let ns=error as NSError
++        let domain=ns.domain==NSPOSIXErrorDomain ? "posix" : ns.domain==NSCocoaErrorDomain ? "cocoa" : "other"
++        return .stagedIOFailed(phase:phase,domain:domain,code:ns.code)
 +    }
 +    func list(scope:String?) throws -> [SavedNativeChat] {
 +        guard let scope else { return [] }
@@ -470,10 +498,11 @@ index f3aabfc97bdcc54c9c1b05e8134dab7714001d56..804282aed1fd75415bb5bd15c7ff4029
 +        return loaded
 diff --git a/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f375deaef17a137fd02993a4175c4682ac9668c8
+index 0000000000000000000000000000000000000000..90d338ec1c9dd668b4691cad588701766bdc3bcd
 --- /dev/null
 +++ b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,148 @@
++import Darwin
 +import Foundation
 +import Security
 +import XCTest
@@ -497,6 +526,34 @@ index 0000000000000000000000000000000000000000..f375deaef17a137fd02993a4175c4682
 +        try test(archive,folder,ns,prefs)
 +    }
 +    private func line(_ s:String)->ChatArchiveLine { ChatArchiveLine(id:UUID(),role:.assistant,text:s) }
++    // Diagnostic controls only. They use synthetic non-chat bytes, never
++    // weaken the real archive assertion, and cannot convert a failure to green.
++    private func readControl(_ url:URL)->String {
++        do { return LocalChatArchive.className(try URL(fileURLWithPath:url.path).resourceValues(forKeys:[.fileProtectionKey]).fileProtection) }
++        catch { return String(describing:LocalChatArchive.classifiedIO(phase:"control-read",error)) }
++    }
++    private func fileProtectionControls(in directory:URL) {
++        let a=directory.appendingPathComponent("protection-control")
++        let b=directory.appendingPathComponent("renamed-control")
++        do { try Data([1]).write(to:a,options:[.withoutOverwriting,.completeFileProtection]) }
++        catch { print("Archive protection control: \(LocalChatArchive.classifiedIO(phase:"control-write",error))"); return }
++        print("Archive protection control after Complete write: \(readControl(a))")
++        do { try (a as NSURL).setResourceValue(URLFileProtection.complete,forKey:.fileProtectionKey) }
++        catch { print("Archive protection control: \(LocalChatArchive.classifiedIO(phase:"control-url-setter",error))") }
++        print("Archive protection control after URL setter: \(readControl(a))")
++        let c=directory.appendingPathComponent("filemanager-control")
++        do {
++            try Data([2]).write(to:c,options:[.withoutOverwriting])
++            try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:c.path)
++        } catch { print("Archive protection control: \(LocalChatArchive.classifiedIO(phase:"control-filemanager-setter",error))") }
++        print("Archive protection control after independent FileManager setter: \(readControl(c))")
++        if rename(a.path,b.path) == 0 {
++            print("Archive ordinary control rename completed; final class: \(readControl(b))")
++        } else {
++            let status=errno
++            print("Archive ordinary control rename failed with POSIX status \(status)")
++        }
++    }
 +    func testDefaultOffPersistsNothingAndProviderScopesStaySeparate() throws {
 +        try fixture { archive,folder,ns,prefs in
 +            let a=LocalChatArchive.scope("p","one","https://local.invalid/v1/chat/completions")
@@ -506,6 +563,7 @@ index 0000000000000000000000000000000000000000..f375deaef17a137fd02993a4175c4682
 +                              LocalChatArchive.scope("p","one","https://local.invalid","generation-2"))
 +            let text="TEST-TRANSCRIPT-"+UUID().uuidString
 +            let msg=line(text)
++            fileProtectionControls(in:folder)
 +            XCTAssertFalse(archive.enabled)
 +            XCTAssertThrowsError(try archive.save(scope:a,lines:[msg]))
 +            let root=folder.appendingPathComponent("OMHLocalChat-"+ns,isDirectory:true)
@@ -881,10 +939,10 @@ index 0000000000000000000000000000000000000000..68f46e4f2ba7af6c0de6d64277213c4e
 +}
 diff --git a/clean-ios/ChatArchiveAcceptance/README.md b/clean-ios/ChatArchiveAcceptance/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..73cc6f46924d5d77becbfa607f552c3d6c30a2d5
+index 0000000000000000000000000000000000000000..b99cf60662e62b6463b24a1faafd80ab1b5c0a5c
 --- /dev/null
 +++ b/clean-ios/ChatArchiveAcceptance/README.md
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,60 @@
 +# Forward-only private chat history
 +
 +This candidate does not recover chats closed in older builds. Their native
@@ -937,6 +995,14 @@ index 0000000000000000000000000000000000000000..73cc6f46924d5d77becbfa607f552c3d
 +inode before rename. A failed protection change or replacement does not
 +overwrite the previous archive. This is a protection-class check, not a
 +claim of measured behavior on a physically locked iPhone.
++
++
++A synthetic control reports class metadata after the Foundation write, URL
++setter and FileManager setter, and reports ordinary same-directory rename.
++On failure the actual archive error identifies its exact phase and a bounded
++class label or numeric OS status. The control is not a pass criterion and never
++certifies device lock behavior; the real archive still refuses an unconfirmed
++Complete class and every actual assertion remains mandatory.
 diff --git a/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh b/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh
 new file mode 100755
 index 0000000000000000000000000000000000000000..ba1819f476d5e2441d221cf2a8c96bd7ace42ee4
