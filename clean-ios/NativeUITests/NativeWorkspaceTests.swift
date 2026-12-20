@@ -13,34 +13,53 @@ final class NativeWorkspaceTests: XCTestCase {
         add(attachment)
     }
 
-    private func press(_ el: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(el.waitForExistence(timeout: 15), "Missing control", file: file, line: line)
-        XCTAssertTrue(el.isHittable, "Control exists but cannot receive a real tap", file: file, line: line)
+    private enum ActionFailure: Error { case notTappable }
+
+    private func press(_ el: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        guard el.waitForExistence(timeout: 15), el.isHittable || el.wait(for: \.isHittable, toEqual: true, timeout: 4) else {
+            // Capture the visible screen and numerical geometry, not accessible
+            // field contents (which could contain user-entered text).
+            photo("Failure-at-" + String(line))
+            let frame = el.exists ? NSStringFromCGRect(el.frame) : "missing"
+            let app = XCUIApplication()
+            let modalCount = app.alerts.count
+            let keyboard = app.keyboards.firstMatch
+            let keyboardFrame = keyboard.exists ? NSStringFromCGRect(keyboard.frame) : "absent"
+            XCTFail("Control is not tappable; frame=" + frame + ", screen=" + NSStringFromCGRect(app.frame)
+                    + ", keyboard=" + keyboardFrame + ", modalCount=" + String(modalCount), file: file, line: line)
+            throw ActionFailure.notTappable
+        }
         el.tap()
     }
 
-    private func type(_ el: XCUIElement, _ value: String, clear: Bool = false) {
-        press(el)
+    private func type(_ el: XCUIElement, _ value: String, clear: Bool = false) throws {
+        try press(el)
         if clear, let existing = el.value as? String, !existing.isEmpty, existing != el.placeholderValue {
             el.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
         }
         el.typeText(value)
     }
 
-    private func submit(_ app: XCUIApplication) {
+    private func submit(_ app: XCUIApplication) throws {
         let keyboard = app.keyboards.firstMatch
         if keyboard.exists {
-            press(keyboard.buttons["Done"])
+            try press(keyboard.buttons["Done"])
             XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
             XCTAssertTrue(app.navigationBars["Runtime connection"].exists, "Done must dismiss, not connect")
         }
-        press(app.buttons["runtime-connect-submit"])
+        try press(app.buttons["runtime-connect-submit"])
     }
 
-    private func navigate(_ app: XCUIApplication, _ id: String) {
+    private func navigate(_ app: XCUIApplication, _ id: String) throws {
         let target = app.buttons[id]
-        if !target.isHittable { press(app.buttons["native-chat-navigation"]) }
-        press(target)
+        if !target.isHittable { try press(app.buttons["native-chat-navigation"]) }
+        try press(target)
+    }
+
+    private func discardChat(_ app: XCUIApplication) throws {
+        try press(app.buttons["native-chat-new"])
+        try press(app.buttons["Discard chat and draft"])
+        XCTAssertFalse(app.buttons["Discard chat and draft"].exists)
     }
 
     private func signalFixture(_ path: String = "/__native/release") async throws {
@@ -67,12 +86,13 @@ final class NativeWorkspaceTests: XCTestCase {
         let composer = app.textViews["native-chat-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         XCTAssertFalse(app.webViews.firstMatch.exists)
-        press(app.buttons["native-chat-model"])
-        press(app.buttons["Ollama (local)"])
+        XCTAssertFalse(app.alerts["Save Password?"].exists, "The token editor must not leave a Passwords sheet over chat")
+        try press(app.buttons["native-chat-model"])
+        try press(app.buttons["Ollama (local)"])
         try await NativeOrbEvidence.check(app, id: "native-orb-silver", name: mode + "-idle", reduced: reduced, in: self)
 
-        type(composer, "Motion proof " + mode)
-        press(app.buttons["native-chat-send"])
+        try type(composer, "Motion proof " + mode)
+        try press(app.buttons["native-chat-send"])
         try await signalFixture(path + "-complete/waiting")
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-thinking"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["ORBIT"].exists)
@@ -91,22 +111,26 @@ final class NativeWorkspaceTests: XCTestCase {
         try await NativeOrbEvidence.check(app, id: "native-orb-response", name: mode + "-completed", reduced: reduced, in: self)
         photo(mode + "-completed-reply")
 
-        press(app.buttons["native-chat-new"])
-        type(composer, "Stop proof " + mode)
-        press(app.buttons["native-chat-send"])
+        try discardChat(app)
+        try type(composer, "Stop proof " + mode)
+        try press(app.buttons["native-chat-send"])
         try await signalFixture(path + "-stop/waiting")
         try await signalFixture(path + "-stop/first")
         XCTAssertTrue(app.staticTexts["ORBIT"].waitForExistence(timeout: 8))
-        press(app.buttons["native-chat-stop"])
+        try press(app.buttons["native-chat-stop"])
         try await signalFixture(path + "-stop/cancelled")
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-incomplete"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-reply-complete"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-thinking"].exists)
         photo(mode + "-cancelled")
-        press(app.buttons["native-chat-new"])
+        try discardChat(app)
     }
 
     func testNativeConnectionChatAndReadOnlyBridge() async throws {
+        // The fixture deliberately holds multiple real network requests while
+        // XCTest captures motion in both appearance modes. One normal launch on
+        // a shared runner can take over a minute. Keep this single scenario bounded.
+        executionTimeAllowance = 18 * 60
         let app = XCUIApplication()
         app.launchArguments = ["-OMHNativeMotionEvidence"]
         XCUIDevice.shared.orientation = .portrait
@@ -115,34 +139,52 @@ final class NativeWorkspaceTests: XCTestCase {
                       "Use a fresh simulator; do not erase a person's configuration to run this test")
         XCTAssertFalse(app.webViews.firstMatch.exists)
         photo("01-terminal")
-        press(app.buttons["Connect runtime"])
+        try press(app.buttons["Connect runtime"])
         let url = app.textFields["https://runtime.example"]
         let token = app.secureTextFields["Runtime access token"]
-        type(url, "http://localhost")
-        type(token, String(repeating: "a", count: 32))
-        submit(app)
+        try type(url, "http://localhost")
+        try type(token, String(repeating: "a", count: 32))
+        try submit(app)
         XCTAssertTrue(app.staticTexts["runtime-connect-error"].waitForExistence(timeout: 8))
-        type(url, "https://[::1]:4443", clear: true)
-        submit(app)
+        try type(url, "https://[::1]:4443", clear: true)
+        try submit(app)
         XCTAssertTrue(app.staticTexts["workspace-startup-error"].waitForExistence(timeout: 35))
         XCTAssertFalse(app.textViews["native-chat-composer"].exists)
         XCTAssertFalse(app.webViews.firstMatch.exists)
         photo("02-authentication-rejected")
-        press(app.buttons["Retry"])
+        try press(app.buttons["Retry"])
         XCTAssertTrue(app.staticTexts["workspace-startup-error"].waitForExistence(timeout: 35))
-        press(app.buttons["Edit connection"])
-        type(token, "runtime-simulator-fixture-not-a-secret")
-        submit(app)
+        try press(app.buttons["Edit connection"])
+        try type(token, "runtime-simulator-fixture-not-a-secret")
+        try submit(app)
         let composer = app.textViews["native-chat-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         XCTAssertFalse(app.webViews.firstMatch.exists, "Chat must not depend on a full-screen OR hidden web workspace")
+        XCTAssertFalse(app.alerts["Save Password?"].exists, "A runtime token is not a Passwords login")
         photo("03-connected-chat")
 
         let plan = app.buttons["native-chat-suggestion-plan"]
-        press(plan)
+        try press(plan)
         let suggested = composer.value as? String
         XCTAssertEqual(suggested, "Plan a project")
-        press(app.buttons["native-chat-new"])
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "A suggestion should fill the composer without forcing keyboard focus")
+        try press(app.buttons["native-chat-new"])
+        try press(app.buttons["Cancel"])
+        XCTAssertEqual(composer.value as? String, "Plan a project", "Cancel must preserve the existing draft")
+
+        // This is a separate real input path, not a dismissal workaround. The
+        // header must remain reachable while the actual keyboard occupies space.
+        try type(composer, " mobile")
+        let typed = try XCTUnwrap(composer.value as? String)
+        XCTAssertTrue(typed.contains("Plan a project") && typed.contains("mobile"))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        photo("11-keyboard-and-header")
+        try press(app.buttons["native-chat-new"])
+        try press(app.buttons["Cancel"])
+        XCTAssertEqual(composer.value as? String, typed, "Cancel after keyboard entry lost text")
+        try discardChat(app)
+        let afterDiscard = composer.value as? String
+        XCTAssertTrue(afterDiscard?.isEmpty ?? true)
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = .landscapeLeft
             XCTAssertTrue(app.buttons["native-chat-provider-settings"].waitForExistence(timeout: 10))
@@ -155,8 +197,8 @@ final class NativeWorkspaceTests: XCTestCase {
         app.launchArguments = ["-OMHNativeMotionEvidence", "-OMHNativeReduceMotionEvidence"]
         app.launch()
         try await checkStream(app, reduced: true)
-        type(composer, "Native card proof")
-        press(app.buttons["native-chat-send"])
+        try type(composer, "Native card proof")
+        try press(app.buttons["native-chat-send"])
         let table = app.descendants(matching: .any)["native-chat-openui-table"]
         XCTAssertTrue(table.waitForExistence(timeout: 15), "The completed canonical table must render as native content")
         XCTAssertTrue(app.staticTexts["Progress"].exists)
@@ -164,21 +206,21 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(table.staticTexts["Build"].exists)
         XCTAssertFalse(app.webViews.firstMatch.exists)
         photo("09-native-openui-table")
-        press(app.buttons["native-chat-new"])
-        navigate(app, "native-chat-provider-settings")
+        try discardChat(app)
+        try navigate(app, "native-chat-provider-settings")
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 8))
-        type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
-        type(app.textFields["Model ID"], "fixture/model")
-        type(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
+        try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
+        try type(app.textFields["Model ID"], "fixture/model")
+        try type(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
         let save = app.buttons["Save provider"]
         if !save.isHittable { app.swipeUp() }
-        press(save)
+        try press(save)
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
-        press(app.buttons["native-chat-model"])
-        press(app.buttons["Custom API"])
-        type(composer, "Verify the custom API")
+        try press(app.buttons["native-chat-model"])
+        try press(app.buttons["Custom API"])
+        try type(composer, "Verify the custom API")
         XCTAssertEqual(composer.value as? String, "Verify the custom API")
-        press(app.buttons["native-chat-send"])
+        try press(app.buttons["native-chat-send"])
         XCTAssertTrue(app.buttons["native-chat-stop"].waitForExistence(timeout: 8))
         photo("05-waiting-for-model")
         try await signalFixture()
@@ -187,41 +229,63 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.webViews.firstMatch.exists)
         photo("06-model-reply")
 
-        navigate(app, "native-chat-bridge")
+        try navigate(app, "native-chat-bridge")
         XCTAssertTrue(app.navigationBars["MCP Bridge"].waitForExistence(timeout: 10))
-        type(app.textFields["https://bridge.example/mcp"], "https://[::1]:4444/mcp")
-        type(app.secureTextFields["Bridge access token"], "bridge-simulator-fixture-not-a-secret")
+        try type(app.textFields["https://bridge.example/mcp"], "https://[::1]:4444/mcp")
+        try type(app.secureTextFields["Bridge access token"], "bridge-simulator-fixture-not-a-secret")
         let go = app.keyboards.buttons["Go"]
-        if go.isHittable { press(go) } else { press(app.buttons["Connect and list tools"]) }
+        if go.isHittable { try press(go) } else { try press(app.buttons["Connect and list tools"]) }
         let review = app.buttons["Review tool call"]
         XCTAssertTrue(review.waitForExistence(timeout: 30))
         if !review.isHittable { app.swipeUp() }
-        press(review)
+        try press(review)
         let prompt = app.alerts["Allow this read-only call?"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 10))
         photo("07-bridge-approval")
-        press(prompt.buttons["Deny"])
+        try press(prompt.buttons["Deny"])
         XCTAssertTrue(app.staticTexts["Denied. No call sent."].waitForExistence(timeout: 8))
-        press(review)
-        press(prompt.buttons["Allow once"])
+        try press(review)
+        try press(prompt.buttons["Allow once"])
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "read_only", "observations")).firstMatch.waitForExistence(timeout: 30))
         photo("08-bridge-result")
-        press(app.buttons["Done"])
+        try press(app.buttons["Done"])
 
         app.terminate()
         app.launch()
         XCTAssertTrue(composer.waitForExistence(timeout: 30), "A saved runtime must authenticate again, not open a web interface")
         XCTAssertFalse(app.webViews.firstMatch.exists)
-        navigate(app, "native-chat-provider-settings")
-        press(app.buttons["Remove provider"])
+        try navigate(app, "native-chat-provider-settings")
+        try press(app.buttons["Remove provider"])
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
-        press(app.buttons["native-chat-model"])
+        try press(app.buttons["native-chat-model"])
         XCTAssertFalse(app.buttons["Custom API"].exists)
-        press(app.buttons["Configure model provider"])
+        try press(app.buttons["Configure model provider"])
         XCTAssertFalse(app.buttons["Remove provider"].exists)
-        press(app.buttons["Cancel"])
-        navigate(app, "native-chat-connection")
-        press(app.buttons["Disconnect"])
+        try press(app.buttons["Cancel"])
+
+        // A mistyped replacement for the SAME host must neither replace its valid
+        // Keychain item nor silently switch back. Never inspect or log any token.
+        for mustRelaunch in [true, false] {
+            try navigate(app, "native-chat-connection")
+            try type(app.secureTextFields["Runtime access token"], String(repeating: "b", count: 32))
+            try submit(app)
+            XCTAssertTrue(app.staticTexts["workspace-startup-error"].waitForExistence(timeout: 35))
+            let saved = app.buttons["workspace-use-saved-runtime"]
+            XCTAssertTrue(saved.waitForExistence(timeout: 8))
+            XCTAssertFalse(composer.exists)
+            if mustRelaunch {
+                photo("10-rejected-replacement")
+                app.terminate()
+                app.launch()
+            } else {
+                // This must read the existing credential from Keychain, not a copy
+                // from the previous application process, and authenticate again.
+                try press(saved)
+            }
+            XCTAssertTrue(composer.waitForExistence(timeout: 30), "The existing saved connection was lost")
+        }
+        try navigate(app, "native-chat-connection")
+        try press(app.buttons["Disconnect"])
         XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 10))
         XCTAssertFalse(composer.exists)
     }

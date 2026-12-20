@@ -70,6 +70,7 @@ private struct Workspace: View {
     @AppStorage("runtimeAddress") private var address = ""
     @State private var runtime: Runtime?
     @State private var pendingRuntime: Runtime?
+    @State private var canUseSavedConnection = false
     @State private var sheet: Sheet?
     @State private var setupInWorkspace = false
     @State private var didRestore = false
@@ -125,9 +126,7 @@ private struct Workspace: View {
         .onAppear {
             guard !didRestore else { return }
             didRestore = true
-            guard let url = Runtime.endpoint(address),
-                  let saved = Keys.get("runtime:" + url.absoluteString) else { return }
-            begin(Runtime(url: url, token: saved))
+            if let saved = savedConnection() { begin(saved) }
         }
         .task(id: revision) {
             let current = revision
@@ -139,14 +138,21 @@ private struct Workspace: View {
                 candidate.disconnect()
                 return
             }
-            if authenticated {
-                loadPhase = .ready
-            } else {
-                let detail = candidate.status ?? ""
-                candidate.disconnect()
-                model = nil
-                loadPhase = .failed(detail.isEmpty ? "Check the HTTPS address, certificate and runtime token." : detail)
+            guard authenticated else {
+                let message = candidate.status ?? ""
+                fail(candidate, attempted: runtime, message: message.isEmpty
+                     ? "Check the HTTPS address, certificate and runtime token." : message)
+                return
             }
+            // Accept a replacement only after its own authenticated catalog succeeds.
+            // There is no suspension between the generation check above and this commit.
+            let account = "runtime:" + runtime.url.absoluteString
+            guard Keys.get(account) == runtime.token || Keys.save(runtime.token, account: account) else {
+                fail(candidate, attempted: runtime, message: "Connected, but the token could not be saved in Keychain.")
+                return
+            }
+            address = runtime.url.absoluteString
+            loadPhase = .ready
         }
         .preferredColorScheme(.dark)
     }
@@ -171,7 +177,31 @@ private struct Workspace: View {
         }
     }
 
+    private func savedConnection() -> Runtime? {
+        guard let url = Runtime.endpoint(address),
+              let saved = Keys.get("runtime:" + url.absoluteString), !saved.isEmpty else { return nil }
+        return Runtime(url: url, token: saved)
+    }
+
+    private func fail(_ candidate: NativeChatModel, attempted: Runtime, message: String) {
+        candidate.disconnect()
+        model = nil
+        // Do not silently send anything to another runtime. Recovery is an explicit tap.
+        canUseSavedConnection = savedConnection().map { $0 != attempted } ?? false
+        loadPhase = .failed(message)
+    }
+
+    private func useSavedConnection() {
+        guard let saved = savedConnection() else {
+            canUseSavedConnection = false
+            loadPhase = .failed("No saved connection is available. Edit the connection to continue.")
+            return
+        }
+        begin(saved)
+    }
+
     private func begin(_ connection: Runtime?) {
+        canUseSavedConnection = false
         model?.disconnect()
         model = nil
         loadPhase = .opening
@@ -213,6 +243,10 @@ private struct Workspace: View {
                         .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(base)
                     Button("Edit connection") { configure() }.tint(accent)
                 }
+                if canUseSavedConnection {
+                    Button("Use saved connection") { useSavedConnection() }
+                        .tint(accent).accessibilityIdentifier("workspace-use-saved-runtime")
+                }
             } else if !connecting {
                 Button("Connect runtime") { configure() }
                     .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(base)
@@ -244,7 +278,7 @@ private struct Workspace: View {
         }
     }
     private func configure() {
-        entry = address; token = ""; issue = nil
+        entry = runtime?.url.absoluteString ?? address; token = ""; issue = nil
         if runtime == nil { setupInWorkspace = true }
         else { sheet = .connection }
     }
@@ -259,12 +293,8 @@ private struct Workspace: View {
               token.range(of: #"^[A-Za-z0-9_-]{32,128}$"#, options: .regularExpression) != nil else {
             issue = "Enter a root HTTPS address and its runtime token."; return
         }
-        guard Keys.save(token, account: "runtime:" + url.absoluteString) else {
-            issue = "Could not save the token in Keychain."; return
-        }
         runtimeField = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        address = url.absoluteString
         pendingRuntime = Runtime(url: url, token: token)
         if setupInWorkspace {
             closeSetup()
@@ -275,9 +305,10 @@ private struct Workspace: View {
     }
 }
 
-// Enter the token in UIKit so Done resigns the actual secure
-// input before SwiftUI replaces the setup form with the workspace.
-private struct RuntimeTokenField: UIViewRepresentable {
+// Opaque runtime keys aren't login passwords. Keep the OS secure keyboard and
+// edit the draft through the delegate; the text stored on the UIKit control is
+// only a cursor-length mask. Never copy the credential back into its text store.
+struct RuntimeTokenField: UIViewRepresentable {
     @Binding var token: String
 
     func makeUIView(context: Context) -> UITextField {
@@ -285,38 +316,66 @@ private struct RuntimeTokenField: UIViewRepresentable {
         field.placeholder = "Runtime access token"
         field.accessibilityLabel = "Runtime access token"
         field.isSecureTextEntry = true
+        field.textContentType = nil
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
         field.spellCheckingType = .no
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
+        field.smartInsertDeleteType = .no
         field.keyboardType = .asciiCapable
         field.returnKeyType = .done
         field.font = .preferredFont(forTextStyle: .body)
         field.adjustsFontForContentSizeCategory = true
         field.delegate = context.coordinator
-        field.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
         return field
     }
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.token = $token
-        if field.text != token { field.text = token }
+        if !field.isFirstResponder { context.coordinator.retire(field) }
     }
 
     static func dismantleUIView(_ field: UITextField, coordinator: Coordinator) {
-        field.resignFirstResponder()
+        coordinator.retire(field)
         field.delegate = nil
-        field.text = nil
+        field.resignFirstResponder()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(token: $token) }
 
+    @MainActor
     final class Coordinator: NSObject, UITextFieldDelegate {
         var token: Binding<String>
         init(token: Binding<String>) { self.token = token }
 
-        @objc func textChanged(_ sender: UITextField) { token.wrappedValue = sender.text ?? "" }
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            textField.resignFirstResponder()
+        func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString replacement: String) -> Bool {
+            // A previously committed draft can be replaced by typing from the empty
+            // field; the underlying key is not reinserted on focus or for AutoFill.
+            let current = (field.text ?? "").isEmpty ? "" : token.wrappedValue
+            let count = current.utf16.count
+            guard range.location <= count, range.length <= count - range.location,
+                  replacement.utf16.count <= 4096, let rangeInText = Range(range, in: current) else { return false }
+            let next = current.replacingCharacters(in: rangeInText, with: replacement)
+            guard next.utf16.count <= 4096 else { return false }
+            token.wrappedValue = next
+            field.text = String(repeating: "•", count: next.utf16.count)
+            let cursor = range.location + replacement.utf16.count
+            if let point = field.position(from: field.beginningOfDocument, offset: cursor) {
+                field.selectedTextRange = field.textRange(from: point, to: point)
+            }
+            return false // UIKit must not insert the literal replacement.
+        }
+
+        func retire(_ field: UITextField) {
+            field.text = nil
+            field.placeholder = token.wrappedValue.isEmpty ? "Runtime access token" : "Token entered. Tap to replace."
+        }
+
+        func textFieldShouldEndEditing(_ field: UITextField) -> Bool { retire(field); return true }
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            retire(field)
+            field.resignFirstResponder()
             return false
         }
     }

@@ -22,6 +22,7 @@ struct NativeChatView: View {
     @State private var importProblem = false
     @State private var proposedProviderID: String?
     @State private var confirmingProviderSwitch = false
+    @State private var confirmingNewChat = false
     @State private var followsLatest = true
     @State private var nearTail = true
     @State private var draggingTranscript = false
@@ -82,10 +83,14 @@ struct NativeChatView: View {
                 }
                 VStack(spacing: 0) {
                     header(showsDrawerButton: !wide)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(2)
                     transcript
+                        .frame(minHeight: 0)
                     composer
+                        .layoutPriority(1)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
         .background { NativeChatBackdrop().ignoresSafeArea() }
@@ -160,7 +165,11 @@ struct NativeChatView: View {
         .padding(.vertical, 8)
         .background(NativeChatPalette.surface.opacity(0.89))
         .overlay(alignment: .bottom) {
-            Rectangle().fill(NativeChatPalette.divider).frame(height: 1).accessibilityHidden(true)
+            Rectangle()
+                .fill(NativeChatPalette.divider)
+                .frame(height: 1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -230,11 +239,12 @@ struct NativeChatView: View {
 
     private func newChatButton(iconOnly: Bool = false) -> some View {
         Button {
-            followTask?.cancel()
-            followTask = nil
-            followsLatest = true
             composerFocused = false
-            model.newChat()
+            if model.messages.isEmpty && model.draft.isEmpty && model.attachments.isEmpty {
+                beginNewChat()
+            } else {
+                confirmingNewChat = true
+            }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "square.and.pencil")
@@ -252,6 +262,24 @@ struct NativeChatView: View {
         .opacity(model.busy || model.readingAttachments ? 0.47 : 1)
         .accessibilityLabel("New chat")
         .accessibilityIdentifier("native-chat-new")
+        .confirmationDialog("Start a new chat?", isPresented: $confirmingNewChat, titleVisibility: .visible) {
+            Button("Discard chat and draft", role: .destructive) { beginNewChat() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clears the current conversation, unsent text, and attachments.")
+        }
+    }
+
+    private func beginNewChat() {
+        guard !model.busy, !model.readingAttachments else { return }
+        followTask?.cancel()
+        followTask = nil
+        followsLatest = true
+        composerFocused = false
+        activeReplyID = nil
+        completedReplyID = nil
+        clearSettling()
+        model.newChat()
     }
 
     private var transcript: some View {
@@ -375,8 +403,9 @@ struct NativeChatView: View {
     private func suggestionButtons(multiline: Bool) -> some View {
         ForEach(suggestions, id: \.id) { suggestion in
             Button {
+                // Insert into the real draft without changing keyboard focus.
+                // The user can tap the editor to type or send the draft as is.
                 model.draft = suggestion.title
-                composerFocused = true
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: suggestion.icon).accessibilityHidden(true)
@@ -553,6 +582,7 @@ struct NativeChatView: View {
                 attachmentButton
                 providerMenu
                 Spacer(minLength: 0)
+                if composerFocused { dismissKeyboardButton }
                 submitButton
             }
             .padding(.horizontal, 10)
@@ -715,6 +745,21 @@ struct NativeChatView: View {
         guard !model.busy, !model.readingAttachments,
               model.providers.contains(where: { $0.id == id && $0.available }) else { return }
         model.providerID = id
+    }
+
+    private var dismissKeyboardButton: some View {
+        Button {
+            composerFocused = false
+        } label: {
+            Image(systemName: "keyboard.chevron.compact.down")
+                .font(.body.weight(.medium))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(NativeChatPalette.accent)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Hide keyboard")
+        .accessibilityIdentifier("native-chat-dismiss-keyboard")
     }
 
     private var submitButton: some View {

@@ -10,8 +10,8 @@ def verify(root):
     def by(kind):
         return [item for item in events if item["kind"] == kind]
     requests = by("native-runtime")
-    assert sum(r["route"] == "/api/chat" and r["status"] == 401 and r["hasAuthorization"] for r in requests) >= 2, "Bad credential and explicit retry not observed"
-    assert sum(r["route"] == "/api/chat" and r["status"] == 200 and r["hasAuthorization"] for r in requests) >= 2, "Initial and subsequent authenticated catalogs missing"
+    assert sum(r["route"] == "/api/chat" and r["status"] == 401 and r["hasAuthorization"] for r in requests) >= 4, "Bad credential, explicit retry and rejected replacements not observed"
+    assert sum(r["route"] == "/api/chat" and r["status"] == 200 and r["hasAuthorization"] for r in requests) >= 5, "Initial, restored, and explicitly recovered authenticated catalogs missing"
     assert not any(r["route"] == "/" and r["status"] == 200 for r in requests), "A web workspace document was opened"
     assert not any(r["route"] == "/assets" for r in by("openui")), "Web assets were loaded"
     assert by("personal-provider") == [{"kind": "personal-provider", "model": "fixture/model", "bearer": True}], "Missing or duplicate model request"

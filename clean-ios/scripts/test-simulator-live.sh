@@ -63,6 +63,7 @@ if [[ "${OMH_NATIVE_UI_LANE:-0}" == 1 ]]; then
   xcodegen generate
   xcodebuild -project OpenMind.xcodeproj -scheme OpenMindNative \
     -destination "platform=iOS Simulator,id=$sim" -parallel-testing-enabled NO \
+    -test-timeouts-enabled YES -maximum-test-execution-time-allowance 1080 \
     -resultBundlePath "${OMH_SIM_RESULT_PATH:?Supply a NEW xcresult path to retain screenshots}" test \
     CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=-
   xcrun xcresulttool get test-results tests --path "$OMH_SIM_RESULT_PATH" > "$dir/native-xc-tests.json"
