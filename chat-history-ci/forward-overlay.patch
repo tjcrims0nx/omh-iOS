@@ -12,10 +12,10 @@ index a4457c856a69051a83496c49af1303d97071be65..d2d0ee0f9aa03f284cfb600300ce4fb7
 +            .sheet(isPresented: $showingSavedChats) { LocalChatHistoryView(model: model) }
 diff --git a/clean-ios/App/LocalChatArchive.swift b/clean-ios/App/LocalChatArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9bdd2a919f51269cfd44da58488ca6dbf665b18
+index 0000000000000000000000000000000000000000..356628cabdabbe49aedd80306fd8121dd047fe60
 --- /dev/null
 +++ b/clean-ios/App/LocalChatArchive.swift
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,180 @@
 +#if OMH_EMBEDDED_GUEST
 +import CryptoKit
 +import Darwin
@@ -153,7 +153,16 @@ index 0000000000000000000000000000000000000000..e9bdd2a919f51269cfd44da58488ca6d
 +        let data=try JSONEncoder().encode(Box(version:1, entries:entries))
 +        guard data.count + 28 <= Self.maxCiphertext else { throw ChatArchiveFailure.full }
 +        guard let sealed=try AES.GCM.seal(data,using:key(create:fresh),authenticating:Self.aad).combined else { throw ChatArchiveFailure.invalid }
-+        try sealed.write(to:blob,options:[.atomic,.completeFileProtection])
++        // Foundation's combined atomic write used the app's default
++        // Protection class on the simulator. Apply and verify Complete on
++        // the actual inode before replacing any previously committed data.
++        let staged = root.appendingPathComponent(".pending-"+UUID().uuidString)
++        defer { try? fs.removeItem(at:staged) }
++        try sealed.write(to:staged,options:[.withoutOverwriting,.completeFileProtection])
++        try (staged as NSURL).setResourceValue(URLFileProtection.complete,forKey:.fileProtectionKey)
++        let verified=try URL(fileURLWithPath:staged.path).resourceValues(forKeys:[.fileProtectionKey]).fileProtection
++        guard verified == .complete else { throw ChatArchiveFailure.unavailable }
++        guard rename(staged.path,blob.path)==0 else { throw ChatArchiveFailure.unavailable }
 +    }
 +    func list(scope:String?) throws -> [SavedNativeChat] {
 +        guard let scope else { return [] }
@@ -461,10 +470,10 @@ index f3aabfc97bdcc54c9c1b05e8134dab7714001d56..804282aed1fd75415bb5bd15c7ff4029
 +        return loaded
 diff --git a/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..19827d12c2b6f7147a8689062a4630cda5726661
+index 0000000000000000000000000000000000000000..f375deaef17a137fd02993a4175c4682ac9668c8
 --- /dev/null
 +++ b/clean-ios/ChatArchiveAcceptance/LocalChatArchiveTests.swift
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,118 @@
 +import Foundation
 +import Security
 +import XCTest
@@ -531,6 +540,8 @@ index 0000000000000000000000000000000000000000..19827d12c2b6f7147a8689062a4630cd
 +            XCTAssertThrowsError(try archive.delete(one.id,scope:b))
 +            try archive.delete(one.id,scope:a)
 +            XCTAssertTrue(try archive.list(scope:a).isEmpty)
++            XCTAssertEqual(try URL(fileURLWithPath:file.path).resourceValues(forKeys:[.fileProtectionKey]).fileProtection,
++                           .complete, "Replacing the archive must not revert file protection")
 +            try archive.eraseAndDisable()
 +            XCTAssertFalse(archive.enabled); XCTAssertFalse(FileManager.default.fileExists(atPath:file.path))
 +            XCTAssertNil(Keys.get("local-chat-history-key."+ns))
@@ -870,10 +881,10 @@ index 0000000000000000000000000000000000000000..68f46e4f2ba7af6c0de6d64277213c4e
 +}
 diff --git a/clean-ios/ChatArchiveAcceptance/README.md b/clean-ios/ChatArchiveAcceptance/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..39c14acd9a878869b54726db5074c9aa19795c69
+index 0000000000000000000000000000000000000000..73cc6f46924d5d77becbfa607f552c3d6c30a2d5
 --- /dev/null
 +++ b/clean-ios/ChatArchiveAcceptance/README.md
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,52 @@
 +# Forward-only private chat history
 +
 +This candidate does not recover chats closed in older builds. Their native
@@ -920,6 +931,12 @@ index 0000000000000000000000000000000000000000..39c14acd9a878869b54726db5074c9aa
 +role) before preview and repeats that gate before saving. The archive store
 +never receives the credential. Unknown, reformatted, or old credentials still
 +require the user to review the exact text they select.
++
++
++Every commit assigns and confirms Complete protection on the staged ciphertext
++inode before rename. A failed protection change or replacement does not
++overwrite the previous archive. This is a protection-class check, not a
++claim of measured behavior on a physically locked iPhone.
 diff --git a/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh b/clean-ios/ChatArchiveAcceptance/run-on-simulator.sh
 new file mode 100755
 index 0000000000000000000000000000000000000000..ba1819f476d5e2441d221cf2a8c96bd7ace42ee4
