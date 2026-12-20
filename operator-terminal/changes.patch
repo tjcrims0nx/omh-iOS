@@ -184,10 +184,10 @@ index 0000000..0ff5e02
 +The optional workflow is `apple-operator-terminal-proof.yml` on the existing approved `test/ios-native-chat` branch. Only pushes changing its unique workflow file or `operator-terminal/**` can start it. It builds the follow-on app from the immutable delivered iPad wrapper `16262178f3814e85e7df02faa5f0962c38386dee` plus exactly this overlay, builds the genuine separate iSH fixture from official source, and runs an independent one-test gate on iPhone and iPad. No packages are exported, signed for devices, deployed, or released. Green proves only external iSH and the explicit import path on the tested simulators; it neither proves manual hardware use nor satisfies an in-Harness terminal requirement.
 diff --git a/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
 new file mode 100644
-index 0000000..3231319
+index 0000000..6252a11
 --- /dev/null
 +++ b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,152 @@
 +import XCTest
 +
 +// Disposable simulators only. The test runner types through the genuine iSH UI,
@@ -222,6 +222,42 @@ index 0000000..3231319
 +        return select("iSH", in: app, p: 15)
 +    }
 +
++    private func pickerItem(_ basename: String, in app: XCUIApplication,
++                            textFile: Bool = false, timeout: TimeInterval = 5) -> XCUIElement? {
++        // Files may hide ".txt" or append kind/size in its spoken grid label.
++        // Match only this complete basename, never an arbitrary row.
++        let escaped = NSRegularExpression.escapedPattern(for: basename)
++        let fileSuffix = textFile ? #"([.]txt)?"# : ""
++        let label = "(?s)^" + escaped + fileSuffix + #"([,\n].*)?$"#
++        let query = app.descendants(matching: .any).matching(NSPredicate(
++            format: "label MATCHES[c] %@ OR identifier ==[c] %@ OR identifier ==[c] %@",
++            label, basename, textFile ? basename + ".txt" : basename))
++        guard query.firstMatch.waitForExistence(timeout: timeout) else { return nil }
++        return query.allElementsBoundByIndex.first(where: { $0.isHittable })
++    }
++
++    private func visibleGuestItem(_ basename: String, in app: XCUIApplication,
++                                  textFile: Bool = false) -> XCUIElement? {
++        if let row = pickerItem(basename, in: app, textFile: textFile, timeout: 8) { return row }
++        // On narrow iPhones the root list may be taller than the visible picker.
++        if let listing = app.collectionViews.allElementsBoundByIndex.last(where: { $0.isHittable }) {
++            listing.swipeUp()
++            return pickerItem(basename, in: app, textFile: textFile, timeout: 6)
++        }
++        return nil
++    }
++
++    private func pickerFailure(_ reason: String, in app: XCUIApplication) {
++        let proof = XCTAttachment(screenshot: app.screenshot())
++        proof.name = "Separate-iSH-Files-picker-failure"
++        proof.lifetime = .keepAlways
++        add(proof)
++        let unavailable = app.staticTexts.matching(NSPredicate(
++            format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@",
++            "Content Unavailable", "couldn’t be displayed")).firstMatch.exists
++        XCTFail("\(reason); provider reports content unavailable: \(unavailable)")
++    }
++
 +    func testRealIshKeyboardAndExplicitFilesImport() {
 +        continueAfterFailure = false
 +        executionTimeAllowance = 8 * 60
@@ -244,10 +280,15 @@ index 0000000..3231319
 +        let prompt = NSPredicate(format: "label MATCHES %@", "(?s).*[:~]#\\s*$")
 +        XCTAssertTrue(terminal.staticTexts.matching(prompt).firstMatch.waitForExistence(timeout: 60),
 +                      "Stock iSH did not reach the real shell prompt")
-+        let stem = "omh-terminal-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
++        // Small fresh IDs avoid truncation in the native Docs grid. A separate
++        // folder gives positive evidence that we entered the guest's own root.
++        let nonce = UUID().uuidString.prefix(8).lowercased()
++        let folder = "omh" + nonce
++        let stem = "sum" + nonce
++        let path = "/\(folder)/\(stem).txt"
 +        let a = Int.random(in: 60...150), b = Int.random(in: 151...240)
 +        let expected = "omh-" + String(a + b)
-+        let command = "printf 'omh-%d' $((\(a)+\(b))) > /\(stem).txt; cat /\(stem).txt; echo"
++        let command = "mkdir /\(folder) && printf 'omh-%d' $((\(a)+\(b))) > \(path) && cat \(path); echo"
 +        XCTAssertFalse(command.contains(expected), "A typed answer would invalidate the test")
 +        shell.typeText(command + "\n")
 +        let evaluated = terminal.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", expected))
@@ -259,17 +300,38 @@ index 0000000..3231319
 +        harness.activate()
 +        XCTAssertTrue(harness.wait(for: .runningForeground, timeout: 10))
 +        harness.buttons["terminal-note-import"].tap()
-+        let marker = harness.descendants(matching: .any)
-+            .matching(NSPredicate(format: "label BEGINSWITH %@", stem)).firstMatch
-+        if !marker.waitForExistence(timeout: 2) {
-+            XCTAssertTrue(openIshFilesLocation(in: harness),
-+                          "Official iSH File Provider not visible through the system picker")
-+            if !marker.waitForExistence(timeout: 4) { _ = select("default", in: harness) }
++        guard openIshFilesLocation(in: harness) else {
++            pickerFailure("Official iSH location was not selectable", in: harness)
++            return
 +        }
-+        XCTAssertTrue(marker.waitForExistence(timeout: 20), "Fresh shell-created file not visible in iSH's Files provider")
++        // Prefer the root listing reached from the visible iSH location. Some
++        // Files layouts expose the registered "default" domain as a directory.
++        var guestFolder = pickerItem(folder, in: harness, timeout: 8)
++        if guestFolder == nil {
++            if let domain = pickerItem("default", in: harness, timeout: 3) { domain.tap() }
++            guestFolder = visibleGuestItem(folder, in: harness)
++        }
++        guard let guestFolder else {
++            pickerFailure("The iSH Files location did not expose the fresh shell-created folder", in: harness)
++            return
++        }
++        guestFolder.tap()
++        guard let marker = visibleGuestItem(stem, in: harness, textFile: true) else {
++            pickerFailure("The iSH-created folder opened but did not expose its text file", in: harness)
++            return
++        }
 +        marker.tap()
 +        let value = harness.staticTexts["terminal-imported-text"]
-+        XCTAssertTrue(value.waitForExistence(timeout: 20))
++        // If this OS presents an explicit confirmation, take it only after
++        // tapping the exact real file. Never use an alternate import route.
++        if !value.waitForExistence(timeout: 3) {
++            let open = harness.navigationBars.buttons["Open"]
++            if open.exists && open.isHittable && open.isEnabled { open.tap() }
++        }
++        guard value.waitForExistence(timeout: 20) else {
++            pickerFailure("The user-selected file did not produce a local preview", in: harness)
++            return
++        }
 +        XCTAssertEqual(value.label, expected)
 +        let proof = XCTAttachment(screenshot: harness.screenshot())
 +        proof.name = "Operator-selected-iSH-file-preview"; proof.lifetime = .keepAlways

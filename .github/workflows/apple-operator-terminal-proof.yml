@@ -118,6 +118,17 @@ jobs:
           xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/terminal-attachments"
           python3 "$GITHUB_WORKSPACE/operator-terminal/verify-results.py" "$RUNNER_TEMP/terminal-evidence/test-results.json" \
             "$RUNNER_TEMP/terminal-attachments" "$RUNNER_TEMP/terminal-evidence" | tee "$RUNNER_TEMP/terminal-evidence/verdict.txt"
+      - name: Preserve only labelled fixture screenshots from failed XCTest
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/ExternalOperatorTerminal.xcresult"
+          [[ -d "$result" ]] || exit 0
+          xcrun xcresulttool get test-results tests --path "$result" > "$RUNNER_TEMP/terminal-evidence/failed-test-results.json"
+          xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/terminal-red-attachments"
+          python3 "$GITHUB_WORKSPACE/operator-terminal/collect-failed-evidence.py" \
+            "$RUNNER_TEMP/terminal-red-attachments" "$RUNNER_TEMP/terminal-evidence"
       - name: Upload sanitized test inputs and UI evidence, not app binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
