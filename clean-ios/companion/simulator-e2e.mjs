@@ -68,8 +68,8 @@ companion.on('request', (req, res) => {
    });
  }
  res.on('finish', () => {
-    if (nativeLane && ['/','/api/chat'].includes(req.url)) {
-      void record({kind:'native-runtime', route:req.url, status:res.statusCode,
+    if (nativeLane && ['/','/api/chat','/api/session'].includes(req.url)) {
+      void record({kind:'native-runtime', route:req.url, method:req.method, status:res.statusCode,
         hasAuthorization:Boolean(req.headers.authorization)}).catch(error => { console.error(error); process.exitCode = 1; });
     }
     if (['/', '/api/chat'].includes(req.url)) console.log('Runtime HTTP:', req.url, res.statusCode);

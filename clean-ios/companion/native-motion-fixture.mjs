@@ -9,18 +9,28 @@ export async function startNativeMotionFixture(record) {
     ['Motion proof ' + mode, mode + '-complete'], ['Stop proof ' + mode, mode + '-stop']
   ]));
   const server = createServer(async (req, res) => {
+    // The journal records only a constant enum and numeric status, never model
+    // input, credentials, headers, response content, or a thrown exception.
+    const reject = async (status, reason) => {
+      await record({kind:'native-upstream-rejected', status, reason});
+      res.writeHead(status).end();
+    };
     try {
-      if (req.url !== '/v1/chat/completions' || req.method !== 'POST' || req.headers.authorization) {
-        res.writeHead(403).end(); return;
+      if (req.url !== '/v1/chat/completions' || req.method !== 'POST') {
+        await reject(403, 'unexpected-route-or-method'); return;
       }
+      if (req.headers.authorization) { await reject(403, 'unexpected-auth-header'); return; }
       const chunks = []; let length = 0;
       for await (const chunk of req) {
-        if ((length += chunk.length) > 22000) { res.writeHead(413).end(); return; }
+        if ((length += chunk.length) > 22000) { await reject(413, 'oversize-body'); return; }
         chunks.push(chunk);
       }
       const body = JSON.parse(Buffer.concat(chunks).toString());
       const prompt = body.messages?.at(-1)?.content;
-      if (prompt === 'Native card proof' && !seen.has('card') && body.stream === true && body.model === 'native-motion-fixture') {
+      if (body.stream !== true) { await reject(400, 'not-streaming'); return; }
+      if (body.model !== 'native-motion-fixture') { await reject(400, 'wrong-fixture-model'); return; }
+      if (prompt === 'Native card proof') {
+        if (seen.has('card')) { await reject(400, 'duplicate-fixture-case'); return; }
         seen.add('card');
         const prefix = 'root = Stack([title, body])\ntitle = TextContent("Progress", "large-heavy")\n';
         active.set('card', {res, phase:'first'});
@@ -33,9 +43,8 @@ export async function startNativeMotionFixture(record) {
         return;
       }
       const key = cases.get(prompt);
-      if (!key || seen.has(key) || body.stream !== true || body.model !== 'native-motion-fixture') {
-        res.writeHead(400).end(); return;
-      }
+      if (!key) { await reject(400, 'unexpected-fixture-prompt'); return; }
+      if (seen.has(key)) { await reject(400, 'duplicate-fixture-case'); return; }
       seen.add(key);
       const entry = {res, phase:'waiting'};
       active.set(key, entry);
@@ -52,7 +61,10 @@ export async function startNativeMotionFixture(record) {
       await record({kind:'motion', key, step:'accepted'});
       res.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-store'});
       res.flushHeaders();
-    } catch { res.destroy(); }
+    } catch {
+      try { await record({kind:'native-upstream-rejected', status:0, reason:'network-or-json-exception'}); }
+      finally { res.destroy(); }
+    }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

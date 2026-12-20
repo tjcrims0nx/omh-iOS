@@ -13,7 +13,7 @@ final class NativeWorkspaceTests: XCTestCase {
         add(attachment)
     }
 
-    private enum ActionFailure: Error { case notTappable }
+    private enum ActionFailure: Error { case notTappable, fixtureFailed, incorrectDraft }
 
     private func press(_ el: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
         guard el.waitForExistence(timeout: 15), el.isHittable || el.wait(for: \.isHittable, toEqual: true, timeout: 4) else {
@@ -73,7 +73,8 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
     }
 
-    private func signalFixture(_ path: String = "/__native/release") async throws {
+    private func signalFixture(_ path: String = "/__native/release", file: StaticString = #filePath,
+                               line: UInt = #line) async throws {
         // This tells only the local test server to finish an already-received request.
         var request = URLRequest(url: try XCTUnwrap(URL(string: "https://[::1]:4445" + path)))
         request.httpMethod = "POST"
@@ -85,10 +86,30 @@ final class NativeWorkspaceTests: XCTestCase {
             let (_, response) = try await session.data(for: request)
             let code = (response as? HTTPURLResponse)?.statusCode
             if code == 204 { return }
-            guard code == 409 else { XCTFail("Fixture release returned \(code ?? 0)"); return }
+            guard code == 409 else {
+                photo("Fixture-Failure-at-" + String(line))
+                XCTFail("Fixture control returned HTTP \(code ?? 0)", file: file, line: line)
+                throw ActionFailure.fixtureFailed
+            }
             try await Task.sleep(nanoseconds: 100_000_000)
         } while ProcessInfo.processInfo.systemUptime < deadline
-        XCTFail("No request reached the authenticated model endpoint")
+        photo("Fixture-Failure-at-" + String(line))
+        let notice = XCUIApplication().staticTexts["native-chat-status"]
+        // Record only an allowlisted status classification; never capture model content in logs.
+        let status = notice.exists && notice.label.hasPrefix("The runtime could not complete the request")
+            ? "runtime HTTP rejection visible" : "no runtime HTTP rejection visible"
+        XCTFail("Required authenticated fixture stage was not observed: " + status, file: file, line: line)
+        throw ActionFailure.fixtureFailed
+    }
+
+    private func typeMotionPrompt(_ prompt: String, composer: XCUIElement, file: StaticString = #filePath,
+                                  line: UInt = #line) throws {
+        try type(composer, prompt)
+        guard (composer.value as? String) == prompt else {
+            photo("Motion-Draft-Failure-at-" + String(line))
+            XCTFail("The typed native composer does not match the expected motion prompt before Send", file: file, line: line)
+            throw ActionFailure.incorrectDraft
+        }
     }
 
     private func checkStream(_ app: XCUIApplication, reduced: Bool) async throws {
@@ -102,7 +123,7 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(app.buttons["Ollama (local)"])
         try await NativeOrbEvidence.check(app, id: "native-orb-silver", name: mode + "-idle", reduced: reduced, in: self)
 
-        try type(composer, "Motion proof " + mode)
+        try typeMotionPrompt("Motion proof " + mode, composer: composer)
         try press(app.buttons["native-chat-send"])
         try await signalFixture(path + "-complete/waiting")
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-thinking"].waitForExistence(timeout: 8))
@@ -123,7 +144,7 @@ final class NativeWorkspaceTests: XCTestCase {
         photo(mode + "-completed-reply")
 
         try discardChat(app)
-        try type(composer, "Stop proof " + mode)
+        try typeMotionPrompt("Stop proof " + mode, composer: composer)
         try press(app.buttons["native-chat-send"])
         try await signalFixture(path + "-stop/waiting")
         try await signalFixture(path + "-stop/first")
@@ -210,11 +231,17 @@ final class NativeWorkspaceTests: XCTestCase {
         try await checkStream(app, reduced: true)
         try type(composer, "Native card proof")
         try press(app.buttons["native-chat-send"])
-        let preview = app.descendants(matching: .any)["native-chat-openui-preview"]
+        let previewHeading = app.descendants(matching: .any)
+            .matching(identifier: "native-chat-openui-preview-heading").firstMatch
         let card = app.descendants(matching: .any)["native-chat-openui-card"]
         let table = app.descendants(matching: .any)["native-chat-openui-table"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 15), "A genuine streamed OpenUI prefix must render before release")
-        XCTAssertTrue(preview.staticTexts["Progress"].waitForExistence(timeout: 8))
+        XCTAssertTrue(previewHeading.waitForExistence(timeout: 15),
+                      "A genuine native OpenUI heading must render before the fixture releases the held stream")
+        XCTAssertEqual(previewHeading.label, "Progress")
+        XCTAssertFalse(previewHeading.frame.isEmpty, "The actual heading must be on screen before release")
+        XCTAssertTrue(previewHeading.frame.intersects(app.frame))
+        XCTAssertTrue(app.descendants(matching: .any)["native-chat-streaming"].exists)
+        XCTAssertTrue(app.buttons["native-chat-stop"].exists)
         XCTAssertFalse(card.exists)
         XCTAssertFalse(table.exists)
         XCTAssertFalse(app.staticTexts["Build"].exists)
@@ -223,7 +250,7 @@ final class NativeWorkspaceTests: XCTestCase {
         try await signalFixture("/__native/card/finish")
         XCTAssertTrue(card.waitForExistence(timeout: 15))
         XCTAssertTrue(table.waitForExistence(timeout: 15), "The completed canonical table must render as native content")
-        XCTAssertTrue(preview.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(previewHeading.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Progress"].exists)
         XCTAssertTrue(table.staticTexts["Task"].exists)
         XCTAssertTrue(table.staticTexts["Build"].exists)

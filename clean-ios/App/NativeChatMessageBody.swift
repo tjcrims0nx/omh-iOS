@@ -12,7 +12,9 @@ struct NativeChatMessageBody: View, Equatable {
     let identifier: String
 
     var body: some View {
-        Group {
+        // Keep the message's AX container concrete. A transparent Group
+        // can apply the outer identifier to its single visible descendant.
+        VStack(alignment: .leading, spacing: 0) {
             if inProgress {
                 if rendersOpenUI, let progress = NativeOpenUICard.progressive(text) {
                     VStack(alignment: .leading, spacing: 9) {
@@ -74,14 +76,21 @@ struct NativeChatMessageBody: View, Equatable {
 
     private func openUICard(_ card: NativeOpenUICard, isPreview: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(Array(card.blocks.enumerated()), id: \.offset) { index, block in
                 switch block {
                 case .line(let line):
                     switch line.style {
                     case .heading:
-                        Text(verbatim: line.text)
+                        let heading = Text(verbatim: line.text)
                             .font(.headline)
                             .accessibilityAddTraits(.isHeader)
+                        if isPreview && index == 0 {
+                            // This is the actual visible heading, not a proxy
+                            // marker. A held card may contain just this node.
+                            heading.accessibilityIdentifier("native-chat-openui-preview-heading")
+                        } else {
+                            heading
+                        }
                     case .body:
                         Text(verbatim: line.text)
                             .font(.body)
