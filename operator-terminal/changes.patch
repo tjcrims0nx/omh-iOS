@@ -15,10 +15,10 @@ index fe7ec2a455246566c10fa166b8a19256062feffa..5036e0f457e2399f2c6484f2020e7b09
                      Button("Review workspace check") { confirming = true }
 diff --git a/clean-ios/App/OperatorTerminalFiles.swift b/clean-ios/App/OperatorTerminalFiles.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..3739f48f3cc08d90e635448b50ea8dfc1a088c4b
+index 0000000000000000000000000000000000000000..32e7130600a81ec982f80c523da9da60626f5d04
 --- /dev/null
 +++ b/clean-ios/App/OperatorTerminalFiles.swift
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,158 @@
 +import SwiftUI
 +import UniformTypeIdentifiers
 +
@@ -114,12 +114,34 @@ index 0000000000000000000000000000000000000000..3739f48f3cc08d90e635448b50ea8dfc
 +                if !imported.isEmpty {
 +                    Text(verbatim: imported).font(.callout.monospaced()).textSelection(.enabled)
 +                        .accessibilityIdentifier("terminal-imported-text")
-+                    Button("Clear preview") { imported = ""; status = "" }
 +                }
 +                Text("Preview only. Text is not executed, sent to chat, or saved by OpenMind.")
 +                    .font(.footnote)
 +            }
 +            if !status.isEmpty { Text(verbatim: status).accessibilityIdentifier("terminal-file-status") }
++        }
++        // Keep the operator's clear action outside the lazy Form: a long preview
++        // or a short iPad sheet must not put it below the selectable result.
++        .safeAreaInset(edge: .bottom, spacing: 0) {
++            if !imported.isEmpty {
++                VStack(spacing: 0) {
++                    Divider()
++                    Button {
++                        imported = ""
++                        status = ""
++                    } label: {
++                        Text("Clear preview")
++                            .font(.body.weight(.semibold))
++                            .fixedSize(horizontal: false, vertical: true)
++                            .frame(maxWidth: .infinity, minHeight: 44)
++                    }
++                    .buttonStyle(.bordered)
++                    .accessibilityIdentifier("terminal-clear-preview")
++                    .padding(.horizontal)
++                    .padding(.vertical, 4)
++                }
++                .background(.regularMaterial)
++            }
 +        }
 +        .navigationTitle("Terminal files")
 +        .fileExporter(isPresented: $exporting, document: note, contentType: .plainText,
@@ -184,10 +206,10 @@ index 0000000000000000000000000000000000000000..0ff5e02da1e59ab9d42286cf22d01fa9
 +The optional workflow is `apple-operator-terminal-proof.yml` on the existing approved `test/ios-native-chat` branch. Only pushes changing its unique workflow file or `operator-terminal/**` can start it. It builds the follow-on app from the immutable delivered iPad wrapper `16262178f3814e85e7df02faa5f0962c38386dee` plus exactly this overlay, builds the genuine separate iSH fixture from official source, and runs an independent one-test gate on iPhone and iPad. No packages are exported, signed for devices, deployed, or released. Green proves only external iSH and the explicit import path on the tested simulators; it neither proves manual hardware use nor satisfies an in-Harness terminal requirement.
 diff --git a/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..efc62bbaca8563b8efdab5c2081bf3408d32b168
+index 0000000000000000000000000000000000000000..8e4ab391bb9fafdd5532a6f9f1bdc4b93ea18d3c
 --- /dev/null
 +++ b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,198 @@
 +import XCTest
 +
 +// Disposable simulators only. The test runner types through the genuine iSH UI,
@@ -371,8 +393,19 @@ index 0000000000000000000000000000000000000000..efc62bbaca8563b8efdab5c2081bf340
 +        let proof = XCTAttachment(screenshot: harness.screenshot())
 +        proof.name = "Operator-selected-iSH-file-preview"; proof.lifetime = .keepAlways
 +        add(proof)
-+        harness.buttons["Clear preview"].tap()
-+        XCTAssertFalse(value.exists)
++        let clear = harness.buttons["terminal-clear-preview"]
++        guard clear.waitForExistence(timeout: 10) && clear.isHittable else {
++            XCTFail("The operator's Clear preview control must be visible and reachable")
++            return
++        }
++        XCTAssertEqual(clear.label, "Clear preview")
++        clear.tap()
++        let cleared = NSPredicate { _, _ in !value.exists && !clear.exists }
++        let disappearance = XCTNSPredicateExpectation(predicate: cleared, object: nil)
++        XCTAssertEqual(XCTWaiter.wait(for: [disappearance], timeout: 8), .completed)
++        XCTAssertTrue(harness.navigationBars["Terminal files"].exists,
++                      "Clearing must remove local content without leaving Terminal files")
++        XCTAssertFalse(harness.staticTexts["terminal-file-status"].exists)
 +    }
 +}
 diff --git a/clean-ios/project-embedded.yml b/clean-ios/project-embedded.yml

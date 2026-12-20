@@ -7,7 +7,8 @@ import sys
 
 src, out = map(Path, sys.argv[1:])
 test_id = "ExternalTerminalTests/testRealIshKeyboardAndExplicitFilesImport"
-names = ("Separate-iSH-operator-session", "Separate-iSH-Files-picker-failure")
+names = ("Separate-iSH-operator-session", "Separate-iSH-Files-picker-failure",
+         "Operator-selected-iSH-file-preview")
 entries = json.loads((src / "manifest.json").read_text())
 picked = {}
 for test in entries:
