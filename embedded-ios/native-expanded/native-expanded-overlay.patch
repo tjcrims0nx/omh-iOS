@@ -1,9 +1,9 @@
 diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d724b769d2c59610e03e923fd14365e7e4d1a9e4
+index 0000000000000000000000000000000000000000..49bcaf5f62aa36d82150850db0ca9b75f0940ebb
 --- /dev/null
 +++ b/clean-ios/App/EmbeddedWorkspace.swift
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,398 @@
 +#if OMH_EMBEDDED_GUEST
 +import Foundation
 +import OMHMCP
@@ -239,7 +239,29 @@ index 0000000000000000000000000000000000000000..d724b769d2c59610e03e923fd14365e7
 +                    .accessibilityIdentifier("embedded-stop")
 +            }
 +            .navigationTitle("On-device Harness")
-+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
++            // A navigation-bar confirmation item caps its text size. Keep the
++            // real dismiss action reachable, readable and outside that bar.
++            .safeAreaInset(edge: .bottom, spacing: 0) {
++                VStack(spacing: 0) {
++                    Divider()
++                    Button(action: { dismiss() }) {
++                        Text("Done")
++                            .font(.body.weight(.semibold))
++                            .foregroundStyle(.primary)
++                            .multilineTextAlignment(.center)
++                            .fixedSize(horizontal: false, vertical: true)
++                            .padding(.horizontal, 16)
++                            .padding(.vertical, 8)
++                            .frame(maxWidth: .infinity, minHeight: 44)
++                            .background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
++                            .contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain)
++                    .padding(.horizontal)
++                    .padding(.vertical, 4)
++                }
++                .background(.regularMaterial)
++            }
 +            .alert("Allow a read-only workspace check?", isPresented: $confirming) {
 +                Button("Allow once") { check() }
 +                Button("Deny", role: .cancel) { result = "Denied. No task submitted." }

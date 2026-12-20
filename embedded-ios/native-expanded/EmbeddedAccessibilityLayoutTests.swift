@@ -299,6 +299,12 @@ final class EmbeddedAccessibilityLayoutTests: XCTestCase {
         XCTAssertTrue(identity.waitForExistence(timeout: 12))
         XCTAssertFalse(identity.frame.isEmpty)
         XCTAssertTrue(identity.frame.intersects(app.frame))
+        let done = app.buttons["Done"]
+        // The system toolbar hit target was only 36pt on both devices at
+        // maximum Dynamic Type. The new action must exceed an unscaled 44pt
+        // button, stay fully visible, and dismiss through a real native tap.
+        try requireOnScreen(done, in: app, minimum: 50)
+        XCTAssertEqual(done.label, "Done")
         evidence("07-system-large-harness-settings")
         try audit(app, screen: "harness")
         try visibleButton("Done", in: app)
