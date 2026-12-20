@@ -1108,17 +1108,25 @@ index 0000000000000000000000000000000000000000..88b1698f4244c64581dce92495315c22
 +The proof image is intentionally not checked in. Use only the SSH-/network-free local keyboard flow; sending an operator command from a provider, model response, URL or MCP call is not supported.
 diff --git a/clean-ios/operator-source/Config.in b/clean-ios/operator-source/Config.in
 new file mode 100644
-index 0000000000000000000000000000000000000000..a10939d769046dac32f5ae06404b9c1ab927e0ea
+index 0000000000000000000000000000000000000000..823ee6c6232ee87cf1ea25aa2dbd0f912a4fcdeb
 --- /dev/null
 +++ b/clean-ios/operator-source/Config.in
-@@ -0,0 +1 @@
-+# No additional packages; all target packages are selected in omh_defconfig.
+@@ -0,0 +1,9 @@
++# Buildroot 2026.08 selects BR2_SOFT_FLOAT for specific older architectures
++# but not RV32IMA/ILP32. Without it uClibc enables fenv's unsupported FP
++# instructions. Select its standard software-float path on this board only.
++config BR2_OMH_OPERATOR_RV32IMA_SOFT_FLOAT
++	bool
++	depends on BR2_riscv && BR2_RISCV_32 && BR2_RISCV_ABI_ILP32
++	depends on !BR2_RISCV_ISA_RVF && !BR2_RISCV_ISA_RVD
++	default y
++	select BR2_SOFT_FLOAT
 diff --git a/clean-ios/operator-source/README.md b/clean-ios/operator-source/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..85f98cc2bc4771ab86ffec571c35555c3dde52bd
+index 0000000000000000000000000000000000000000..11db8143b68a9e5720f20687c53d55a12d3adcf0
 --- /dev/null
 +++ b/clean-ios/operator-source/README.md
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,13 @@
 +# Build the offline Apple operator guest from source
 +
 +This configuration targets RV32IMA/ILP32, Linux NOMMU M-mode and Buildroot's native BusyBox + uClibc userland. Its RAM-backed root is compiled into the kernel. No host calls, network driver, block device or package-server transport are attached by the VM. The VM's CPU code/DTB is from CNLohr's mini-rv32ima (MIT license next to the headers); Linux/BusyBox and the rest of the image have their **own** licenses.
@@ -1130,9 +1138,11 @@ index 0000000000000000000000000000000000000000..85f98cc2bc4771ab86ffec571c35555c
 +Import both files from the **same** independently verified build, putting `omh-operator-linux.img` in the repo's build/ directory and `OperatorLinuxImagePin.swift` beside the app's Embedded sources. The target deliberately does not compile without an explicit reviewed image pin. Run the original full Apple matrix plus the user-operated terminal test on both simulator families. Do not substitute other service, fixtures, older test evidence or a download at runtime.
 +
 +The source recipe is a release candidate, not evidence that this kernel has booted or that Apple has approved it. The prior demonstration against the upstream 6.1.14 binary remains private proof of the new VM core only.
++
++The operator guest is RV32IMA and has no F/D floating-point unit. Its board explicitly selects Buildroot's standard software-floating-point toolchain path and requires the actual configured uClibc binary interface before compiling: floats supported in software, no hardware FPU and no hardware floating-point environment instructions. Never enable the RISC-V F extension to make the build pass on this interpreter.
 diff --git a/clean-ios/operator-source/build.sh b/clean-ios/operator-source/build.sh
 new file mode 100644
-index 0000000000000000000000000000000000000000..39ead10d8ba211a8ad64a5ff580d86475f6fec1d
+index 0000000000000000000000000000000000000000..7d5ea5f315af1d87950b1065361458d958a68907
 --- /dev/null
 +++ b/clean-ios/operator-source/build.sh
 @@ -0,0 +1,56 @@
@@ -1151,7 +1161,7 @@ index 0000000000000000000000000000000000000000..39ead10d8ba211a8ad64a5ff580d8647
 +export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1704067200 KBUILD_BUILD_USER=omh KBUILD_BUILD_HOST=builder
 +mk=(make -C "$br" "O=$work/out" "BR2_EXTERNAL=$cfg")
 +"${mk[@]}" "BR2_DEFCONFIG=$cfg/omh_defconfig" defconfig
-+for setting in BR2_REPRODUCIBLE BR2_DOWNLOAD_FORCE_CHECK_HASHES BR2_BINFMT_FLAT BR2_TARGET_ROOTFS_INITRAMFS BR2_RISCV_ISA_RVA; do grep -qx "$setting=y" "$work/out/.config"; done
++for setting in BR2_SOFT_FLOAT BR2_OMH_OPERATOR_RV32IMA_SOFT_FLOAT BR2_REPRODUCIBLE BR2_DOWNLOAD_FORCE_CHECK_HASHES BR2_BINFMT_FLAT BR2_TARGET_ROOTFS_INITRAMFS BR2_RISCV_ISA_RVA; do grep -qx "$setting=y" "$work/out/.config"; done
 +grep -qx '# BR2_RISCV_USE_MMU is not set' "$work/out/.config"
 +test "${OMH_CONFIG_ONLY:-0}" = 0 || exit 0
 +"${mk[@]}" -j"${JOBS:-2}"
@@ -1202,11 +1212,21 @@ index 0000000000000000000000000000000000000000..fe4eb5c4b3299273adf4c221952d5329
 +desc: OMH isolated operator console, RV32IMA NOMMU
 diff --git a/clean-ios/operator-source/external.mk b/clean-ios/operator-source/external.mk
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e08453193b12a60220d826e55fdee59a231407c
+index 0000000000000000000000000000000000000000..0d717d3afc6625ac12321f207a89304adf920e03
 --- /dev/null
 +++ b/clean-ios/operator-source/external.mk
-@@ -0,0 +1 @@
-+# No externally downloaded packages.
+@@ -0,0 +1,11 @@
++# Refuse to build the C library if it selected hardware floating point or
++# floating-point CSR instructions unavailable on this RV32IMA machine.
++ifeq ($(BR2_OMH_OPERATOR_RV32IMA_SOFT_FLOAT),y)
++define OMH_REQUIRE_CONFIGURED_RV32_SOFT_FLOAT
++	grep -qx 'UCLIBC_HAS_FLOATS=y' $(@D)/.config
++	grep -qx 'UCLIBC_HAS_SOFT_FLOAT=y' $(@D)/.config
++	grep -qx '# UCLIBC_HAS_FPU is not set' $(@D)/.config
++	grep -qx '# UCLIBC_HAS_FENV is not set' $(@D)/.config
++endef
++UCLIBC_POST_CONFIGURE_HOOKS += OMH_REQUIRE_CONFIGURED_RV32_SOFT_FLOAT
++endif
 diff --git a/clean-ios/operator-source/linux.config b/clean-ios/operator-source/linux.config
 new file mode 100644
 index 0000000000000000000000000000000000000000..e8a3b78466b2ec4d723039be60f4499bdcb71978
@@ -1261,10 +1281,10 @@ index 0000000000000000000000000000000000000000..5fe0de00bbc0254834ccc0c66126f296
 +a.dest.write_text("// Generated from the verified resource, not from app/user input.\nenum OperatorLinuxImagePin {\n    static let size = %d\n    static let sha = \"%s\"\n}\n"%(size,sha))
 diff --git a/clean-ios/operator-source/omh_defconfig b/clean-ios/operator-source/omh_defconfig
 new file mode 100644
-index 0000000000000000000000000000000000000000..dc0fe2b6edc30137d90414be861ac375063cd2d5
+index 0000000000000000000000000000000000000000..65ac84e0f17f2c978e2659a092f20432c1796fff
 --- /dev/null
 +++ b/clean-ios/operator-source/omh_defconfig
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,27 @@
 +BR2_riscv=y
 +BR2_riscv_custom=y
 +BR2_RISCV_ISA_RVM=y
@@ -1275,6 +1295,7 @@ index 0000000000000000000000000000000000000000..dc0fe2b6edc30137d90414be861ac375
 +BR2_BINFMT_FLAT=y
 +BR2_STATIC_LIBS=y
 +BR2_TOOLCHAIN_BUILDROOT_UCLIBC=y
++BR2_UCLIBC_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_OMH_PATH)/uclibc-softfloat.fragment"
 +BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_18=y
 +BR2_GLOBAL_PATCH_DIR="board/qemu/patches"
 +BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
@@ -1291,6 +1312,15 @@ index 0000000000000000000000000000000000000000..dc0fe2b6edc30137d90414be861ac375
 +BR2_TARGET_ROOTFS_INITRAMFS=y
 +# BR2_TARGET_ROOTFS_TAR is not set
 +# BR2_PACKAGE_IFUPDOWN_SCRIPTS is not set
+diff --git a/clean-ios/operator-source/uclibc-softfloat.fragment b/clean-ios/operator-source/uclibc-softfloat.fragment
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c973b803b0ed82535b0d68be750f84b7665e97f
+--- /dev/null
++++ b/clean-ios/operator-source/uclibc-softfloat.fragment
+@@ -0,0 +1,3 @@
++UCLIBC_HAS_FLOATS=y
++# UCLIBC_HAS_FPU is not set
++# UCLIBC_HAS_FENV is not set
 diff --git a/clean-ios/project-embedded.yml b/clean-ios/project-embedded.yml
 index 6f702e4bf0e1ebf58d25fca3a4404f8fe156472f..97bb8f3ad934f8fab8f600a74cc89e3260d985b9 100644
 --- a/clean-ios/project-embedded.yml

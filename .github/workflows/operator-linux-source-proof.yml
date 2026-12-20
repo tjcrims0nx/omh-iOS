@@ -27,13 +27,13 @@ jobs:
           git -c credential.helper= fetch --no-tags --depth=1 origin "$accepted_wrapper"
           git show "$accepted_wrapper:embedded-ios/native-expanded/native-expanded-overlay.patch" >"$accepted"
           test "$(sha256sum "$accepted" | cut -d' ' -f1)" = 3eb2910c201ec6eba38c3dbb0b570fbdd11d7a6be576f6a6927fb857d8b93b7d
-          test "$(sha256sum "$proof/changes.patch" | cut -d' ' -f1)" = 68fbac80d0547a4512d4aaae304e028ec856b0edb5b4ec9c97582abb049c3819
+          test "$(sha256sum "$proof/changes.patch" | cut -d' ' -f1)" = e10edd9f5bb1c22ce5095e594160527e09373f50b5d38c8418330b0769251e63
           git -c credential.helper= fetch --no-tags --depth=1 origin "$base"
           git worktree add --detach "$RUNNER_TEMP/operator-app" "$base"
           git -C "$RUNNER_TEMP/operator-app" apply --index --unidiff-zero "$accepted"
           test "$(git -C "$RUNNER_TEMP/operator-app" write-tree)" = 8e9fa424f627304828946f4deb1de0d525c6aa2d
           git -C "$RUNNER_TEMP/operator-app" apply --index "$proof/changes.patch"
-          test "$(git -C "$RUNNER_TEMP/operator-app" write-tree)" = 554bf3c83d75c74e577b11d43830c72420ce563f
+          test "$(git -C "$RUNNER_TEMP/operator-app" write-tree)" = 37ecadd480d6cfd95133db4486379b87ac58d073
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: buildroot/buildroot
