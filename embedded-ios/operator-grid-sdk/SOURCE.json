@@ -1,0 +1,70 @@
+{
+  "candidate": "defa54bc74fa421a82abad316530189915dab22a",
+  "files": {
+    "src/App/NativeChatChrome.swift": {
+      "git_blob": "c37c601854961cd2298d12c164b09af345dbea3c",
+      "sha256": "aa195a0d9d0158e5b6de8cc4678b3dbef381c6ae24c9410cf2fceadc1f267d5e"
+    },
+    "src/App/OperatorLinuxConsole.swift": {
+      "git_blob": "6c758b0435704fd66f3341e309a1a8a90c5b97bd",
+      "sha256": "a764001a5d63c74c3a56980bfbf6af392b891980c74ea8e49a60913f3a6a10c4"
+    },
+    "src/App/OperatorTerminalGridView.swift": {
+      "git_blob": "2faa21d47a85a2862545869f5dc4615dafec7f52",
+      "sha256": "d7be952ca241d56966d876bb73a16885055c24cd8ab0426019105c77aa902a27"
+    },
+    "src/App/OperatorTerminalScreen.swift": {
+      "git_blob": "8cfc6dc08d750b5b1e8660f703b053dc54da3903",
+      "sha256": "7cb00c915f1f4b72194012956c779951235f54842f8df56bb6a830fe48886ef3"
+    },
+    "src/App/TernTerminalBoxDrawing.swift": {
+      "git_blob": "3b0ee45d50c50e1b9c138c1aa6ace1fe57857c10",
+      "sha256": "796c9d9be83d54f2db2d4f05619b04595d1effba8f8d6758741229272eec22aa"
+    },
+    "src/App/TernTerminalSurface.swift": {
+      "git_blob": "be99b44a10029ea317914eb4aee83e3cffffad60",
+      "sha256": "e6010252b065c5d01bef018c16112948353cb9c58ce77d1979b20b8ae2e4ccef"
+    },
+    "src/Embedded/OperatorVM/MINIRV32-LICENSE.txt": {
+      "git_blob": "af087948ac8b67f2e023588452424f9ef5d9463b",
+      "sha256": "979f7a246f28f5b94c5122d5fb766c1add860c7cefcd04c64ddb5523294208dc"
+    },
+    "src/Embedded/OperatorVM/OMHOperatorVM.c": {
+      "git_blob": "d58b3ff3314d0e9f265dc8b6a0971485f51de241",
+      "sha256": "c2ab6c658c8d78365db6ad9025a79def1f9d0bff08cb5effeff9ac3aff973fbb"
+    },
+    "src/Embedded/OperatorVM/OMHOperatorVM.h": {
+      "git_blob": "f6947d4a16cdd732d34cf99ff33cb8b6bdbddc96",
+      "sha256": "e7d0f3573d069396c3bcd3d4115d526ac4a72e8170852e044fd3ca53e073131b"
+    },
+    "src/Embedded/OperatorVM/default64mbdtc.h": {
+      "git_blob": "c4054c47e708e01c486b6b7eda178477fb993ab6",
+      "sha256": "1ba7a0af834dfbd4e5c24260e33f05779feea897b8f963c84ac4c81a0ea03745"
+    },
+    "src/Embedded/OperatorVM/mini-rv32ima.h": {
+      "git_blob": "b66e989c660fd38e5612614d4a63f5da8bd807cb",
+      "sha256": "049b916d9ad628fbe9f67fd3401412c0100b0369efc93acdf81c0c0d51293dc1"
+    },
+    "src/Embedded/Tern-Terminal-NOTICE.txt": {
+      "git_blob": "5670d0b7fb2a07ddd10a26683eb240ff49c4c8dc",
+      "sha256": "cadae3c2994a46f54b6262f000141bbdcef4e45f2b560eabdaddf856ceeb44fc"
+    },
+    "src/EmbeddedUITests/OperatorLinuxConsoleTests.swift": {
+      "git_blob": "b702b9d63ac64c45514ff9489b133e037c4e3b44",
+      "sha256": "394c60a1ebd31dcb5a1e39b87edfd6f0f14f6ef98a65ac9c080cd521be2b9542"
+    },
+    "src/Tests/OperatorTerminalScreenChecks.swift": {
+      "git_blob": "91ae97d0fe7874400c51bfaf2c051c1370d1d420",
+      "sha256": "1f33456fc1b917d3985ba020e4604e5994cad6de4bf3a9a29db761888a417639"
+    }
+  },
+  "model_pin": "facadfd1bc61706f29a4c46e7b8d50332f8b6efb3d7e664e7a5c21215f292bed",
+  "pin_receipt": {
+    "image_sha256": "e9f7223e422609f8ffe2ff362cbecd8966f6465883483680743965585272e416",
+    "image_size": 4721952,
+    "job": 156300456883,
+    "run": 50650733136,
+    "sha256": "bde0c2dc8d367eeee3715058ce8ab92c2226d4e1857b68c48e5a91de1843b5db"
+  },
+  "tree": "b6f1fa780afb6688474f73e0028410b809520101"
+}

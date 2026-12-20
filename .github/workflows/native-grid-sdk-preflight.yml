@@ -1,0 +1,30 @@
+name: Native terminal grid Apple SDK and model checks
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - .github/workflows/native-grid-sdk-preflight.yml
+      - embedded-ios/operator-grid-sdk/**
+permissions:
+  contents: read
+concurrency:
+  group: omh-native-terminal-grid-sdk-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  grid-sdk:
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.ref == 'refs/heads/test/ios-native-chat' && github.event.repository.private == false
+    name: Apple SDK preflight + standalone native terminal model tests
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify pins, type-check app and XCTest sources, run macOS grid model suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash embedded-ios/operator-grid-sdk/sdk-check.sh
