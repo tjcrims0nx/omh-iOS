@@ -196,6 +196,11 @@ const models = createServer(tls, async (req, res) => {
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
     res.writeHead(await motion.control(control[1]+'-'+control[2], control[3])).end(); return;
   }
+  // This separate signed-in test route may release only a card already being streamed.
+  if (motion && req.url === '/__native/card/finish' && req.method === 'POST') {
+    if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
+    res.writeHead(await motion.control('card', 'finish')).end(); return;
+  }
   // Test-only loopback latch for photographing a genuinely in-flight request.
   if (nativeLane && req.url === '/__native/release' && req.method === 'POST') {
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }

@@ -7,13 +7,30 @@ import SwiftUI
 struct NativeChatMessageBody: View, Equatable {
     let text: String
     let inProgress: Bool
+    let interrupted: Bool
     let rendersOpenUI: Bool
     let identifier: String
 
     var body: some View {
         Group {
             if inProgress {
+                if rendersOpenUI, let progress = NativeOpenUICard.progressive(text) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        openUICard(progress.card, isPreview: true)
+                        if !progress.literalTail.isEmpty {
+                            Text(verbatim: progress.literalTail)
+                                .font(.footnote.monospaced())
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("native-chat-openui-pending-text")
+                        }
+                    }
+                } else {
+                    Text(verbatim: text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if interrupted {
                 Text(verbatim: text)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             } else if rendersOpenUI, let card = NativeOpenUICard.read(text) {
                 openUICard(card)
@@ -55,7 +72,7 @@ struct NativeChatMessageBody: View, Equatable {
             || source.range(of: #"^root\s*="#, options: .regularExpression) != nil
     }
 
-    private func openUICard(_ card: NativeOpenUICard) -> some View {
+    private func openUICard(_ card: NativeOpenUICard, isPreview: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
@@ -84,7 +101,7 @@ struct NativeChatMessageBody: View, Equatable {
         .background(NativeChatPalette.elevated, in: RoundedRectangle(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("native-chat-openui-card")
+        .accessibilityIdentifier(isPreview ? "native-chat-openui-preview" : "native-chat-openui-card")
     }
 
     private func openUITable(_ table: NativeOpenUICard.Table) -> some View {

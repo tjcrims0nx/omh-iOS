@@ -36,18 +36,88 @@ struct NativeOpenUICard: Equatable, Sendable {
         var parser = Parser(tokens: tokens)
         guard let plan = parser.program(), let root = plan["root"], case .container = root else { return nil }
         var collector = Collector(plan: plan)
-        guard collector.append(root, active: ["root"], depth: 0),
+        guard collector.append(root, active: ["root"], depth: 0) == .complete,
               !collector.blocks.isEmpty, collector.used.union(["root"]) == Set(plan.keys) else { return nil }
         return NativeOpenUICard(blocks: collector.blocks)
+    }
+
+    struct Progress: Equatable, Sendable {
+        let card: NativeOpenUICard
+        let literalTail: String
+    }
+
+    /// Read only completed, root-reachable assignments from the real OpenUI
+    /// stream. A missing forward reference leaves an explicit hole, not a
+    /// fabricated component. Nothing after the first hole can reorder the card.
+    static func progressive(_ original: String) -> Progress? {
+        guard original.utf8.count <= 16_384 else { return nil }
+        if let complete = read(original) { return Progress(card: complete, literalTail: "") }
+        let source = original.drop(while: { $0.isWhitespace })
+        var lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" })
+        if let first = lines.first, first.hasPrefix("\u{60}\u{60}\u{60}") {
+            guard ["\u{60}\u{60}\u{60}openui", "\u{60}\u{60}\u{60}openui-lang"].contains(first.lowercased()) else { return nil }
+            lines.removeFirst()
+        }
+        guard (2...33).contains(lines.count), let tail = lines.popLast() else { return nil }
+
+        var plan = [String: Node]()
+        var totalTokens = 0
+        for line in lines where !line.allSatisfy(\.isWhitespace) {
+            guard let tokens = tokenize(Array(line.utf8)), totalTokens + tokens.count <= 512 else { return nil }
+            totalTokens += tokens.count
+            var parser = Parser(tokens: tokens)
+            guard let assignments = parser.program(), assignments.count == 1,
+                  let (name, node) = assignments.first, plan[name] == nil,
+                  !plan.isEmpty || name == "root" else { return nil }
+            plan[name] = node
+        }
+        guard let root = plan["root"], case .container = root else { return nil }
+        var collector = Collector(plan: plan)
+        guard collector.append(root, active: ["root"], depth: 0, allowingMissing: true) != .invalid,
+              collector.used.union(["root"]) == Set(plan.keys) else { return nil }
+        var literalTail = String(tail)
+
+        // The last line is displayed verbatim while incomplete. Reject an
+        // unsupported component or impossible syntax as soon as it is known,
+        // rather than leaving a previous preview on screen.
+        if !tail.allSatisfy(\.isWhitespace) {
+            let fence = "\u{60}\u{60}\u{60}"
+            // A full closing fence on an invalid program is final enough
+            // to fall back. Only one or two arriving backticks are pending.
+            if source.hasPrefix(fence) && tail == fence { return nil }
+            let isClosingFencePrefix = source.hasPrefix(fence) && fence.hasPrefix(String(tail))
+            if !isClosingFencePrefix {
+                guard plan.count < 32, let tokens = tokenize(Array(tail.utf8), allowingIncompleteString: true),
+                      totalTokens + tokens.count <= 512 else { return nil }
+                var parser = Parser(tokens: tokens)
+                if let statement = parser.assignment(), parser.cursor == tokens.count {
+                    guard plan[statement.0] == nil else { return nil }
+                    plan[statement.0] = statement.1
+                    // Include a fully closed assignment even if its newline
+                    // has not arrived. Its AST is checked just like prior lines.
+                    var validation = Collector(plan: plan)
+                    guard validation.append(root, active: ["root"], depth: 0, allowingMissing: true) != .invalid,
+                          validation.used.union(["root"]) == Set(plan.keys) else { return nil }
+                    if validation.blocks != collector.blocks { literalTail = "" }
+                    collector = validation
+                } else {
+                    guard parser.needsMore else { return nil }
+                    if case .identifier(let name)? = tokens.first, tokens.count > 1, plan[name] != nil { return nil }
+                }
+            }
+        }
+        guard !collector.blocks.isEmpty else { return nil }
+        return Progress(card: NativeOpenUICard(blocks: collector.blocks), literalTail: literalTail)
     }
 
     private enum Token: Equatable {
         case identifier(String)
         case string(String)
+        case incompleteString
         case delimiter(UInt8)
     }
 
-    private static func tokenize(_ source: [UInt8]) -> [Token]? {
+    private static func tokenize(_ source: [UInt8], allowingIncompleteString: Bool = false) -> [Token]? {
         var cursor = 0
         var output = [Token]()
         func isLetter(_ byte: UInt8) -> Bool { byte == 95 || (65...90).contains(byte) || (97...122).contains(byte) }
@@ -76,6 +146,11 @@ struct NativeOpenUICard: Equatable, Sendable {
                     if byte == 34 { closed = true; break }
                     if byte == 92 { cursor += 1 }
                 }
+                if !closed && allowingIncompleteString {
+                    guard source.count - start <= 12_002 else { return nil }
+                    output.append(.incompleteString)
+                    return output
+                }
                 guard closed, let text = try? JSONDecoder().decode(String.self, from: Data(source[start..<cursor])),
                       text.utf16.count <= 3000 else { return nil }
                 output.append(.string(text))
@@ -99,19 +174,25 @@ struct NativeOpenUICard: Equatable, Sendable {
     private struct Parser {
         let tokens: [Token]
         var cursor = 0
+        private(set) var needsMore = false
 
         mutating func program() -> [String: Node]? {
             var program = [String: Node]()
             while cursor < tokens.count {
-                guard program.count < 32, case .identifier(let name)? = pop(),
-                      program[name] == nil, take(61), let node = expression(depth: 0) else { return nil }
+                guard program.count < 32, let (name, node) = assignment(),
+                      program[name] == nil else { return nil }
                 program[name] = node
             }
             return program
         }
 
+        mutating func assignment() -> (String, Node)? {
+            guard case .identifier(let name)? = pop(), expect(61), let node = expression(depth: 0) else { return nil }
+            return (name, node)
+        }
+
         mutating func pop() -> Token? {
-            guard cursor < tokens.count else { return nil }
+            guard cursor < tokens.count else { needsMore = true; return nil }
             defer { cursor += 1 }
             return tokens[cursor]
         }
@@ -122,42 +203,55 @@ struct NativeOpenUICard: Equatable, Sendable {
             return true
         }
 
+        mutating func expect(_ byte: UInt8) -> Bool {
+            if cursor == tokens.count { needsMore = true }
+            return take(byte)
+        }
+
+        mutating func readString() -> String? {
+            switch pop() {
+            case .some(.string(let value)): return value
+            case .some(.incompleteString): needsMore = true; return nil
+            default: return nil
+            }
+        }
+
         mutating func expression(depth: Int) -> Node? {
             guard depth <= 6, case .identifier(let name)? = pop() else { return nil }
             guard take(40) else { return .reference(name) }
             switch name {
             case "Stack", "Card", "Table":
-                guard take(91) else { return nil }
+                guard expect(91) else { return nil }
                 var children = [Node]()
                 if !take(93) {
                     repeat {
                         guard let child = expression(depth: depth + 1), children.count < 32 else { return nil }
                         children.append(child)
                     } while take(44)
-                    guard take(93) else { return nil }
+                    guard expect(93) else { return nil }
                 }
-                guard take(41) else { return nil }
+                guard expect(41) else { return nil }
                 return name == "Table" ? .table(children) : .container(children)
             case "Col":
-                guard case .string(let header)? = pop(), !header.isEmpty, take(44), take(91) else { return nil }
+                guard let header = readString(), !header.isEmpty, expect(44), expect(91) else { return nil }
                 var cells = [String]()
                 if !take(93) {
                     repeat {
-                        guard case .string(let text)? = pop(), cells.count < 40 else { return nil }
+                        guard cells.count < 40, let text = readString() else { return nil }
                         cells.append(text)
                     } while take(44)
-                    guard take(93) else { return nil }
+                    guard expect(93) else { return nil }
                 }
-                guard take(41) else { return nil }
+                guard expect(41) else { return nil }
                 return .column(header, cells)
             case "TextContent", "CardHeader":
-                guard case .string(let text)? = pop() else { return nil }
+                guard let text = readString() else { return nil }
                 var second: String?
                 if take(44) {
-                    guard case .string(let value)? = pop() else { return nil }
+                    guard let value = readString() else { return nil }
                     second = value
                 }
-                guard take(41) else { return nil }
+                guard expect(41) else { return nil }
                 if name == "CardHeader" {
                     let subtitle = second.map { [Line(text: $0, style: .caption)] } ?? []
                     return .text([Line(text: text, style: .heading)] + subtitle)
@@ -181,6 +275,12 @@ struct NativeOpenUICard: Equatable, Sendable {
     }
 
     private struct Collector {
+        enum Result: Equatable { case complete, pending, invalid }
+        private enum Column {
+            case resolved(String, [String])
+            case pending, invalid
+        }
+
         let plan: [String: Node]
         var blocks = [Block]()
         var used = Set<String>()
@@ -191,48 +291,65 @@ struct NativeOpenUICard: Equatable, Sendable {
             return depth <= 8 && visits <= 256
         }
 
-        private mutating func column(_ node: Node, active: Set<String>, depth: Int) -> (String, [String])? {
-            guard count(depth) else { return nil }
+        private mutating func column(_ node: Node, active: Set<String>, depth: Int, allowingMissing: Bool) -> Column {
+            guard count(depth) else { return .invalid }
             switch node {
-            case .column(let heading, let cells): return (heading, cells)
+            case .column(let heading, let cells): return .resolved(heading, cells)
             case .reference(let name):
-                guard !active.contains(name), let value = plan[name] else { return nil }
+                guard !active.contains(name) else { return .invalid }
+                guard let value = plan[name] else { return allowingMissing ? .pending : .invalid }
                 used.insert(name)
-                return column(value, active: active.union([name]), depth: depth + 1)
-            default: return nil
+                return column(value, active: active.union([name]), depth: depth + 1, allowingMissing: allowingMissing)
+            default: return .invalid
             }
         }
 
-        mutating func append(_ node: Node, active: Set<String>, depth: Int) -> Bool {
-            guard count(depth), blocks.count <= 32 else { return false }
+        mutating func append(_ node: Node, active: Set<String>, depth: Int, allowingMissing: Bool = false,
+                             revealing: Bool = true) -> Result {
+            guard count(depth), blocks.count <= 32 else { return .invalid }
             switch node {
             case .container(let children):
+                var pending = false
                 for child in children {
-                    guard append(child, active: active, depth: depth + 1) else { return false }
+                    switch append(child, active: active, depth: depth + 1, allowingMissing: allowingMissing,
+                                  revealing: revealing && !pending) {
+                    case .complete: break
+                    case .pending: pending = true
+                    case .invalid: return .invalid
+                    }
                 }
-                return true
+                return pending ? .pending : .complete
             case .table(let nodes):
-                guard (1...8).contains(nodes.count), blocks.count < 32 else { return false }
+                guard (1...8).contains(nodes.count), blocks.count < 32 else { return .invalid }
                 var columns = [(String, [String])]()
+                var pending = false
                 for entry in nodes {
-                    guard let value = column(entry, active: active, depth: depth + 1) else { return false }
-                    columns.append(value)
+                    switch column(entry, active: active, depth: depth + 1, allowingMissing: allowingMissing) {
+                    case .resolved(let header, let cells): columns.append((header, cells))
+                    case .pending: pending = true
+                    case .invalid: return .invalid
+                    }
                 }
-                let count = columns[0].1.count
-                guard columns.allSatisfy({ $0.1.count == count }) else { return false }
-                let table = Table(headers: columns.map { $0.0 },
-                                  rows: (0..<count).map { index in columns.map { $0.1[index] } })
-                blocks.append(.table(table))
-                return true
-            case .column: return false
+                let count = columns.first?.1.count ?? 0
+                guard columns.allSatisfy({ $0.1.count == count }) else { return .invalid }
+                guard !pending else { return .pending }
+                if revealing {
+                    let table = Table(headers: columns.map { $0.0 },
+                                      rows: (0..<count).map { index in columns.map { $0.1[index] } })
+                    blocks.append(.table(table))
+                }
+                return .complete
+            case .column: return .invalid
             case .text(let text):
-                guard blocks.count + text.count <= 32 else { return false }
-                blocks += text.map(Block.line)
-                return true
+                guard blocks.count + text.count <= 32 else { return .invalid }
+                if revealing { blocks += text.map(Block.line) }
+                return .complete
             case .reference(let name):
-                guard !active.contains(name), let value = plan[name] else { return false }
+                guard !active.contains(name) else { return .invalid }
+                guard let value = plan[name] else { return allowingMissing ? .pending : .invalid }
                 used.insert(name)
-                return append(value, active: active.union([name]), depth: depth + 1)
+                return append(value, active: active.union([name]), depth: depth + 1,
+                              allowingMissing: allowingMissing, revealing: revealing)
             }
         }
     }

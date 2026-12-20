@@ -18,6 +18,7 @@ def verify(root):
     assert by("mcp-call") == [{"kind": "mcp-call", "tool": "omjb_status"}], "Wrong read-only approval call count"
     assert by("mcp-status") == [{"kind": "mcp-status", "configured": True, "runs": 2, "observations": 3, "read_only": True}], "Real read-only SQLite result mismatch"
     assert by("native-card") == [{"kind": "native-card", "format": "pinned-harness-table"}], "Missing native table program response"
+    assert by("native-card-progress") == [{"kind": "native-card-progress", "phase": phase} for phase in ("prefix", "released")], "Native OpenUI prefix was not held and explicitly released"
     motion = by("motion")
     assert len(motion) == 12, "Unexpected number of real upstream lifecycle events"
     for mode in ["full", "reduced"]:

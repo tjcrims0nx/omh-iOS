@@ -22,10 +22,14 @@ export async function startNativeMotionFixture(record) {
       const prompt = body.messages?.at(-1)?.content;
       if (prompt === 'Native card proof' && !seen.has('card') && body.stream === true && body.model === 'native-motion-fixture') {
         seen.add('card');
-        const program = 'root = Stack([title, body])\ntitle = TextContent("Progress", "large-heavy")\nbody = Table([Col("Task", ["Build"])])';
-        await record({kind:'native-card', format:'pinned-harness-table'});
+        const prefix = 'root = Stack([title, body])\ntitle = TextContent("Progress", "large-heavy")\n';
+        active.set('card', {res, phase:'first'});
+        const timer = setTimeout(() => res.destroy(), 90_000);
+        timer.unref();
+        res.once('close', () => { clearTimeout(timer); active.delete('card'); });
+        await record({kind:'native-card-progress', phase:'prefix'});
         res.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-store'});
-        res.end(delta(program) + 'data: [DONE]\n\n');
+        res.write(delta(prefix));
         return;
       }
       const key = cases.get(prompt);
@@ -53,12 +57,21 @@ export async function startNativeMotionFixture(record) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const delta = text => 'data: ' + JSON.stringify({choices:[{delta:{content:text}}]}) + '\n\n';
+  const resEndCard = res => res.end(delta('body = Table([Col("Task", ["Build"])])') + 'data: [DONE]\n\n');
   return {
     url: 'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',
     async control(key, operation) {
       if (operation === 'cancelled') return cancelled.has(key) ? 204 : 409;
       const entry = active.get(key);
       if (!entry || entry.res.destroyed) return 409;
+      if (key === 'card') {
+        if (entry.phase !== 'first' || operation !== 'finish') return 409;
+        entry.phase = 'complete';
+        await record({kind:'native-card-progress', phase:'released'});
+        await record({kind:'native-card', format:'pinned-harness-table'});
+        resEndCard(entry.res);
+        return 204;
+      }
       if (operation === 'waiting') return entry.phase === 'waiting' ? 204 : 409;
       if (operation === 'first' && entry.phase === 'waiting') {
         entry.phase = 'first';

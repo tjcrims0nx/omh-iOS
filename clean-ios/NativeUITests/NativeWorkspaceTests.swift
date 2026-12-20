@@ -210,8 +210,20 @@ final class NativeWorkspaceTests: XCTestCase {
         try await checkStream(app, reduced: true)
         try type(composer, "Native card proof")
         try press(app.buttons["native-chat-send"])
+        let preview = app.descendants(matching: .any)["native-chat-openui-preview"]
+        let card = app.descendants(matching: .any)["native-chat-openui-card"]
         let table = app.descendants(matching: .any)["native-chat-openui-table"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 15), "A genuine streamed OpenUI prefix must render before release")
+        XCTAssertTrue(preview.staticTexts["Progress"].waitForExistence(timeout: 8))
+        XCTAssertFalse(card.exists)
+        XCTAssertFalse(table.exists)
+        XCTAssertFalse(app.staticTexts["Build"].exists)
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        photo("12-held-native-openui-preview")
+        try await signalFixture("/__native/card/finish")
+        XCTAssertTrue(card.waitForExistence(timeout: 15))
         XCTAssertTrue(table.waitForExistence(timeout: 15), "The completed canonical table must render as native content")
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Progress"].exists)
         XCTAssertTrue(table.staticTexts["Task"].exists)
         XCTAssertTrue(table.staticTexts["Build"].exists)

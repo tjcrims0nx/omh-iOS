@@ -485,7 +485,8 @@ struct NativeChatView: View {
                 NativeChatMessageBody(
                     text: entry.text,
                     inProgress: streaming,
-                    rendersOpenUI: entry.role == .assistant && !entry.incomplete,
+                    interrupted: entry.role == .assistant && entry.incomplete && !streaming,
+                    rendersOpenUI: entry.role == .assistant && (streaming || !entry.incomplete),
                     identifier: entry.role == .assistant ? "native-chat-assistant-reply" : "native-chat-user-message"
                 )
                 .equatable()
