@@ -1,0 +1,386 @@
+diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
+index fe7ec2a..5036e0f 100644
+--- a/clean-ios/App/EmbeddedWorkspace.swift
++++ b/clean-ios/App/EmbeddedWorkspace.swift
+@@ -218,6 +218,10 @@ private struct EmbeddedRuntimeInfo: View {
+                     Text(String(proof.revision.prefix(12))).monospaced()
+                     Text("No external Harness host is required.")
+                 }
++                Section("External terminal") {
++                    NavigationLink("Terminal files") { OperatorTerminalFiles() }
++                        .accessibilityIdentifier("operator-terminal-files")
++                }
+                 Section("Read-only workspace check") {
+                     Text("Reads one example included in the app. No personal file or model service is used.")
+                     Button("Review workspace check") { confirming = true }
+diff --git a/clean-ios/App/OperatorTerminalFiles.swift b/clean-ios/App/OperatorTerminalFiles.swift
+new file mode 100644
+index 0000000..3739f48
+--- /dev/null
++++ b/clean-ios/App/OperatorTerminalFiles.swift
+@@ -0,0 +1,136 @@
++import SwiftUI
++import UniformTypeIdentifiers
++
++// Operator-controlled document handoff only. No reference to the Harness runtime,
++// model, provider credentials, chat transcript, bridge or a shell command executor.
++private struct PlainTerminalNote: FileDocument {
++    static var readableContentTypes: [UTType] { [.plainText] }
++    static let limit = 32 * 1024
++    let bytes: Data
++
++    init(text: String) throws {
++        let value = Data(text.utf8)
++        guard !value.isEmpty, value.count <= Self.limit else { throw CocoaError(.fileWriteUnknown) }
++        self.bytes = value
++    }
++    init(configuration: ReadConfiguration) throws {
++        guard configuration.file.isRegularFile, let value = configuration.file.regularFileContents,
++              !value.isEmpty, value.count <= Self.limit, String(data: value, encoding: .utf8) != nil
++        else { throw CocoaError(.fileReadCorruptFile) }
++        bytes = value
++    }
++    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
++        FileWrapper(regularFileWithContents: bytes)
++    }
++
++    static func importSelected(_ url: URL) throws -> String {
++        // The system picker (never the model) selects a single document.
++        guard url.isFileURL, url.startAccessingSecurityScopedResource()
++        else { throw CocoaError(.fileReadNoPermission) }
++        defer { url.stopAccessingSecurityScopedResource() }
++        var coordinatedError: NSError?
++        var read: Result<String, Error>?
++        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatedError) { source in
++            read = Result {
++                let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
++                guard values.isRegularFile == true, values.isSymbolicLink != true,
++                      let size = values.fileSize, (1...limit).contains(size)
++                else { throw CocoaError(.fileReadCorruptFile) }
++                let fh = try FileHandle(forReadingFrom: source)
++                defer { try? fh.close() }
++                // Files may change or stream in short chunks. Never hold over limit + 1 bytes.
++                var data = Data()
++                while data.count <= limit {
++                    let next = try fh.read(upToCount: min(4096, limit + 1 - data.count))
++                    guard let next, !next.isEmpty else { break }
++                    data.append(next)
++                }
++                guard !data.isEmpty, data.count <= limit, let text = String(data: data, encoding: .utf8),
++                      !text.unicodeScalars.contains(where: { scalar in
++                          CharacterSet.controlCharacters.contains(scalar) &&
++                          ![9, 10, 13].contains(scalar.value)
++                      })
++                else { throw CocoaError(.fileReadCorruptFile) }
++                return text
++            }
++        }
++        if let coordinatedError { throw coordinatedError }
++        guard let read else { throw CocoaError(.fileReadUnknown) }
++        return try read.get()
++    }
++}
++
++struct OperatorTerminalFiles: View {
++    @State private var draft = ""
++    @State private var imported = ""
++    @State private var note: PlainTerminalNote?
++    @State private var exporting = false
++    @State private var importing = false
++    @State private var status = ""
++    @State private var readTask: Task<Void, Never>?
++    private let listing = URL(string: "https://apps.apple.com/us/app/ish-shell/id1436902243")!
++
++    var body: some View {
++        Form {
++            Section("Your separate shell") {
++                Text("Open iSH yourself from your Home Screen or App Switcher. It has its own filesystem. This panel exchanges only the text files you explicitly choose. It never runs a command.")
++                Link("iSH on the App Store", destination: listing)
++            }
++            Section("Send a plain-text note") {
++                TextField("Type a note to export", text: $draft, axis: .vertical)
++                    .textInputAutocapitalization(.never).autocorrectionDisabled()
++                    .accessibilityIdentifier("terminal-note-draft")
++                Button("Save note to Files") {
++                    do { note = try PlainTerminalNote(text: draft); exporting = true }
++                    catch { status = "Enter between 1 byte and 32 KiB of text." }
++                }.disabled(draft.isEmpty || draft.utf8.count > PlainTerminalNote.limit)
++                Text("Choose your iSH location in Files, or another folder you own. A copy is saved only after you confirm.")
++                    .font(.footnote)
++            }
++            Section("Read a terminal result") {
++                Button("Choose a text file") { importing = true }.disabled(readTask != nil)
++                    .accessibilityIdentifier("terminal-note-import")
++                if !imported.isEmpty {
++                    Text(verbatim: imported).font(.callout.monospaced()).textSelection(.enabled)
++                        .accessibilityIdentifier("terminal-imported-text")
++                    Button("Clear preview") { imported = ""; status = "" }
++                }
++                Text("Preview only. Text is not executed, sent to chat, or saved by OpenMind.")
++                    .font(.footnote)
++            }
++            if !status.isEmpty { Text(verbatim: status).accessibilityIdentifier("terminal-file-status") }
++        }
++        .navigationTitle("Terminal files")
++        .fileExporter(isPresented: $exporting, document: note, contentType: .plainText,
++                      defaultFilename: "OpenMind-note") { result in
++            note = nil
++            switch result {
++            case .success: status = "Saved the note to the location you chose."
++            case .failure(let error): status = Self.isCancel(error) ? "" : "Could not save that note."
++            }
++        }
++        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
++            switch result {
++            case .failure(let error):
++                status = Self.isCancel(error) ? "" : "Could not open the selected file."
++            case .success(let url):
++                imported = ""; status = "Reading selected file…"
++                readTask = Task { @MainActor in
++                    let result = await Task.detached { Result { try PlainTerminalNote.importSelected(url) } }.value
++                    guard !Task.isCancelled else { return }
++                    readTask = nil
++                    switch result {
++                    case .success(let text): imported = text; status = "Local preview. Nothing sent to chat."
++                    case .failure: status = "Choose a readable, nonempty UTF-8 text file up to 32 KiB."
++                    }
++                }
++            }
++        }
++        .onDisappear { readTask?.cancel(); readTask = nil }
++    }
++
++    private static func isCancel(_ error: Error) -> Bool {
++        let e = error as NSError
++        return e.domain == NSCocoaErrorDomain && e.code == NSUserCancelledError
++    }
++}
+diff --git a/clean-ios/OPERATOR-TERMINAL.md b/clean-ios/OPERATOR-TERMINAL.md
+new file mode 100644
+index 0000000..0ff5e02
+--- /dev/null
++++ b/clean-ios/OPERATOR-TERMINAL.md
+@@ -0,0 +1,21 @@
++# Apple operator terminal interoperability (follow-on beta)
++
++**Status:** optional external iSH integration candidate, **not** an embedded PTY, an Apple version of Termux, or a replacement for the bundled on-device Harness. Simulator/device acceptance is outstanding. No app-group sharing, shared Keychain, privileged guest shell, private URL schemes, SSH, command tool, or model access. The shell is operated in the independently installed [official iSH Shell](https://ish.app). Native OMH Settings → On-device Harness → Terminal files exports a manually typed plain-text note or previews one explicitly picked text file (max 32 KiB). The iSH Files provider makes its own guest filesystem a location in Apple's document picker. It only need be enabled if the operator wishes to exchange data. A store link, picker opening or matching syntax is **not** proof the shell works.
++
++## Real operator acceptance
++
++Use two disposable Apple-Silicon simulators, one iPhone and one iPad; never run this on a personal device or existing workspace. Prerequisites are the pinned embedded app's guest libraries and rootfs, macOS 26 Apple Silicon with Xcode 26.6 (17F113) and iPhoneSimulator 26.5, LLVM and LLD, Meson, Ninja, libarchive, XcodeGen. The workflow stops if its pinned Xcode or SDK is unavailable; there is no fallback runner or paid lane. The upstream [iSH source and build instructions](https://github.com/ish-app/ish/tree/35bf43d137364ebbbc155be7d1d7aa980b49333d) build an independent x86-Linux-guest simulator app, not the ARM64 Harness guest. Its App Store ID is 1436902243, bundle app.ish.iSH; the pinned roots tag g00712ff0a54b2839c5aa1a8ed758003ca65357dc contains SHA-256 776b16416894e5a8bec220b8d4726c46bb993289e8e48fdac54a519396e40a93 for appstore-apk.tar.gz. The helper checks the archive in the final product before installing. Both submodule commits are verified against the pinned iSH git tree. Preserve iSH's upstream GPL/license and LICENSE.IOS notices; neither its build product nor its source is redistributed inside the Harness app.
++
++Run from clean-ios on each simulator with DISPOSABLE_SIMULATOR_UDID, EXPECTED_XCODE_BUILD, EXPECTED_SIMULATOR_SDK and RUNNER_TEMP set by the approved runner. Use only an already-approved free Mac runner. Do not use the ordinary green primary CI or upload the fixture app as a release.
++
++    scripts/build-external-ish-fixture.sh
++    xcodegen generate --spec project-embedded.yml
++    xcodebuild -project OpenMindEmbedded.xcodeproj -scheme OpenMindOperatorTerminal -destination "id=$DISPOSABLE_SIMULATOR_UDID" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Terminal-$DISPOSABLE_SIMULATOR_UDID.xcresult" test
++
++Run on US-English simulators with software keyboard enabled. The clean system picker must expose the official iSH provider. The test may use the visible Files Browse → More → Edit → iSH switch; it fails if those controls do not expose the provider rather than bypassing the picker or copying a file into the test app. The separate test must pass **1/1 per size, with no skip**; if the location is unavailable the test is blocked rather than passed. It checks real Harness readiness, opens the native terminal files sheet, activates the real separate iSH app, types a fresh harmless arithmetic calculation through iSH's own keyboard, then switches back and selects that result through iSH's Files provider. It requires the calculated result, not merely echoed input or a rendered shell frame. It requires the same independently calculated value in the external shell and in the explicitly selected file; then it clears the preview. Note export is available but not covered by this test. Screenshots belong to this test on a clean simulator only. The test harness, not the OMH production app, drives the external app. See upstream [the still-open scheme request](https://github.com/ish-app/ish/issues/260); no official direct ish:// handoff is assumed.
++
++The pinned old fork's app/TerminalViewController.m offers an interactive PTY, but its Terminal.m is a WKWebView terminal renderer; the new embedded guest's mount/kernel is process-global and receives a private Harness launch token. Reattaching that terminal or exposing its stdio would cross the intended trust boundary. An **in-Harness** interactive terminal would require a separately isolated operator engine, workspace and native terminal renderer; this candidate does not provide that.
++
++## Isolated CI
++
++The optional workflow is `apple-operator-terminal-proof.yml` on the existing approved `test/ios-native-chat` branch. Only pushes changing its unique workflow file or `operator-terminal/**` can start it. It builds the follow-on app from the immutable delivered iPad wrapper `16262178f3814e85e7df02faa5f0962c38386dee` plus exactly this overlay, builds the genuine separate iSH fixture from official source, and runs an independent one-test gate on iPhone and iPad. No packages are exported, signed for devices, deployed, or released. Green proves only external iSH and the explicit import path on the tested simulators; it neither proves manual hardware use nor satisfies an in-Harness terminal requirement.
+diff --git a/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
+new file mode 100644
+index 0000000..3231319
+--- /dev/null
++++ b/clean-ios/OperatorTerminalUITests/ExternalTerminalTests.swift
+@@ -0,0 +1,90 @@
++import XCTest
++
++// Disposable simulators only. The test runner types through the genuine iSH UI,
++// while the OMH production app can neither discover it nor send commands to it.
++@MainActor
++final class ExternalTerminalTests: XCTestCase {
++    private func select(_ label: String, in app: XCUIApplication, p: TimeInterval = 3) -> Bool {
++        let results = app.descendants(matching: .any)
++            .matching(NSPredicate(format: "label ==[c] %@", label))
++        guard results.firstMatch.waitForExistence(timeout: p),
++              let target = results.allElementsBoundByIndex.first(where: { $0.isHittable })
++        else { return false }
++        target.tap()
++        return true
++    }
++
++    private func openIshFilesLocation(in app: XCUIApplication) -> Bool {
++        if select("iSH", in: app) { return true }
++        _ = select("Browse", in: app)
++        if select("iSH", in: app) { return true }
++        _ = select("Browse", in: app)
++        if select("iSH", in: app) { return true }
++        // On a fresh simulator the system may hide third-party file locations
++        // until the user enables one. Exercise ordinary Files UI only.
++        guard select("More", in: app) || select("More Options", in: app),
++              select("Edit", in: app)
++        else { return false }
++        let toggle = app.switches.matching(NSPredicate(format: "label ==[c] %@", "iSH")).firstMatch
++        guard toggle.waitForExistence(timeout: 10), toggle.isHittable else { return false }
++        if let value = toggle.value as? String, value == "0" { toggle.tap() }
++        guard (toggle.value as? String) == "1", select("Done", in: app) else { return false }
++        return select("iSH", in: app, p: 15)
++    }
++
++    func testRealIshKeyboardAndExplicitFilesImport() {
++        continueAfterFailure = false
++        executionTimeAllowance = 8 * 60
++        let harness = XCUIApplication()
++        harness.launch()
++        XCTAssertTrue(harness.textViews["native-chat-composer"].waitForExistence(timeout: 200))
++        let settings = harness.buttons["native-chat-connection"]
++        if !settings.isHittable { harness.buttons["native-chat-navigation"].tap() }
++        settings.tap()
++        let files = harness.buttons["operator-terminal-files"]
++        XCTAssertTrue(files.waitForExistence(timeout: 10))
++        files.tap()
++        XCTAssertTrue(harness.navigationBars["Terminal files"].waitForExistence(timeout: 10))
++        XCTAssertFalse(harness.staticTexts["terminal-imported-text"].exists)
++
++        let shell = XCUIApplication(bundleIdentifier: "app.ish.iSH")
++        shell.activate()
++        XCTAssertTrue(shell.wait(for: .runningForeground, timeout: 15))
++        let terminal = shell.webViews.firstMatch
++        let prompt = NSPredicate(format: "label MATCHES %@", "(?s).*[:~]#\\s*$")
++        XCTAssertTrue(terminal.staticTexts.matching(prompt).firstMatch.waitForExistence(timeout: 60),
++                      "Stock iSH did not reach the real shell prompt")
++        let stem = "omh-terminal-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
++        let a = Int.random(in: 60...150), b = Int.random(in: 151...240)
++        let expected = "omh-" + String(a + b)
++        let command = "printf 'omh-%d' $((\(a)+\(b))) > /\(stem).txt; cat /\(stem).txt; echo"
++        XCTAssertFalse(command.contains(expected), "A typed answer would invalidate the test")
++        shell.typeText(command + "\n")
++        let evaluated = terminal.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", expected))
++        XCTAssertTrue(evaluated.firstMatch.waitForExistence(timeout: 20), "Real shell did not evaluate the sum")
++        let shellShot = XCTAttachment(screenshot: shell.screenshot())
++        shellShot.name = "Separate-iSH-operator-session"; shellShot.lifetime = .keepAlways
++        add(shellShot)
++
++        harness.activate()
++        XCTAssertTrue(harness.wait(for: .runningForeground, timeout: 10))
++        harness.buttons["terminal-note-import"].tap()
++        let marker = harness.descendants(matching: .any)
++            .matching(NSPredicate(format: "label BEGINSWITH %@", stem)).firstMatch
++        if !marker.waitForExistence(timeout: 2) {
++            XCTAssertTrue(openIshFilesLocation(in: harness),
++                          "Official iSH File Provider not visible through the system picker")
++            if !marker.waitForExistence(timeout: 4) { _ = select("default", in: harness) }
++        }
++        XCTAssertTrue(marker.waitForExistence(timeout: 20), "Fresh shell-created file not visible in iSH's Files provider")
++        marker.tap()
++        let value = harness.staticTexts["terminal-imported-text"]
++        XCTAssertTrue(value.waitForExistence(timeout: 20))
++        XCTAssertEqual(value.label, expected)
++        let proof = XCTAttachment(screenshot: harness.screenshot())
++        proof.name = "Operator-selected-iSH-file-preview"; proof.lifetime = .keepAlways
++        add(proof)
++        harness.buttons["Clear preview"].tap()
++        XCTAssertFalse(value.exists)
++    }
++}
+diff --git a/clean-ios/project-embedded.yml b/clean-ios/project-embedded.yml
+index b68beb4..7193af6 100644
+--- a/clean-ios/project-embedded.yml
++++ b/clean-ios/project-embedded.yml
+@@ -72,6 +72,18 @@ targets:
+         PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.embedded.uitests
+         ARCHS: arm64
+         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64 i386
++  OperatorTerminalUITests:
++    type: bundle.ui-testing
++    platform: iOS
++    sources: [OperatorTerminalUITests]
++    dependencies:
++      - target: OpenMindEmbedded
++    settings:
++      base:
++        GENERATE_INFOPLIST_FILE: YES
++        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.embedded.terminaluitests
++        ARCHS: arm64
++        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64 i386
+ schemes:
+   OpenMindEmbedded:
+     build:
+@@ -80,3 +92,11 @@ schemes:
+         OpenMindEmbeddedUITests: [test]
+     test:
+       targets: [OpenMindEmbeddedUITests]
++
++  OpenMindOperatorTerminal:
++    build:
++      targets:
++        OpenMindEmbedded: all
++        OperatorTerminalUITests: [test]
++    test:
++      targets: [OperatorTerminalUITests]
+diff --git a/clean-ios/scripts/build-external-ish-fixture.sh b/clean-ios/scripts/build-external-ish-fixture.sh
+new file mode 100755
+index 0000000..8d2a222
+--- /dev/null
++++ b/clean-ios/scripts/build-external-ish-fixture.sh
+@@ -0,0 +1,65 @@
++#!/usr/bin/env bash
++# Simulator test fixture only; never sign with an owner's identity or put iSH inside the OMH IPA.
++set -euo pipefail
++[[ "$(uname -s)/$(uname -m)" == Darwin/arm64 ]] || { echo 'Requires an Apple Silicon macOS host with Xcode.'; exit 2; }
++: "${DISPOSABLE_SIMULATOR_UDID:?Select one clean, booted iPhone OR iPad simulator}"
++: "${RUNNER_TEMP:?Set to a disposable directory}"
++[[ "$DISPOSABLE_SIMULATOR_UDID" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]
++for tool in git xcodebuild xcrun python3 meson ninja brew codesign; do command -v "$tool" >/dev/null; done
++# Require the caller to pin the exact Xcode build, rather than silently switching toolchains.
++: "${EXPECTED_XCODE_BUILD:?Set to the exact Xcode build identifier from the approved macOS simulator image}"
++test "$(xcodebuild -version | awk '/Build version/{print $3}')" = "$EXPECTED_XCODE_BUILD"
++[[ -x "$(brew --prefix llvm)/bin/clang" ]] && [[ -x "$(brew --prefix lld)/bin/ld.lld" ]]
++export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
++sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
++: "${EXPECTED_SIMULATOR_SDK:?Set to the exact approved iPhoneSimulator SDK version}"
++test "$sdk" = "$EXPECTED_SIMULATOR_SDK"
++xcrun simctl bootstatus "$DISPOSABLE_SIMULATOR_UDID" -b
++if xcrun simctl get_app_container "$DISPOSABLE_SIMULATOR_UDID" app.ish.iSH app >/dev/null 2>&1; then
++  echo 'Refusing to replace a pre-existing external shell. Use a newly created test simulator.'; exit 1
++fi
++work="$(mktemp -d "$RUNNER_TEMP/omh-external-ish-XXXXXX")"
++pin=35bf43d137364ebbbc155be7d1d7aa980b49333d
++git init -q "$work/ish"
++git -C "$work/ish" remote add origin https://github.com/ish-app/ish.git
++git -C "$work/ish" fetch -q --depth 1 origin "$pin"
++git -C "$work/ish" checkout -q --detach FETCH_HEAD
++test "$(git -C "$work/ish" rev-parse HEAD)" = "$pin"
++git -C "$work/ish" -c protocol.file.allow=never submodule update --init --depth=1 -- deps/libapps deps/libarchive
++for row in 'deps/libapps b8cacae35e5b11d64bb736a053921c16ca7faf9e' 'deps/libarchive fc6563f5130d8a7ee1fc27c0e55baef35119f26c'; do
++    read -r sub sha <<< "$row"
++    test "$(git -C "$work/ish/$sub" rev-parse HEAD)" = "$sha"
++    test "$(git -C "$work/ish" rev-parse "HEAD:$sub")" = "$sha"
++done
++xcodebuild -version; printf 'Simulator SDK: %s\n' "$sdk"
++meson --version; ninja --version; clang --version; git --version
++# iSH uses its own application ID and private app group. No OMH container/keychain
++# entitlements, fixture data, bridge URL, launch token or LaunchServices hook is provided.
++xcodebuild -project "$work/ish/iSH.xcodeproj" -scheme iSH -configuration Release \
++  -arch arm64 -sdk iphonesimulator -destination "id=$DISPOSABLE_SIMULATOR_UDID" \
++  -derivedDataPath "$work/DerivedData" CODE_SIGN_IDENTITY=- \
++  CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
++app="$work/DerivedData/Build/Products/Release-iphonesimulator/iSH.app"
++[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" == app.ish.iSH ]]
++extension=
++for candidate in "$app"/PlugIns/*.appex; do
++  [[ -d "$candidate" ]] || continue
++  if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$candidate/Info.plist")" == app.ish.iSH.FileProvider ]]; then
++    [[ -z "$extension" ]]
++    extension="$candidate"
++  fi
++done
++[[ -n "$extension" ]]
++test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionFileProviderDocumentGroup' "$extension/Info.plist")" = group.app.ish.iSH
++codesign --verify --strict --deep "$app"
++for bundle in "$app" "$extension"; do
++  exec_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")
++  test "$(xcrun lipo -archs "$bundle/$exec_name")" = arm64
++  xcrun vtool -show-build "$bundle/$exec_name" | grep -E 'platform IOSSIMULATOR[[:space:]]*$'
++  xcrun otool -l "$bundle/$exec_name" | grep -E 'sectname __entitlements[[:space:]]*$'
++  [[ ! -e "$bundle/embedded.mobileprovision" ]]
++done
++printf '%s  %s\n' '776b16416894e5a8bec220b8d4726c46bb993289e8e48fdac54a519396e40a93' "$app/root.tar.gz" | shasum -a 256 -c -
++xcrun simctl install "$DISPOSABLE_SIMULATOR_UDID" "$app"
++xcrun simctl get_app_container "$DISPOSABLE_SIMULATOR_UDID" app.ish.iSH app >/dev/null
++printf 'INSTALLED independent simulator iSH fixture. Not an interactive pass. Derived data: %s\n' "$work"

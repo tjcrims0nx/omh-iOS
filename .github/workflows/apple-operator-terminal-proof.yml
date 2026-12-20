@@ -1,0 +1,134 @@
+name: Optional external iSH proof on iPhone and iPad
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - .github/workflows/apple-operator-terminal-proof.yml
+      - operator-terminal/**
+permissions:
+  contents: read
+concurrency:
+  group: operator-terminal-proof-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  EXPECTED_XCODE_BUILD: '17F113'
+  EXPECTED_SIMULATOR_SDK: '26.5'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+jobs:
+  proof:
+    name: ${{ matrix.device }} external iSH keyboard and Files
+    if: github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
+    runs-on: macos-26
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select and record exact Apple toolchain and app tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)/$(uname -m)" = Darwin/arm64
+          test -d "$DEVELOPER_DIR"
+          test "$(xcodebuild -version | awk '/Build version/{print $3}')" = "$EXPECTED_XCODE_BUILD"
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = "$EXPECTED_SIMULATOR_SDK"
+          mkdir -p "$RUNNER_TEMP/terminal-evidence"
+          xcodebuild -version > "$RUNNER_TEMP/terminal-evidence/toolchain.txt"
+          xcrun --sdk iphonesimulator --show-sdk-build-version >> "$RUNNER_TEMP/terminal-evidence/toolchain.txt"
+          sw_vers >> "$RUNNER_TEMP/terminal-evidence/toolchain.txt"
+          printf 'Runner %s %s\nWorkflow %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$GITHUB_SHA" >> "$RUNNER_TEMP/terminal-evidence/toolchain.txt"
+          # Use data-only provenance values, never evaluate contents as shell code.
+          for k in CANDIDATE_TREE CANDIDATE_CLEAN_TREE TERMINAL_OVERLAY_SHA256; do
+            v=$(awk -F= -v k="$k" '$1==k{print $2}' operator-terminal/pins.env)
+            [[ "$v" =~ ^[0-9a-f]+$ ]]
+            if [[ "$k" == TERMINAL_OVERLAY_SHA256 ]]; then test "${#v}" = 64; else test "${#v}" = 40; fi
+            export "$k=$v"
+            printf '%s=%s\n' "$k" "$v" >> "$GITHUB_ENV"
+          done
+          bash operator-terminal/materialize.sh | tee "$RUNNER_TEMP/terminal-evidence/source.txt"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: tjcrims0nx/openmind-harness
+          ref: 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build the pinned on-device Harness guest and simulator app dependencies
+        shell: bash
+        working-directory: ${{ runner.temp }}/OpenMindOperatorTerminalSource
+        env:
+          HARNESS_DIR: ${{ github.workspace }}/harness
+        run: |
+          set -euo pipefail
+          brew install llvm lld meson ninja libarchive xcodegen
+          export PATH="$(brew --prefix lld)/bin:$PATH"
+          node --version | tee -a "$RUNNER_TEMP/terminal-evidence/toolchain.txt"
+          brew list --versions llvm lld meson ninja libarchive xcodegen | tee -a "$RUNNER_TEMP/terminal-evidence/toolchain.txt"
+          make emulator
+          bash clean-ios/scripts/build-local-runtime.sh
+          test "$(shasum -a 256 build/omh-mobile-root.tar.gz | cut -d ' ' -f1)" = "$(tr -d '[:space:]' < build/omh-mobile-root.tar.gz.sha256)"
+          test "$(git write-tree)" = "$CANDIDATE_TREE"
+          shasum -a 256 build/omh-mobile-root.tar.gz | tee -a "$RUNNER_TEMP/terminal-evidence/source.txt"
+          bash clean-ios/scripts/build-embedded-ios-libraries.sh iphonesimulator
+          cd clean-ios
+          xcodegen generate --spec project-embedded.yml
+      - name: Create isolated simulator and install only official external iSH fixture
+        shell: bash
+        env:
+          DEVICE_FAMILY: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/terminal-devices.json"
+          chooser=$(python3 operator-terminal/create-device.py "$DEVICE_FAMILY" "$EXPECTED_SIMULATOR_SDK" < "$RUNNER_TEMP/terminal-devices.json")
+          read -r type runtime <<< "$chooser"
+          sim=$(xcrun simctl create "OMH optional terminal $DEVICE_FAMILY" "$type" "$runtime")
+          [[ "$sim" =~ ^[A-Fa-f0-9-]{36}$ ]]
+          echo "DISPOSABLE_SIMULATOR_UDID=$sim" >> "$GITHUB_ENV"
+          printf '%s %s %s\n' "$type" "$runtime" "$sim" >> "$RUNNER_TEMP/terminal-evidence/toolchain.txt"
+          export DISPOSABLE_SIMULATOR_UDID="$sim"
+          xcrun simctl boot "$sim"
+          xcrun simctl bootstatus "$sim" -b
+          # Disposable XCTest device only; make picker labels and keyboard deterministic.
+          xcrun simctl spawn "$sim" defaults write NSGlobalDomain AppleLanguages -array en-US
+          xcrun simctl spawn "$sim" defaults write NSGlobalDomain AppleLocale en_US
+          xcrun simctl spawn "$sim" defaults write com.apple.Preferences KeyboardAutocorrection -bool false
+          bash "$RUNNER_TEMP/OpenMindOperatorTerminalSource/clean-ios/scripts/build-external-ish-fixture.sh" 2>&1 | tee "$RUNNER_TEMP/terminal-evidence/official-ish-build.log"
+      - name: Test real user-operated shell and explicit Files import
+        shell: bash
+        working-directory: ${{ runner.temp }}/OpenMindOperatorTerminalSource/clean-ios
+        run: |
+          set -euo pipefail
+          test "$(git write-tree)" = "$CANDIDATE_TREE"
+          result="$RUNNER_TEMP/ExternalOperatorTerminal.xcresult"
+          xcodebuild -project OpenMindEmbedded.xcodeproj -scheme OpenMindOperatorTerminal \
+            -destination "platform=iOS Simulator,id=$DISPOSABLE_SIMULATOR_UDID" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
+            -only-testing:OperatorTerminalUITests/ExternalTerminalTests/testRealIshKeyboardAndExplicitFilesImport \
+            -resultBundlePath "$result" CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- test \
+            2>&1 | tee "$RUNNER_TEMP/terminal-evidence/test.log"
+          xcrun xcresulttool get test-results tests --path "$result" > "$RUNNER_TEMP/terminal-evidence/test-results.json"
+          xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/terminal-attachments"
+          python3 "$GITHUB_WORKSPACE/operator-terminal/verify-results.py" "$RUNNER_TEMP/terminal-evidence/test-results.json" \
+            "$RUNNER_TEMP/terminal-attachments" "$RUNNER_TEMP/terminal-evidence" | tee "$RUNNER_TEMP/terminal-evidence/verdict.txt"
+      - name: Upload sanitized test inputs and UI evidence, not app binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: optional-external-terminal-${{ matrix.device }}
+          path: ${{ runner.temp }}/terminal-evidence/
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Dispose the new simulator
+        if: always() && env.DISPOSABLE_SIMULATOR_UDID != ''
+        shell: bash
+        run: |
+          xcrun simctl shutdown "$DISPOSABLE_SIMULATOR_UDID" || true
+          xcrun simctl delete "$DISPOSABLE_SIMULATOR_UDID"
