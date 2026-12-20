@@ -1,4 +1,4 @@
-name: Package exact simulator-verified embedded Harness IPA
+name: Package managed embedded Harness as unsigned universal IPA
 on:
   push:
     branches: [test/ios-native-chat]
@@ -16,7 +16,7 @@ jobs:
     name: Verify both exact simulator jobs and sealed evidence
     if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       receipt: ${{ steps.seal.outputs.digest }}
       source: ${{ steps.pins.outputs.source }}
@@ -43,8 +43,11 @@ jobs:
           set -euo pipefail
           test "$(git -C accepted rev-parse HEAD)" = "${{ steps.pins.outputs.source }}"
           (cd accepted/embedded-ios/native-expanded && sha256sum -c PROOF-SOURCES-SHA256)
+          python3 -I archive-ios-expanded/managed_source.py archive-ios-expanded/candidate.json \
+            "$GITHUB_WORKSPACE" "$RUNNER_TEMP/manage-source-replay" "$RUNNER_TEMP/MANAGED-SOURCE.json"
           python3 -I archive-ios-expanded/acceptance.py archive-ios-expanded/candidate.json \
-            accepted/embedded-ios/native-expanded "$RUNNER_TEMP/ACCEPTANCE.json"
+            accepted/embedded-ios/native-expanded "$RUNNER_TEMP/ACCEPTANCE.json" \
+            --managed-receipt "$RUNNER_TEMP/MANAGED-SOURCE.json"
       - id: seal
         run: |
           set -euo pipefail
@@ -101,6 +104,7 @@ jobs:
           git -C "$work" apply --index --unidiff-zero "$patch"
           test "$(git -C "$work" write-tree)" = "$EMBEDDED_APP_TREE"
           test "$(git -C "$work" rev-parse "$EMBEDDED_APP_TREE:clean-ios")" = "$EMBEDDED_CLEAN_TREE"
+          test "$(git -C "$work" rev-parse "$EMBEDDED_APP_TREE:ish-arm64")" = "$EMBEDDED_ENGINE_TREE"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: embedded-ios-guest
@@ -136,15 +140,17 @@ jobs:
           (cd "$out" && shasum -a 256 -c SHA256SUMS)
           mv "$out/ACCEPTANCE-RUN.txt" "$out/ARCHIVE-RUN.txt"
           printf '%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$SIM_RUN" > "$out/ACCEPTANCE-RUN.txt"
+          printf '%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RETAINED_RUN" > "$out/RETAINED-RUN.txt"
+          printf '%s\n' "$EMBEDDED_ENGINE_TREE" > "$out/HOST-ENGINE-TREE.txt"
           cp "$RUNNER_TEMP/gate/ACCEPTANCE.json" "$RUNNER_TEMP/gate/GUEST-VERIFIED.json" "$out/"
           cp build/omh-mobile-root.tar.gz.proof "$out/GUEST-PROOF.txt"
           cp build/embedded-runtime-source.sha256 "$out/GUEST-RUNTIME-SHA256"
           cp "$GITHUB_WORKSPACE/archive-ios-expanded/candidate.json" "$out/CANDIDATE.json"
-          printf '%s\n' 'Unsigned ARM64 device IPA for iPhone and iPad. The source and embedded Harness guest passed 22 tests on each simulator. This device archive was inspected, not installed on physical hardware. A matching signature and provisioning are needed for physical installation. No interactive in-app shell or external iSH acceptance is claimed.' > "$out/README.txt"
+          printf '%s\n' 'Unsigned ARM64 device IPA for iPhone and iPad. Exact source passed 22/22 per simulator, including 215 seconds genuinely idle, successful authenticated read and explicit stop, and the iPad largest-text audit. A separate 2/2 per simulator verifies retained built-in workspace receipts, without replay. The unchanged guest image and newest host engine are pinned separately. This device file was inspected, not installed. Signing and matching provisioning are needed for physical installation. Separate chat-archive and terminal prototypes are not included.' > "$out/README.txt"
           (cd "$out" && shasum -a 256 *.ipa *.txt *.json GUEST-ROOTFS-SHA256 GUEST-RUNTIME-SHA256 SOURCE-OVERLAY-SHA256 > PROVENANCE-SHA256SUMS && shasum -a 256 -c PROVENANCE-SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: OpenMind-Expanded-Embedded-unsigned-device-IPA
+          name: OpenMind-Managed-Embedded-unsigned-device-IPA
           path: ${{ runner.temp }}/expanded-device/
           if-no-files-found: error
           retention-days: 5

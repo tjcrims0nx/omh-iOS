@@ -14,7 +14,12 @@ def identifiers(p, environment=False,receipt=None):
     g=p["guest"]
     if not environment:
         return {"source":hexval(p["workflow_commit"],40),"guest_run":number(g["run"]),"guest_id":number(g["artifact_id"])}
-    return {"EMBEDDED_BASE_SHA":hexval(p["base"],40),"EMBEDDED_APP_TREE":hexval(p["app_tree"],40),"EMBEDDED_CLEAN_TREE":hexval(p["clean_tree"],40),"EMBEDDED_OVERLAY_SHA256":hexval(p["overlay_sha256"],64),"EMBEDDED_GUEST_SHA256":hexval(g["sha256"],64),"EMBEDDED_GUEST_SOURCE_TREE":hexval(g["source_tree"],40),"EMBEDDED_GUEST_WORKFLOW_SHA":hexval(g["workflow_commit"],40),"SIM_RUN":number(p["run"])}
+    values={"EMBEDDED_BASE_SHA":hexval(p["base"],40),"EMBEDDED_APP_TREE":hexval(p["app_tree"],40),"EMBEDDED_CLEAN_TREE":hexval(p["clean_tree"],40),"EMBEDDED_OVERLAY_SHA256":hexval(p["overlay_sha256"],64),"EMBEDDED_GUEST_SHA256":hexval(g["sha256"],64),"EMBEDDED_GUEST_SOURCE_TREE":hexval(g["source_tree"],40),"EMBEDDED_GUEST_WORKFLOW_SHA":hexval(g["workflow_commit"],40),"SIM_RUN":number(p["run"])}
+    if p.get("schema")==3:
+        values["EMBEDDED_ENGINE_TREE"]=hexval(p["engine_tree"],40)
+        values["RETAINED_RUN"]=number(p["retention"]["run"])
+    return values
+
 if __name__ == "__main__":
     ap=argparse.ArgumentParser()
     ap.add_argument("pins",type=Path)
