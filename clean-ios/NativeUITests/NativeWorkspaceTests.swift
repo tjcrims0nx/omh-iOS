@@ -20,12 +20,12 @@ final class NativeWorkspaceTests: XCTestCase {
             // Capture the visible screen and numerical geometry, not accessible
             // field contents (which could contain user-entered text).
             photo("Failure-at-" + String(line))
-            let frame = el.exists ? NSStringFromCGRect(el.frame) : "missing"
+            let frame = el.exists ? String(describing: el.frame) : "missing"
             let app = XCUIApplication()
             let modalCount = app.alerts.count
             let keyboard = app.keyboards.firstMatch
-            let keyboardFrame = keyboard.exists ? NSStringFromCGRect(keyboard.frame) : "absent"
-            XCTFail("Control is not tappable; frame=" + frame + ", screen=" + NSStringFromCGRect(app.frame)
+            let keyboardFrame = keyboard.exists ? String(describing: keyboard.frame) : "absent"
+            XCTFail("Control is not tappable; frame=" + frame + ", screen=" + String(describing: app.frame)
                     + ", keyboard=" + keyboardFrame + ", modalCount=" + String(modalCount), file: file, line: line)
             throw ActionFailure.notTappable
         }
