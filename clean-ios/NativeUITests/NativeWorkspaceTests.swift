@@ -102,12 +102,25 @@ final class NativeWorkspaceTests: XCTestCase {
         throw ActionFailure.fixtureFailed
     }
 
-    private func typeMotionPrompt(_ prompt: String, composer: XCUIElement, file: StaticString = #filePath,
-                                  line: UInt = #line) throws {
+    private func sendFixturePrompt(_ prompt: String, in app: XCUIApplication, composer: XCUIElement,
+                                   file: StaticString = #filePath, line: UInt = #line) throws {
         try type(composer, prompt)
-        guard (composer.value as? String) == prompt else {
-            photo("Motion-Draft-Failure-at-" + String(line))
-            XCTFail("The typed native composer does not match the expected motion prompt before Send", file: file, line: line)
+        let send = app.buttons["native-chat-send"]
+        guard send.isEnabled || send.wait(for: \.isEnabled, toEqual: true, timeout: 5) else {
+            photo("Send-Draft-Failure-at-" + String(line))
+            XCTFail("The real Send control stayed disabled after typing", file: file, line: line)
+            throw ActionFailure.incorrectDraft
+        }
+        try press(send, file: file, line: line)
+
+        // A focused TextEditor can expose a different XCUI value from its
+        // visible text. Verify the exact committed user bubble instead. Each
+        // independent TLS fixture also rejects any nonmatching request prompt.
+        let submitted = app.staticTexts.matching(NSPredicate(format: "label == %@", prompt)).firstMatch
+        guard submitted.waitForExistence(timeout: 8), !submitted.frame.isEmpty,
+              app.frame.intersects(submitted.frame) else {
+            photo("Submitted-Draft-Failure-at-" + String(line))
+            XCTFail("The exact typed prompt did not become a visible user message", file: file, line: line)
             throw ActionFailure.incorrectDraft
         }
     }
@@ -123,8 +136,7 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(app.buttons["Ollama (local)"])
         try await NativeOrbEvidence.check(app, id: "native-orb-silver", name: mode + "-idle", reduced: reduced, in: self)
 
-        try typeMotionPrompt("Motion proof " + mode, composer: composer)
-        try press(app.buttons["native-chat-send"])
+        try sendFixturePrompt("Motion proof " + mode, in: app, composer: composer)
         try await signalFixture(path + "-complete/waiting")
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-thinking"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["ORBIT"].exists)
@@ -144,8 +156,7 @@ final class NativeWorkspaceTests: XCTestCase {
         photo(mode + "-completed-reply")
 
         try discardChat(app)
-        try typeMotionPrompt("Stop proof " + mode, composer: composer)
-        try press(app.buttons["native-chat-send"])
+        try sendFixturePrompt("Stop proof " + mode, in: app, composer: composer)
         try await signalFixture(path + "-stop/waiting")
         try await signalFixture(path + "-stop/first")
         XCTAssertTrue(app.staticTexts["ORBIT"].waitForExistence(timeout: 8))
@@ -229,29 +240,37 @@ final class NativeWorkspaceTests: XCTestCase {
         app.launchArguments = ["-OMHNativeMotionEvidence", "-OMHNativeReduceMotionEvidence"]
         app.launch()
         try await checkStream(app, reduced: true)
-        try type(composer, "Native card proof")
-        try press(app.buttons["native-chat-send"])
+        try sendFixturePrompt("Native card proof", in: app, composer: composer)
         let previewHeading = app.descendants(matching: .any)
             .matching(identifier: "native-chat-openui-preview-heading").firstMatch
-        let card = app.descendants(matching: .any)["native-chat-openui-card"]
+        let settledHeading = app.descendants(matching: .any)
+            .matching(identifier: "native-chat-openui-settled-heading").firstMatch
         let table = app.descendants(matching: .any)["native-chat-openui-table"]
+        let receiving = app.descendants(matching: .any)["native-chat-streaming"]
+        let completed = app.descendants(matching: .any)["native-chat-reply-complete"]
         XCTAssertTrue(previewHeading.waitForExistence(timeout: 15),
                       "A genuine native OpenUI heading must render before the fixture releases the held stream")
         XCTAssertEqual(previewHeading.label, "Progress")
         XCTAssertFalse(previewHeading.frame.isEmpty, "The actual heading must be on screen before release")
         XCTAssertTrue(previewHeading.frame.intersects(app.frame))
-        XCTAssertTrue(app.descendants(matching: .any)["native-chat-streaming"].exists)
+        XCTAssertTrue(receiving.exists)
         XCTAssertTrue(app.buttons["native-chat-stop"].exists)
-        XCTAssertFalse(card.exists)
+        XCTAssertFalse(completed.exists)
+        XCTAssertFalse(settledHeading.exists)
         XCTAssertFalse(table.exists)
         XCTAssertFalse(app.staticTexts["Build"].exists)
         XCTAssertFalse(app.webViews.firstMatch.exists)
         photo("12-held-native-openui-preview")
         try await signalFixture("/__native/card/finish")
-        XCTAssertTrue(card.waitForExistence(timeout: 15))
+        XCTAssertTrue(completed.waitForExistence(timeout: 15), "The real held reply must complete after the fixture releases it")
+        XCTAssertTrue(settledHeading.waitForExistence(timeout: 8), "The native settled heading must be visible")
+        XCTAssertEqual(settledHeading.label, "Progress")
+        XCTAssertFalse(settledHeading.frame.isEmpty)
+        XCTAssertTrue(settledHeading.frame.intersects(app.frame))
         XCTAssertTrue(table.waitForExistence(timeout: 15), "The completed canonical table must render as native content")
         XCTAssertTrue(previewHeading.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Progress"].exists)
+        XCTAssertFalse(receiving.exists)
+        XCTAssertFalse(app.buttons["native-chat-stop"].exists)
         XCTAssertTrue(table.staticTexts["Task"].exists)
         XCTAssertTrue(table.staticTexts["Build"].exists)
         XCTAssertFalse(app.webViews.firstMatch.exists)
@@ -268,9 +287,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])
         try press(app.buttons["Custom API"])
-        try type(composer, "Verify the custom API")
-        XCTAssertEqual(composer.value as? String, "Verify the custom API")
-        try press(app.buttons["native-chat-send"])
+        try sendFixturePrompt("Verify the custom API", in: app, composer: composer)
         XCTAssertTrue(app.buttons["native-chat-stop"].waitForExistence(timeout: 8))
         photo("05-waiting-for-model")
         try await signalFixture()

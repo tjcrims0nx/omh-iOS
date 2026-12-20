@@ -84,10 +84,12 @@ struct NativeChatMessageBody: View, Equatable {
                         let heading = Text(verbatim: line.text)
                             .font(.headline)
                             .accessibilityAddTraits(.isHeader)
-                        if isPreview && index == 0 {
-                            // This is the actual visible heading, not a proxy
-                            // marker. A held card may contain just this node.
-                            heading.accessibilityIdentifier("native-chat-openui-preview-heading")
+                        if index == 0 {
+                            // Label the visible heading itself in either phase.
+                            // A card layout wrapper may be flattened by AX.
+                            heading.accessibilityIdentifier(isPreview
+                                ? "native-chat-openui-preview-heading"
+                                : "native-chat-openui-settled-heading")
                         } else {
                             heading
                         }
