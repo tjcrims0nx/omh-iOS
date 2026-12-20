@@ -1,0 +1,35 @@
+name: Same-Mac Linux feasibility (no transfer or release)
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths: ['embedded-ios/operator-mac-capacity/**', '.github/workflows/operator-mac-capacity.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.event.repository.private == false && github.ref == 'refs/heads/test/ios-native-chat'
+    name: Bounded free Mac, ARM Linux software emulation and C compilation
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify checked-in code and capacity-only probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cd embedded-ios/operator-mac-capacity
+          shasum -a 256 -c SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+          patch="$PWD/embedded-ios/operator-apple-proof/changes.patch"
+          [[ "$(shasum -a 256 "$patch" | cut -d' ' -f1)" = 7add7bd6493acb25de1b7888a7c085c61af5854207391b9b71aaba73f63f778a ]]
+          mkdir "$RUNNER_TEMP/operator-core"; cd "$RUNNER_TEMP/operator-core"; git init -q
+          git apply --include='clean-ios/Embedded/OperatorVM/*' "$patch"
+          cd clean-ios/Embedded/OperatorVM
+          shasum -a 256 -c "$GITHUB_WORKSPACE/embedded-ios/operator-mac-capacity/CORE-SHA256"
+      - name: Boot digest-pinned Ubuntu on this Mac, compile exact emulator C, print capacity only
+        shell: bash
+        run: |
+          bash embedded-ios/operator-mac-capacity/check.sh "$RUNNER_TEMP/operator-core/clean-ios/Embedded/OperatorVM"
