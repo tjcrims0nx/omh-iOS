@@ -1,0 +1,49 @@
+{
+  "candidate": "7cd8d4ec8cb0c6267f6d608b20f0689a274faf70",
+  "files": {
+    "src/App/OperatorLinuxConsole.swift": {
+      "git_blob": "dbc932db0eb359940c01cbda09d909f129beca76",
+      "sha256": "ee7102d2a9aecbe2eed291d1df7bb543a75538e12db19430f4a0356cb3770aa1"
+    },
+    "src/App/TernTerminalSurface.swift": {
+      "git_blob": "be99b44a10029ea317914eb4aee83e3cffffad60",
+      "sha256": "e6010252b065c5d01bef018c16112948353cb9c58ce77d1979b20b8ae2e4ccef"
+    },
+    "src/Embedded/OperatorVM/MINIRV32-LICENSE.txt": {
+      "git_blob": "af087948ac8b67f2e023588452424f9ef5d9463b",
+      "sha256": "979f7a246f28f5b94c5122d5fb766c1add860c7cefcd04c64ddb5523294208dc"
+    },
+    "src/Embedded/OperatorVM/OMHOperatorVM.c": {
+      "git_blob": "d58b3ff3314d0e9f265dc8b6a0971485f51de241",
+      "sha256": "c2ab6c658c8d78365db6ad9025a79def1f9d0bff08cb5effeff9ac3aff973fbb"
+    },
+    "src/Embedded/OperatorVM/OMHOperatorVM.h": {
+      "git_blob": "f6947d4a16cdd732d34cf99ff33cb8b6bdbddc96",
+      "sha256": "e7d0f3573d069396c3bcd3d4115d526ac4a72e8170852e044fd3ca53e073131b"
+    },
+    "src/Embedded/OperatorVM/default64mbdtc.h": {
+      "git_blob": "c4054c47e708e01c486b6b7eda178477fb993ab6",
+      "sha256": "1ba7a0af834dfbd4e5c24260e33f05779feea897b8f963c84ac4c81a0ea03745"
+    },
+    "src/Embedded/OperatorVM/mini-rv32ima.h": {
+      "git_blob": "b66e989c660fd38e5612614d4a63f5da8bd807cb",
+      "sha256": "049b916d9ad628fbe9f67fd3401412c0100b0369efc93acdf81c0c0d51293dc1"
+    },
+    "src/Embedded/Tern-Terminal-NOTICE.txt": {
+      "git_blob": "2abb0e3b266c2dc2bceab8cbc602e693c485f34c",
+      "sha256": "0ecce91351d4123c05e8b47e156f905c37528dc0ac9de91753c707015fb1adb1"
+    },
+    "src/EmbeddedUITests/OperatorLinuxConsoleTests.swift": {
+      "git_blob": "5a19c7cf8a638c9645aef437cc4026ffdad031d8",
+      "sha256": "0bb8a49adbfa87ac501e6f9650628ac22b5d28db584c8cfa4add354f17f39332"
+    }
+  },
+  "pin_receipt": {
+    "image_sha256": "e9f7223e422609f8ffe2ff362cbecd8966f6465883483680743965585272e416",
+    "image_size": 4721952,
+    "job": 156300456883,
+    "run": 50650733136,
+    "sha256": "bde0c2dc8d367eeee3715058ce8ab92c2226d4e1857b68c48e5a91de1843b5db"
+  },
+  "tree": "c7eb48be3c219dca3f09b3ee8bc2e8535ada4b57"
+}

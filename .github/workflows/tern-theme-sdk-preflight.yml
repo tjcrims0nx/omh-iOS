@@ -1,0 +1,30 @@
+name: Tern theme Apple SDK preflight only
+on:
+  push:
+    branches: [test/ios-native-chat]
+    paths:
+      - .github/workflows/tern-theme-sdk-preflight.yml
+      - embedded-ios/operator-tern-sdk/**
+permissions:
+  contents: read
+concurrency:
+  group: omh-tern-sdk-only-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sdk-only:
+    if: github.event_name == 'push' && github.repository == 'tjcrims0nx/omh-iOS' && github.ref == 'refs/heads/test/ios-native-chat' && github.event.repository.private == false
+    name: Apple SDK syntax/type check only (no simulator run)
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify pinned source and type-check both conditional variants at iOS 16
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash embedded-ios/operator-tern-sdk/sdk-check.sh
