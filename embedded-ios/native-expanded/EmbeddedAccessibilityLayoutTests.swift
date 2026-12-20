@@ -1,0 +1,260 @@
+import UIKit
+import XCTest
+
+/// These scenarios exercise the production embedded app in a disposable
+/// simulator. They neither configure a model/bridge nor simulate a shell.
+@MainActor
+final class EmbeddedAccessibilityLayoutTests: XCTestCase {
+    private enum LayoutFailure: Error {
+        case missingControl, unusableControl, orientation, startup, incorrectDraft, unsupportedAudit
+    }
+
+    private func evidence(_ name: String) {
+        let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        capture.name = "Embedded-Layout-" + name
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        guard element.waitForExistence(timeout: 12),
+              element.isHittable || element.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
+            evidence("failure-control-" + String(line))
+            XCTFail("The expected real control cannot be tapped", file: file, line: line)
+            throw LayoutFailure.missingControl
+        }
+        element.tap()
+    }
+
+    private func visibleButton(_ name: String, in app: XCUIApplication,
+                               file: StaticString = #filePath, line: UInt = #line) throws {
+        // The embedded/local and optional/external Bridge use nested sheets.
+        // Only the active sheet's on-screen Done control may be activated.
+        let buttons = app.buttons.matching(identifier: name)
+        guard buttons.firstMatch.waitForExistence(timeout: 10) else {
+            XCTFail("The expected active sheet has no button", file: file, line: line)
+            throw LayoutFailure.missingControl
+        }
+        let hittable = buttons.allElementsBoundByIndex.filter { $0.isHittable }
+        guard hittable.count == 1, let action = hittable.first else {
+            evidence("failure-sheet-action-" + String(line))
+            XCTFail("Exactly one on-screen sheet button was expected", file: file, line: line)
+            throw LayoutFailure.unusableControl
+        }
+        try tap(action, file: file, line: line)
+    }
+
+    private func navigate(_ id: String, in app: XCUIApplication) throws {
+        let action = app.buttons[id]
+        if !action.isHittable {
+            try tap(app.buttons["native-chat-navigation"])
+        }
+        try tap(action)
+    }
+
+    private func requireOnScreen(_ element: XCUIElement, in app: XCUIApplication,
+                                 minimum: CGFloat = 1, file: StaticString = #filePath,
+                                 line: UInt = #line) throws {
+        let ready = element.waitForExistence(timeout: 12)
+        let frame = ready ? element.frame : .zero
+        let bounds = app.frame.insetBy(dx: -1, dy: -1)
+        guard ready, !frame.isEmpty, frame.width >= minimum, frame.height >= minimum,
+              bounds.contains(frame), element.isHittable else {
+            evidence("failure-geometry-" + String(line))
+            XCTFail("The control must be visible, tappable and within the app window", file: file, line: line)
+            throw LayoutFailure.unusableControl
+        }
+    }
+
+    private func requireDraft(_ expected: String, composer: XCUIElement,
+                              file: StaticString = #filePath, line: UInt = #line) throws {
+        // Compare the actual editable draft after the focus/geometry settles;
+        // never inject model state or copy matching text into the composer.
+        let exact = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected),
+                                               object: composer)
+        guard XCTWaiter.wait(for: [exact], timeout: 6) == .completed else {
+            evidence("failure-draft-" + String(line))
+            XCTFail("The real unsent draft did not survive the layout/navigation change", file: file, line: line)
+            throw LayoutFailure.incorrectDraft
+        }
+    }
+
+    private func rotate(to orientation: UIDeviceOrientation, app: XCUIApplication) async throws {
+        XCUIDevice.shared.orientation = orientation
+        let deadline = ProcessInfo.processInfo.systemUptime + 18
+        repeat {
+            let frame = app.frame
+            // The XCUIDevice setter alone is not proof that the app rotated.
+            if !frame.isEmpty && (orientation.isLandscape ? frame.width > frame.height : frame.height > frame.width) {
+                return
+            }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        evidence("failure-orientation")
+        XCTFail("The actual app window never reached the requested aspect ratio")
+        throw LayoutFailure.orientation
+    }
+
+    private func launch(_ app: XCUIApplication) throws -> XCUIElement {
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-runtimeAddress", "https://not-a-harness.invalid"]
+        app.launch()
+        let composer = app.textViews["native-chat-composer"]
+        guard composer.waitForExistence(timeout: 200) else {
+            evidence("failure-startup")
+            XCTFail("The production embedded composer never appeared")
+            throw LayoutFailure.startup
+        }
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.buttons["Connect runtime"].exists)
+        return composer
+    }
+
+    func testEmbeddedSettingsRotateAndStopWithoutExposingShell() async throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 12 * 60
+        let app = XCUIApplication()
+        let composer = try launch(app)
+        defer { XCUIDevice.shared.orientation = .portrait }
+        try await rotate(to: .portrait, app: app)
+        let newChat = app.buttons["native-chat-new"]
+        let fileControl = app.buttons["native-chat-attach"]
+        XCTAssertTrue(fileControl.waitForExistence(timeout: 8))
+        XCTAssertEqual(fileControl.label, "Add files")
+        XCTAssertFalse(fileControl.isEnabled, "No attachment-capable provider has been selected; the app must not offer file import")
+        try requireOnScreen(newChat, in: app, minimum: 43.5)
+        try requireOnScreen(composer, in: app)
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            try requireOnScreen(app.buttons["native-chat-navigation"], in: app, minimum: 43.5)
+        }
+        let draft = "Explain a concept"
+        try tap(app.buttons["native-chat-suggestion-explain"])
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        try requireDraft(draft, composer: composer)
+        evidence("01-portrait-draft")
+
+        // Rotate the real app with a draft. The title, editor and controls must
+        // remain usable; a screenshot or orientation enum alone is insufficient.
+        try await rotate(to: .landscapeLeft, app: app)
+        try requireOnScreen(newChat, in: app, minimum: 43.5)
+        try requireOnScreen(composer, in: app)
+        try requireDraft(draft, composer: composer)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            try requireOnScreen(app.buttons["native-chat-provider-settings"], in: app, minimum: 43.5)
+            XCTAssertFalse(app.buttons["native-chat-navigation"].exists, "Wide iPad must use its native sidebar, not an extra drawer")
+        }
+        evidence("02-landscape-draft")
+        try await rotate(to: .portrait, app: app)
+        try requireDraft(draft, composer: composer)
+
+        let drawer = app.buttons["native-chat-navigation"]
+        if drawer.exists {
+            try tap(drawer)
+            try tap(app.buttons["native-chat-sidebar-chat"])
+            XCTAssertTrue(app.buttons["native-chat-sidebar-chat"].waitForNonExistence(timeout: 8))
+            try requireDraft(draft, composer: composer)
+        } else {
+            try tap(app.buttons["native-chat-sidebar-chat"])
+            try requireDraft(draft, composer: composer)
+        }
+
+        try navigate("native-chat-provider-settings", in: app)
+        let providerSheet = app.navigationBars["Custom model provider"]
+        XCTAssertTrue(providerSheet.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["HTTPS chat completions URL"].exists)
+        XCTAssertTrue(app.textFields["Model ID"].exists)
+        XCTAssertTrue(app.secureTextFields["Bearer key"].exists)
+        try visibleButton("Cancel", in: app)
+        XCTAssertTrue(providerSheet.waitForNonExistence(timeout: 10))
+        try requireDraft(draft, composer: composer)
+
+        try navigate("native-chat-bridge", in: app)
+        let localMCP = app.buttons["embedded-mcp-connect"]
+        XCTAssertTrue(localMCP.waitForExistence(timeout: 10))
+        try tap(app.buttons["Open external HTTPS Bridge settings"])
+        let externalAddress = app.textFields["https://bridge.example/mcp"]
+        XCTAssertTrue(externalAddress.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.secureTextFields["Bridge access token"].exists)
+        XCTAssertTrue(app.buttons["Connect and list tools"].exists)
+        // Do not contact an external service; this gate tests native sheet entry
+        // and return. The separate bundled MCP scenario owns actual local calls.
+        evidence("03-optional-external-bridge-settings")
+        try visibleButton("Done", in: app)
+        XCTAssertTrue(externalAddress.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(localMCP.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        try visibleButton("Done", in: app)
+        XCTAssertTrue(localMCP.waitForNonExistence(timeout: 10))
+        try requireDraft(draft, composer: composer)
+
+        try navigate("native-chat-connection", in: app)
+        XCTAssertTrue(app.navigationBars["On-device Harness"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["embedded-runtime-identity"].waitForExistence(timeout: 10))
+        try tap(app.buttons["embedded-stop"])
+        let start = app.buttons["embedded-start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 30), "Stopping must reach a real restartable native state")
+        XCTAssertTrue(composer.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["embedded-startup-status"].exists)
+        XCTAssertTrue(app.staticTexts["The Harness runs on this device. Model providers are configured separately."].exists)
+        XCTAssertEqual(start.label, "Start on-device Harness")
+        XCTAssertFalse(app.buttons["Connect runtime"].exists)
+        XCTAssertFalse(app.buttons["Start Workspace"].exists)
+        XCTAssertFalse(app.textFields.firstMatch.exists, "The terminal-styled status must not expose a command field")
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        XCTAssertFalse(app.textViews.firstMatch.exists, "The stopped screen must not expose an editable terminal")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        evidence("04-stopped-no-shell")
+
+        try tap(start)
+        XCTAssertTrue(composer.waitForExistence(timeout: 180), "Restart must reauthenticate the actual bundled guest")
+        XCTAssertNotEqual(composer.value as? String, draft, "The terminated guest's draft must not reappear on restart")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.buttons["Connect runtime"].exists)
+        evidence("05-restarted-local-chat")
+    }
+
+    func testEmbeddedLargeTextUsesAccessibleLayout() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 7 * 60
+        let app = XCUIApplication()
+        let composer = try launch(app)
+        // The runner sets and reads back the simulator's SYSTEM content size.
+        // Independently require the real accessibility-size header layout;
+        // the test does not install an app launch-argument rendering override.
+        let smallOnlyCaption = app.staticTexts["Chat workspace"]
+        XCTAssertFalse(smallOnlyCaption.exists, "This test must run with a system accessibility text size")
+        let title = app.staticTexts["OpenMind"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.frame.contains(title.frame))
+        XCTAssertFalse(title.frame.isEmpty)
+        let newChat = app.buttons["native-chat-new"]
+        try requireOnScreen(newChat, in: app, minimum: 43.5)
+        XCTAssertEqual(newChat.label, "New chat", "The large-text icon-only control must keep its accessible action name")
+        try requireOnScreen(composer, in: app)
+        XCTAssertEqual(composer.label, "Message composer")
+        evidence("06-system-large-chat")
+        try audit(app)
+
+        try navigate("native-chat-connection", in: app)
+        XCTAssertTrue(app.navigationBars["On-device Harness"].waitForExistence(timeout: 12))
+        let identity = app.staticTexts["embedded-runtime-identity"]
+        XCTAssertTrue(identity.waitForExistence(timeout: 12))
+        XCTAssertFalse(identity.frame.isEmpty)
+        XCTAssertTrue(identity.frame.intersects(app.frame))
+        evidence("07-system-large-harness-settings")
+        try audit(app)
+        try visibleButton("Done", in: app)
+        XCTAssertTrue(identity.waitForNonExistence(timeout: 10))
+        try requireOnScreen(composer, in: app)
+    }
+
+    private func audit(_ app: XCUIApplication) throws {
+        guard #available(iOS 17.0, *) else {
+            XCTFail("An iOS simulator with Apple's XCTest Accessibility Audit is required for this lane")
+            throw LayoutFailure.unsupportedAudit
+        }
+        // Do not suppress issues based on element or audit type. This automated
+        // check is not a substitute for a VoiceOver session on a device.
+        try app.performAccessibilityAudit(for: [.dynamicType, .textClipped, .sufficientElementDescription])
+    }
+}

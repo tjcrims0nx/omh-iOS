@@ -1,0 +1,2588 @@
+diff --git a/clean-ios/App/EmbeddedWorkspace.swift b/clean-ios/App/EmbeddedWorkspace.swift
+new file mode 100644
+index 0000000..fe7ec2a
+--- /dev/null
++++ b/clean-ios/App/EmbeddedWorkspace.swift
+@@ -0,0 +1,374 @@
++#if OMH_EMBEDDED_GUEST
++import Foundation
++import OMHMCP
++import Security
++import SwiftUI
++
++@MainActor
++final class EmbeddedGuestCoordinator: ObservableObject {
++    enum Phase: Equatable {
++        case idle, importing, booting, authenticating, ready, stopping, failed(String)
++        var label: String {
++            switch self {
++            case .idle: return "Preparing the bundled Linux guest…"
++            case .importing: return "Opening the bundled Linux image…"
++            case .booting: return "Starting the on-device Harness…"
++            case .authenticating: return "Verifying the on-device Harness…"
++            case .ready: return "On-device Linux Harness running"
++            case .stopping: return "Stopping the on-device Harness…"
++            case .failed(let message): return message
++            }
++        }
++    }
++
++    @Published private(set) var phase: Phase = .idle
++    @Published private(set) var model: NativeChatModel?
++    @Published private(set) var proof: NativeRuntimeChatClient.EmbeddedStatus?
++
++    private var validation: Task<Void, Never>?
++    private var deadline: Task<Void, Never>?
++    private var generation = UUID()
++    private var pendingFailure: String?
++    private var didStart = false
++
++    func startIfNeeded() {
++        guard !didStart else { return }
++        didStart = true
++        start()
++    }
++
++    func start() {
++        switch phase {
++        case .idle, .failed: break
++        default: return
++        }
++        var secret = [UInt8](repeating: 0, count: 32)
++        let random = secret.withUnsafeMutableBytes { bytes -> OSStatus in
++            guard let base = bytes.baseAddress else { return errSecAllocate }
++            return SecRandomCopyBytes(kSecRandomDefault, bytes.count, base)
++        }
++        guard random == errSecSuccess else {
++            phase = .failed("Could not create a private local session. Nothing was sent.")
++            return
++        }
++        let token = secret.map { String(format: "%02x", $0) }.joined()
++        for i in secret.indices { secret[i] = 0 }
++
++        let launch = UUID()
++        generation = launch
++        pendingFailure = nil
++        phase = .importing
++        guard OMHEmbeddedGuestStart(token, { [weak self] phase, value in
++            // Native bridge always dispatches callbacks to main; use an actor
++            // hop as well so this contract remains explicit across Swift modes.
++            Task { @MainActor in self?.event(phase, value: value, token: token, launch: launch) }
++        }) == 0 else {
++            phase = .failed("The embedded guest could not start. No external runtime was contacted.")
++            return
++        }
++        deadline = Task { @MainActor [weak self] in
++            try? await Task.sleep(nanoseconds: 180_000_000_000)
++            guard !Task.isCancelled, let self, self.generation == launch, self.phase != .ready else { return }
++            self.stop(failure: "The on-device Harness did not become ready in time.")
++        }
++    }
++
++    private func event(_ rawPhase: Int32, value: Int32, token: String, launch: UUID) {
++        guard generation == launch else { return }
++        if rawPhase == 4 {
++            clearModel()
++            deadline?.cancel(); deadline = nil
++            if let failure = pendingFailure {
++                pendingFailure = nil
++                phase = .failed(failure)
++            } else if phase == .stopping {
++                phase = .idle
++            } else {
++                phase = .failed("The embedded Linux Harness stopped (code \(value)).")
++            }
++            return
++        }
++        guard phase != .stopping else { return }
++        switch rawPhase {
++        case 1: if phase == .importing { phase = .importing }
++        case 2: if phase == .importing { phase = .booting }
++        case 3:
++            guard phase == .booting || phase == .importing,
++                  let port = UInt16(exactly: value), port >= 1024 else {
++                stop(failure: "The embedded guest supplied an invalid local endpoint.")
++                return
++            }
++            validate(port: port, token: token, launch: launch)
++        default:
++            stop(failure: "Unrecognized embedded guest state.")
++        }
++    }
++
++    private func validate(port: UInt16, token: String, launch: UUID) {
++        phase = .authenticating
++        let candidate = NativeChatModel(embeddedPort: port, launchToken: token)
++        model = candidate
++        validation = Task { @MainActor [weak self] in
++            do {
++                let identity = try await candidate.verifyEmbeddedStatus()
++                guard await candidate.reloadProviders() else { throw NativeChatFailure.malformed }
++                guard let self, self.generation == launch, !Task.isCancelled, self.model === candidate,
++                      self.phase == .authenticating else { candidate.disconnect(); return }
++                self.proof = identity
++                self.deadline?.cancel(); self.deadline = nil
++                self.phase = .ready
++            } catch {
++                guard let self, self.generation == launch, !Task.isCancelled, self.phase == .authenticating else { return }
++                self.stop(failure: "Could not authenticate the bundled Harness. Nothing was sent to an external runtime.")
++            }
++        }
++    }
++
++    private func clearModel() {
++        validation?.cancel(); validation = nil
++        model?.disconnect()
++        model = nil
++        proof = nil
++    }
++
++    func stop(failure: String? = nil) {
++        guard phase != .idle, phase != .stopping else { return }
++        pendingFailure = failure
++        deadline?.cancel(); deadline = nil
++        phase = .stopping
++        clearModel()
++        OMHEmbeddedGuestStop()
++    }
++}
++
++@MainActor
++struct EmbeddedWorkspace: View {
++    @ObservedObject var guest: EmbeddedGuestCoordinator
++    @State private var sheet: Sheet?
++    private enum Sheet: String, Identifiable {
++        case runtime, provider, bridge
++        var id: String { rawValue }
++    }
++
++    var body: some View {
++        Group {
++            if guest.phase == .ready, let model = guest.model {
++                NativeChatView(model: model, onSettings: { sheet = .runtime },
++                               onProviderSettings: { sheet = .provider },
++                               onBridge: { sheet = .bridge })
++            } else {
++                VStack(alignment: .leading, spacing: 12) {
++                    Label("OpenMind Harness", systemImage: "terminal").font(.headline)
++                    Text(guest.phase.label).font(.callout.monospaced())
++                        .accessibilityIdentifier("embedded-startup-status")
++                    switch guest.phase {
++                    case .idle, .failed:
++                        Button("Start on-device Harness", action: guest.start)
++                            .accessibilityIdentifier("embedded-start")
++                    case .stopping:
++                        ProgressView()
++                    default:
++                        ProgressView()
++                        Button("Cancel startup", role: .cancel) { guest.stop() }
++                    }
++                    Text("The Harness runs on this device. Model providers are configured separately.")
++                        .foregroundStyle(.secondary).font(.footnote)
++                }
++                .padding(24)
++                .frame(maxWidth: 460, alignment: .leading)
++                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15))
++                .padding()
++                .frame(maxWidth: .infinity, maxHeight: .infinity)
++                .background { NativeChatBackdrop().ignoresSafeArea() }
++            }
++        }
++        .sheet(item: $sheet) { item in
++            switch item {
++            case .runtime:
++                if let model = guest.model, let proof = guest.proof {
++                    EmbeddedRuntimeInfo(model: model, proof: proof, stop: { guest.stop() })
++                }
++            case .provider:
++                PersonalProviderSettings { guest.model?.providerSettingsDidChange() }
++            case .bridge:
++                if let model = guest.model { EmbeddedBridgeView(model: model) }
++            }
++        }
++        .onAppear { guest.startIfNeeded() }
++        .preferredColorScheme(.dark)
++    }
++}
++
++@MainActor
++private struct EmbeddedRuntimeInfo: View {
++    @Environment(\.dismiss) private var dismiss
++    let model: NativeChatModel
++    let proof: NativeRuntimeChatClient.EmbeddedStatus
++    let stop: () -> Void
++    @State private var work: Task<Void, Never>?
++    @State private var result = ""
++    @State private var confirming = false
++
++    var body: some View {
++        NavigationStack {
++            Form {
++                Section("Bundled Harness") {
++                    Text("Linux \(proof.platform.arch), on this device")
++                        .accessibilityIdentifier("embedded-runtime-identity")
++                    Text(String(proof.revision.prefix(12))).monospaced()
++                    Text("No external Harness host is required.")
++                }
++                Section("Read-only workspace check") {
++                    Text("Reads one example included in the app. No personal file or model service is used.")
++                    Button("Review workspace check") { confirming = true }
++                        .disabled(work != nil)
++                        .accessibilityIdentifier("embedded-review-workspace")
++                    if !result.isEmpty {
++                        Text(result).accessibilityIdentifier("embedded-workspace-result")
++                    }
++                }
++                Button("Stop on-device Harness", role: .destructive) { dismiss(); stop() }
++                    .accessibilityIdentifier("embedded-stop")
++            }
++            .navigationTitle("On-device Harness")
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
++            .alert("Allow a read-only workspace check?", isPresented: $confirming) {
++                Button("Allow once") { check() }
++                Button("Deny", role: .cancel) { result = "Denied. No task submitted." }
++            } message: { Text("OpenMind will read only its installed example file.") }
++            .onDisappear { work?.cancel(); work = nil }
++        }
++    }
++
++    private func check() {
++        guard work == nil else { return }
++        result = "Running the local workspace check…"
++        work = Task { @MainActor in
++            defer { work = nil }
++            do {
++                let evidence = try await model.runEmbeddedWorkspaceExample()
++                try Task.checkCancellation()
++                result = evidence.result.trimmingCharacters(in: .newlines)
++            } catch {
++                guard !Task.isCancelled else { return }
++                result = "The local workspace check did not complete."
++            }
++        }
++    }
++}
++
++@MainActor
++private struct EmbeddedBridgeView: View {
++    @Environment(\.dismiss) private var dismiss
++    let model: NativeChatModel
++    @State private var client: MCPClient?
++    @State private var work: Task<Void, Never>?
++    @State private var active = UUID()
++    @State private var actualTools = [String]()
++    @State private var selected = ""
++    @State private var approvedTool: String?
++    @State private var confirm = false
++    @State private var showExternal = false
++    @State private var status = ""
++    @State private var output = ""
++
++    var body: some View {
++        NavigationStack {
++            Form {
++                Section("Bundled Harness MCP") {
++                    Text("Connects only to the Harness running on this device.")
++                    if actualTools.isEmpty {
++                        Button("Connect to on-device MCP", action: connect)
++                            .disabled(work != nil).accessibilityIdentifier("embedded-mcp-connect")
++                    } else {
++                        Picker("Read-only tool", selection: $selected) {
++                            ForEach(actualTools, id: \.self) { Text($0).tag($0) }
++                        }
++                        Button("Review local tool call") {
++                            guard actualTools.contains(selected) else { return }
++                            approvedTool = selected; confirm = true
++                        }
++                        .disabled(work != nil)
++                        .accessibilityIdentifier("embedded-mcp-review")
++                    }
++                    if !status.isEmpty { Text(status).accessibilityIdentifier("embedded-mcp-status") }
++                    if !output.isEmpty { Text(output).textSelection(.enabled) }
++                }
++                Section("Optional external connection") {
++                    Button("Open external HTTPS Bridge settings") { showExternal = true }
++                }
++            }
++            .navigationTitle("MCP Bridge")
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
++            .alert("Allow this read-only MCP call?", isPresented: $confirm, presenting: approvedTool) { name in
++                Button("Allow once") { run(name); approvedTool = nil }
++                Button("Deny", role: .cancel) { approvedTool = nil; status = "Denied. No MCP call sent." }
++            } message: { name in Text(name + " — on-device, read-only, no arguments") }
++            .sheet(isPresented: $showExternal) { BridgeView() }
++            .onDisappear {
++                active = UUID()
++                work?.cancel(); work = nil
++                if let client { Task { await client.close() } }
++                client = nil
++            }
++        }
++    }
++
++    private func connect() {
++        guard work == nil else { return }
++        let candidate = model.makeEmbeddedMCPClient()
++        let ticket = UUID()
++        active = ticket
++        status = "Connecting to local MCP…"
++        work = Task { @MainActor in
++            defer { if active == ticket { work = nil } }
++            do {
++                try await candidate.initialize()
++                let tools = try await candidate.listTools()
++                try Task.checkCancellation()
++                guard active == ticket else { await candidate.close(); return }
++                let names = Set(tools.compactMap { $0["name"] as? String })
++                guard names == NativeRuntimeChatClient.embeddedReadOnlyTools else {
++                    await candidate.close()
++                    status = "The local read-only tool list did not match."
++                    return
++                }
++                actualTools = names.sorted()
++                selected = "omh_status"
++                status = "Connected to the bundled Harness MCP."
++                client = candidate
++            } catch {
++                await candidate.close()
++                if active == ticket { status = "The on-device MCP connection failed." }
++            }
++        }
++    }
++
++    private func run(_ name: String) {
++        guard work == nil, let client, actualTools.contains(name),
++              NativeRuntimeChatClient.embeddedReadOnlyTools.contains(name) else { return }
++        let ticket = UUID()
++        active = ticket
++        status = "Running approved local MCP call…"
++        output = ""
++        work = Task { @MainActor in
++            defer { if active == ticket { work = nil } }
++            do {
++                let reply = try await client.callTool(name: name)
++                try Task.checkCancellation()
++                guard active == ticket else { return }
++                guard reply["isError"] as? Bool != true,
++                      let content = reply["content"] as? [[String: Any]], !content.isEmpty,
++                      content.allSatisfy({ $0["type"] as? String == "text" && $0["text"] is String }) else {
++                    status = "The on-device MCP tool did not return usable evidence."
++                    return
++                }
++                output = String(content.compactMap { $0["text"] as? String }.joined(separator: "\n").prefix(12_000))
++                status = "Local MCP read-only response received."
++            } catch {
++                if active == ticket { status = "The approved on-device MCP call failed." }
++            }
++        }
++    }
++}
++#endif
+diff --git a/clean-ios/App/NativeChatMessageBody.swift b/clean-ios/App/NativeChatMessageBody.swift
+index f7cc599..2e604eb 100644
+--- a/clean-ios/App/NativeChatMessageBody.swift
++++ b/clean-ios/App/NativeChatMessageBody.swift
+@@ -9,0 +10 @@ struct NativeChatMessageBody: View, Equatable {
++    let interrupted: Bool
+@@ -14 +15,3 @@ struct NativeChatMessageBody: View, Equatable {
+-        Group {
++        // Keep the message's AX container concrete. A transparent Group
++        // can apply the outer identifier to its single visible descendant.
++        VStack(alignment: .leading, spacing: 0) {
+@@ -15,0 +19,15 @@ struct NativeChatMessageBody: View, Equatable {
++                if rendersOpenUI, let progress = NativeOpenUICard.progressive(text) {
++                    VStack(alignment: .leading, spacing: 9) {
++                        openUICard(progress.card, isPreview: true)
++                        if !progress.literalTail.isEmpty {
++                            Text(verbatim: progress.literalTail)
++                                .font(.footnote.monospaced())
++                                .fixedSize(horizontal: false, vertical: true)
++                                .accessibilityIdentifier("native-chat-openui-pending-text")
++                        }
++                    }
++                } else {
++                    Text(verbatim: text)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++            } else if interrupted {
+@@ -16,0 +35 @@ struct NativeChatMessageBody: View, Equatable {
++                    .textSelection(.enabled)
+@@ -58 +77 @@ struct NativeChatMessageBody: View, Equatable {
+-    private func openUICard(_ card: NativeOpenUICard) -> some View {
++    private func openUICard(_ card: NativeOpenUICard, isPreview: Bool = false) -> some View {
+@@ -60 +79 @@ struct NativeChatMessageBody: View, Equatable {
+-            ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in
++            ForEach(Array(card.blocks.enumerated()), id: \.offset) { index, block in
+@@ -65 +84 @@ struct NativeChatMessageBody: View, Equatable {
+-                        Text(verbatim: line.text)
++                        let heading = Text(verbatim: line.text)
+@@ -67,0 +87,9 @@ struct NativeChatMessageBody: View, Equatable {
++                        if index == 0 {
++                            // Label the visible heading itself in either phase.
++                            // A card layout wrapper may be flattened by AX.
++                            heading.accessibilityIdentifier(isPreview
++                                ? "native-chat-openui-preview-heading"
++                                : "native-chat-openui-settled-heading")
++                        } else {
++                            heading
++                        }
+@@ -87 +115 @@ struct NativeChatMessageBody: View, Equatable {
+-        .accessibilityIdentifier("native-chat-openui-card")
++        .accessibilityIdentifier(isPreview ? "native-chat-openui-preview" : "native-chat-openui-card")
+diff --git a/clean-ios/App/NativeChatModel.swift b/clean-ios/App/NativeChatModel.swift
+index fe49ffb..1f6a4cf 100644
+--- a/clean-ios/App/NativeChatModel.swift
++++ b/clean-ios/App/NativeChatModel.swift
+@@ -2,0 +3,3 @@ import Foundation
++#if OMH_EMBEDDED_GUEST
++import OMHMCP
++#endif
+@@ -38,0 +42 @@ final class NativeChatModel: ObservableObject {
++    private var catalogCustomMode: PersonalProviderResponseMode?
+@@ -43,0 +48,16 @@ final class NativeChatModel: ObservableObject {
++#if OMH_EMBEDDED_GUEST
++    init(embeddedPort: UInt16, launchToken: String) {
++        client = NativeRuntimeChatClient(embeddedPort: embeddedPort, launchToken: launchToken)
++    }
++
++    func verifyEmbeddedStatus() async throws -> NativeRuntimeChatClient.EmbeddedStatus {
++        try await client.verifyEmbeddedStatus()
++    }
++
++    func makeEmbeddedMCPClient() -> MCPClient { client.makeEmbeddedMCPClient() }
++
++    func runEmbeddedWorkspaceExample() async throws -> NativeRuntimeChatClient.EmbeddedWorkspaceResult {
++        try await client.runEmbeddedWorkspaceExample()
++    }
++#endif
++
+@@ -87,0 +108 @@ final class NativeChatModel: ObservableObject {
++                self.catalogCustomMode = personal?.responseMode
+@@ -101,0 +123 @@ final class NativeChatModel: ObservableObject {
++                self.catalogCustomMode = nil
+@@ -118,0 +141 @@ final class NativeChatModel: ObservableObject {
++        catalogCustomMode = nil
+@@ -132,0 +156 @@ final class NativeChatModel: ObservableObject {
++        catalogCustomMode = nil
+@@ -149 +173 @@ final class NativeChatModel: ObservableObject {
+-                  provider.model == configuration.model else {
++                  catalogCustomMode == configuration.responseMode, provider.model == configuration.model else {
+@@ -161 +185,2 @@ final class NativeChatModel: ObservableObject {
+-            encoded = try NativeChatWire.body(for: provider, history: messages + [question])
++            encoded = try NativeChatWire.body(for: provider, history: messages + [question],
++                                              personalMode: personal?.responseMode ?? .completeJSON)
+@@ -184,3 +209,3 @@ final class NativeChatModel: ObservableObject {
+-                    let text = try await request.sendCustom(body: body, provider: personal)
+-                    try Task.checkCancellation()
+-                    self?.append(text, to: reply.id, in: ticket)
++                    try await request.sendCustom(body: body, provider: personal) { [weak self] delta in
++                        self?.append(delta, to: reply.id, in: ticket)
++                    }
+diff --git a/clean-ios/App/NativeChatProtocol.swift b/clean-ios/App/NativeChatProtocol.swift
+index 9713e1c..8948fb2 100644
+--- a/clean-ios/App/NativeChatProtocol.swift
++++ b/clean-ios/App/NativeChatProtocol.swift
+@@ -3,0 +4,4 @@ enum NativeChatRole: String, Codable, Sendable { case user, assistant }
++enum PersonalProviderResponseMode: String, Codable, Sendable {
++    case completeJSON
++    case streaming
++}
+@@ -50,0 +55 @@ enum NativeChatFailure: LocalizedError, Sendable {
++    case providerStreamRequired, providerToolCall
+@@ -66,0 +72,2 @@ enum NativeChatFailure: LocalizedError, Sendable {
++        case .providerStreamRequired: return "The custom HTTPS endpoint did not return an SSE stream. You can turn off Stream replies in provider settings."
++        case .providerToolCall: return "The custom HTTPS endpoint requested a tool. Direct model chat supports text only."
+@@ -97 +104 @@ enum NativeChatWire {
+-        let stream = false
++        let stream: Bool
+@@ -130 +137,2 @@ enum NativeChatWire {
+-    static func body(for provider: NativeChatProvider, history: [NativeChatMessage]) throws -> (Data, Bool) {
++    static func body(for provider: NativeChatProvider, history: [NativeChatMessage],
++                     personalMode: PersonalProviderResponseMode = .completeJSON) throws -> (Data, Bool) {
+@@ -173 +181,2 @@ enum NativeChatWire {
+-                    return (try encoder.encode(PersonalBody(model: provider.model, messages: messages)), false)
++                    return (try encoder.encode(PersonalBody(model: provider.model, messages: messages,
++                                                            stream: personalMode == .streaming)), false)
+diff --git a/clean-ios/App/NativeChatView.swift b/clean-ios/App/NativeChatView.swift
+index ce1c831..c7a591d 100644
+--- a/clean-ios/App/NativeChatView.swift
++++ b/clean-ios/App/NativeChatView.swift
+@@ -488 +488,2 @@ struct NativeChatView: View {
+-                    rendersOpenUI: entry.role == .assistant && !entry.incomplete,
++                    interrupted: entry.role == .assistant && entry.incomplete && !streaming,
++                    rendersOpenUI: entry.role == .assistant && (streaming || !entry.incomplete),
+diff --git a/clean-ios/App/NativeOpenAIReplyStream.swift b/clean-ios/App/NativeOpenAIReplyStream.swift
+new file mode 100644
+index 0000000..0fc13a4
+--- /dev/null
++++ b/clean-ios/App/NativeOpenAIReplyStream.swift
+@@ -0,0 +1,143 @@
++import Foundation
++
++/// Bounded OpenAI Chat Completions SSE reader. There is no reconnect, replay,
++/// profile fallback, tool execution, or reinterpretation of transport errors
++/// as successful text. Only explicit completed events can finish a reply.
++struct NativeOpenAIReplyStream {
++    enum Update: Equatable { case delta(String), complete }
++
++    private static let totalLimit = 1_048_576
++    private static let lineLimit = 131_072
++    private static let eventLimit = 4_096
++
++    private var line = Data()
++    private var payload = Data()
++    private var dataLines = 0
++    private var eventName = ""
++    private var bytes = 0
++    private var events = 0
++    private var firstLine = true
++    private var previousCR = false
++    private var finishSeen = false
++    private var completed = false
++    private var hasText = false
++    private var characters = 0
++
++    mutating func consume(_ byte: UInt8) throws -> Update? {
++        guard !completed else { throw NativeChatFailure.malformed }
++        bytes += 1
++        guard bytes <= Self.totalLimit else { throw NativeChatFailure.oversized }
++        if byte == 10 && previousCR {
++            previousCR = false
++            return nil
++        }
++        previousCR = byte == 13
++        if byte == 10 || byte == 13 { return try endLine() }
++        guard line.count < Self.lineLimit else { throw NativeChatFailure.oversized }
++        line.append(byte)
++        return nil
++    }
++
++    private mutating func endLine() throws -> Update? {
++        if firstLine {
++            firstLine = false
++            if line.starts(with: [0xEF,0xBB,0xBF]) { line.removeFirst(3) }
++        }
++        guard let text = String(data: line, encoding: .utf8) else { throw NativeChatFailure.malformed }
++        line.removeAll(keepingCapacity: true)
++        if text.isEmpty { return try dispatch() }
++        if text.first == ":" { return nil }
++
++        let field: Substring
++        var value: Substring
++        if let colon = text.firstIndex(of: ":") {
++            field = text[..<colon]
++            value = text[text.index(after: colon)...]
++            if value.first == " " { value.removeFirst() }
++        } else {
++            field = text[...]
++            value = ""
++        }
++
++        switch field {
++        case "event":
++            guard value.utf8.count <= 64 else { throw NativeChatFailure.malformed }
++            eventName = String(value)
++        case "data":
++            guard payload.count + value.utf8.count + 1 <= Self.lineLimit else { throw NativeChatFailure.oversized }
++            if dataLines > 0 { payload.append(10) }
++            payload.append(contentsOf: value.utf8)
++            dataLines += 1
++        default:
++            // Ignore comments, ids and retry hints. A reply is never replayed.
++            break
++        }
++        return nil
++    }
++
++    private mutating func dispatch() throws -> Update? {
++        defer {
++            payload.removeAll(keepingCapacity: true)
++            dataLines = 0
++            eventName = ""
++        }
++        if eventName == "error" { throw NativeChatFailure.interrupted }
++        guard dataLines > 0 else { return nil }
++        events += 1
++        guard events <= Self.eventLimit else { throw NativeChatFailure.oversized }
++        guard eventName.isEmpty || eventName == "message" else { throw NativeChatFailure.malformed }
++        if String(data: payload, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" {
++            guard hasText else { throw NativeChatFailure.malformed }
++            completed = true
++            return .complete
++        }
++
++        guard let frame = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else {
++            throw NativeChatFailure.malformed
++        }
++        if let error = frame["error"], !(error is NSNull) { throw NativeChatFailure.interrupted }
++        guard let choices = frame["choices"] as? [[String: Any]], choices.count <= 1 else {
++            throw NativeChatFailure.malformed
++        }
++        guard let choice = choices.first else { return nil } // optional usage frame
++        if let index = choice["index"], (index as? Int) != 0 { throw NativeChatFailure.malformed }
++        guard let delta = choice["delta"] as? [String: Any] else { throw NativeChatFailure.malformed }
++        if let role = delta["role"], !(role is NSNull), (role as? String) != "assistant" {
++            throw NativeChatFailure.malformed
++        }
++        if let calls = delta["tool_calls"], !(calls is NSNull), (calls as? [Any])?.isEmpty != true {
++            throw NativeChatFailure.providerToolCall
++        }
++        if let call = delta["function_call"], !(call is NSNull) { throw NativeChatFailure.providerToolCall }
++
++        let content = try visibleField("content", of: delta)
++        let refusal = try visibleField("refusal", of: delta)
++        guard content.isEmpty || refusal.isEmpty else { throw NativeChatFailure.malformed }
++        let piece = content.isEmpty ? refusal : content
++        if finishSeen && !piece.isEmpty { throw NativeChatFailure.malformed }
++        if let reason = choice["finish_reason"], !(reason is NSNull) {
++            guard let reason = reason as? String else { throw NativeChatFailure.malformed }
++            guard reason == "stop" else {
++                if reason == "tool_calls" || reason == "function_call" { throw NativeChatFailure.providerToolCall }
++                throw NativeChatFailure.interrupted
++            }
++            finishSeen = true
++        }
++        guard !piece.isEmpty else { return nil }
++        characters += piece.utf16.count
++        guard characters <= NativeChatWire.maxReplyLength else { throw NativeChatFailure.oversized }
++        hasText = hasText || piece.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
++        return .delta(piece)
++    }
++
++    private func visibleField(_ key: String, of delta: [String: Any]) throws -> String {
++        guard let value = delta[key], !(value is NSNull) else { return "" }
++        guard let text = value as? String else { throw NativeChatFailure.malformed }
++        return text
++    }
++
++    func finish() throws {
++        // EOF without a blank-line-delimited DONE never completes an event.
++        guard completed else { throw NativeChatFailure.interrupted }
++    }
++}
+diff --git a/clean-ios/App/NativeOpenUICard.swift b/clean-ios/App/NativeOpenUICard.swift
+index 1141763..cd69473 100644
+--- a/clean-ios/App/NativeOpenUICard.swift
++++ b/clean-ios/App/NativeOpenUICard.swift
+@@ -39 +39 @@ struct NativeOpenUICard: Equatable, Sendable {
+-        guard collector.append(root, active: ["root"], depth: 0),
++        guard collector.append(root, active: ["root"], depth: 0) == .complete,
+@@ -43,0 +44,69 @@ struct NativeOpenUICard: Equatable, Sendable {
++    struct Progress: Equatable, Sendable {
++        let card: NativeOpenUICard
++        let literalTail: String
++    }
++
++    /// Read only completed, root-reachable assignments from the real OpenUI
++    /// stream. A missing forward reference leaves an explicit hole, not a
++    /// fabricated component. Nothing after the first hole can reorder the card.
++    static func progressive(_ original: String) -> Progress? {
++        guard original.utf8.count <= 16_384 else { return nil }
++        if let complete = read(original) { return Progress(card: complete, literalTail: "") }
++        let source = original.drop(while: { $0.isWhitespace })
++        var lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" })
++        if let first = lines.first, first.hasPrefix("\u{60}\u{60}\u{60}") {
++            guard ["\u{60}\u{60}\u{60}openui", "\u{60}\u{60}\u{60}openui-lang"].contains(first.lowercased()) else { return nil }
++            lines.removeFirst()
++        }
++        guard (2...33).contains(lines.count), let tail = lines.popLast() else { return nil }
++
++        var plan = [String: Node]()
++        var totalTokens = 0
++        for line in lines where !line.allSatisfy(\.isWhitespace) {
++            guard let tokens = tokenize(Array(line.utf8)), totalTokens + tokens.count <= 512 else { return nil }
++            totalTokens += tokens.count
++            var parser = Parser(tokens: tokens)
++            guard let assignments = parser.program(), assignments.count == 1,
++                  let (name, node) = assignments.first, plan[name] == nil,
++                  !plan.isEmpty || name == "root" else { return nil }
++            plan[name] = node
++        }
++        guard let root = plan["root"], case .container = root else { return nil }
++        var collector = Collector(plan: plan)
++        guard collector.append(root, active: ["root"], depth: 0, allowingMissing: true) != .invalid,
++              collector.used.union(["root"]) == Set(plan.keys) else { return nil }
++        var literalTail = String(tail)
++
++        // The last line is displayed verbatim while incomplete. Reject an
++        // unsupported component or impossible syntax as soon as it is known,
++        // rather than leaving a previous preview on screen.
++        if !tail.allSatisfy(\.isWhitespace) {
++            let fence = "\u{60}\u{60}\u{60}"
++            // A full closing fence on an invalid program is final enough
++            // to fall back. Only one or two arriving backticks are pending.
++            if source.hasPrefix(fence) && tail == fence { return nil }
++            let isClosingFencePrefix = source.hasPrefix(fence) && fence.hasPrefix(String(tail))
++            if !isClosingFencePrefix {
++                guard plan.count < 32, let tokens = tokenize(Array(tail.utf8), allowingIncompleteString: true),
++                      totalTokens + tokens.count <= 512 else { return nil }
++                var parser = Parser(tokens: tokens)
++                if let statement = parser.assignment(), parser.cursor == tokens.count {
++                    guard plan[statement.0] == nil else { return nil }
++                    plan[statement.0] = statement.1
++                    // Include a fully closed assignment even if its newline
++                    // has not arrived. Its AST is checked just like prior lines.
++                    var validation = Collector(plan: plan)
++                    guard validation.append(root, active: ["root"], depth: 0, allowingMissing: true) != .invalid,
++                          validation.used.union(["root"]) == Set(plan.keys) else { return nil }
++                    if validation.blocks != collector.blocks { literalTail = "" }
++                    collector = validation
++                } else {
++                    guard parser.needsMore else { return nil }
++                    if case .identifier(let name)? = tokens.first, tokens.count > 1, plan[name] != nil { return nil }
++                }
++            }
++        }
++        guard !collector.blocks.isEmpty else { return nil }
++        return Progress(card: NativeOpenUICard(blocks: collector.blocks), literalTail: literalTail)
++    }
++
+@@ -46,0 +116 @@ struct NativeOpenUICard: Equatable, Sendable {
++        case incompleteString
+@@ -50 +120 @@ struct NativeOpenUICard: Equatable, Sendable {
+-    private static func tokenize(_ source: [UInt8]) -> [Token]? {
++    private static func tokenize(_ source: [UInt8], allowingIncompleteString: Bool = false) -> [Token]? {
+@@ -78,0 +149,5 @@ struct NativeOpenUICard: Equatable, Sendable {
++                if !closed && allowingIncompleteString {
++                    guard source.count - start <= 12_002 else { return nil }
++                    output.append(.incompleteString)
++                    return output
++                }
+@@ -101,0 +177 @@ struct NativeOpenUICard: Equatable, Sendable {
++        private(set) var needsMore = false
+@@ -106,2 +182,2 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard program.count < 32, case .identifier(let name)? = pop(),
+-                      program[name] == nil, take(61), let node = expression(depth: 0) else { return nil }
++                guard program.count < 32, let (name, node) = assignment(),
++                      program[name] == nil else { return nil }
+@@ -112,0 +189,5 @@ struct NativeOpenUICard: Equatable, Sendable {
++        mutating func assignment() -> (String, Node)? {
++            guard case .identifier(let name)? = pop(), expect(61), let node = expression(depth: 0) else { return nil }
++            return (name, node)
++        }
++
+@@ -114 +195 @@ struct NativeOpenUICard: Equatable, Sendable {
+-            guard cursor < tokens.count else { return nil }
++            guard cursor < tokens.count else { needsMore = true; return nil }
+@@ -124,0 +206,13 @@ struct NativeOpenUICard: Equatable, Sendable {
++        mutating func expect(_ byte: UInt8) -> Bool {
++            if cursor == tokens.count { needsMore = true }
++            return take(byte)
++        }
++
++        mutating func readString() -> String? {
++            switch pop() {
++            case .some(.string(let value)): return value
++            case .some(.incompleteString): needsMore = true; return nil
++            default: return nil
++            }
++        }
++
+@@ -130 +224 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard take(91) else { return nil }
++                guard expect(91) else { return nil }
+@@ -137 +231 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                    guard take(93) else { return nil }
++                    guard expect(93) else { return nil }
+@@ -139 +233 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard take(41) else { return nil }
++                guard expect(41) else { return nil }
+@@ -142 +236 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard case .string(let header)? = pop(), !header.isEmpty, take(44), take(91) else { return nil }
++                guard let header = readString(), !header.isEmpty, expect(44), expect(91) else { return nil }
+@@ -146 +240 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                        guard case .string(let text)? = pop(), cells.count < 40 else { return nil }
++                        guard cells.count < 40, let text = readString() else { return nil }
+@@ -149 +243 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                    guard take(93) else { return nil }
++                    guard expect(93) else { return nil }
+@@ -151 +245 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard take(41) else { return nil }
++                guard expect(41) else { return nil }
+@@ -154 +248 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard case .string(let text)? = pop() else { return nil }
++                guard let text = readString() else { return nil }
+@@ -157 +251 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                    guard case .string(let value)? = pop() else { return nil }
++                    guard let value = readString() else { return nil }
+@@ -160 +254 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard take(41) else { return nil }
++                guard expect(41) else { return nil }
+@@ -183,0 +278,6 @@ struct NativeOpenUICard: Equatable, Sendable {
++        enum Result: Equatable { case complete, pending, invalid }
++        private enum Column {
++            case resolved(String, [String])
++            case pending, invalid
++        }
++
+@@ -194,2 +294,2 @@ struct NativeOpenUICard: Equatable, Sendable {
+-        private mutating func column(_ node: Node, active: Set<String>, depth: Int) -> (String, [String])? {
+-            guard count(depth) else { return nil }
++        private mutating func column(_ node: Node, active: Set<String>, depth: Int, allowingMissing: Bool) -> Column {
++            guard count(depth) else { return .invalid }
+@@ -197 +297 @@ struct NativeOpenUICard: Equatable, Sendable {
+-            case .column(let heading, let cells): return (heading, cells)
++            case .column(let heading, let cells): return .resolved(heading, cells)
+@@ -199 +299,2 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard !active.contains(name), let value = plan[name] else { return nil }
++                guard !active.contains(name) else { return .invalid }
++                guard let value = plan[name] else { return allowingMissing ? .pending : .invalid }
+@@ -201,2 +302,2 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                return column(value, active: active.union([name]), depth: depth + 1)
+-            default: return nil
++                return column(value, active: active.union([name]), depth: depth + 1, allowingMissing: allowingMissing)
++            default: return .invalid
+@@ -206,2 +307,3 @@ struct NativeOpenUICard: Equatable, Sendable {
+-        mutating func append(_ node: Node, active: Set<String>, depth: Int) -> Bool {
+-            guard count(depth), blocks.count <= 32 else { return false }
++        mutating func append(_ node: Node, active: Set<String>, depth: Int, allowingMissing: Bool = false,
++                             revealing: Bool = true) -> Result {
++            guard count(depth), blocks.count <= 32 else { return .invalid }
+@@ -209,0 +312 @@ struct NativeOpenUICard: Equatable, Sendable {
++                var pending = false
+@@ -211 +314,6 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                    guard append(child, active: active, depth: depth + 1) else { return false }
++                    switch append(child, active: active, depth: depth + 1, allowingMissing: allowingMissing,
++                                  revealing: revealing && !pending) {
++                    case .complete: break
++                    case .pending: pending = true
++                    case .invalid: return .invalid
++                    }
+@@ -213 +321 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                return true
++                return pending ? .pending : .complete
+@@ -215 +323 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard (1...8).contains(nodes.count), blocks.count < 32 else { return false }
++                guard (1...8).contains(nodes.count), blocks.count < 32 else { return .invalid }
+@@ -216,0 +325 @@ struct NativeOpenUICard: Equatable, Sendable {
++                var pending = false
+@@ -218,2 +327,13 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                    guard let value = column(entry, active: active, depth: depth + 1) else { return false }
+-                    columns.append(value)
++                    switch column(entry, active: active, depth: depth + 1, allowingMissing: allowingMissing) {
++                    case .resolved(let header, let cells): columns.append((header, cells))
++                    case .pending: pending = true
++                    case .invalid: return .invalid
++                    }
++                }
++                let count = columns.first?.1.count ?? 0
++                guard columns.allSatisfy({ $0.1.count == count }) else { return .invalid }
++                guard !pending else { return .pending }
++                if revealing {
++                    let table = Table(headers: columns.map { $0.0 },
++                                      rows: (0..<count).map { index in columns.map { $0.1[index] } })
++                    blocks.append(.table(table))
+@@ -221,7 +341,2 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                let count = columns[0].1.count
+-                guard columns.allSatisfy({ $0.1.count == count }) else { return false }
+-                let table = Table(headers: columns.map { $0.0 },
+-                                  rows: (0..<count).map { index in columns.map { $0.1[index] } })
+-                blocks.append(.table(table))
+-                return true
+-            case .column: return false
++                return .complete
++            case .column: return .invalid
+@@ -229,3 +344,3 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard blocks.count + text.count <= 32 else { return false }
+-                blocks += text.map(Block.line)
+-                return true
++                guard blocks.count + text.count <= 32 else { return .invalid }
++                if revealing { blocks += text.map(Block.line) }
++                return .complete
+@@ -233 +348,2 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                guard !active.contains(name), let value = plan[name] else { return false }
++                guard !active.contains(name) else { return .invalid }
++                guard let value = plan[name] else { return allowingMissing ? .pending : .invalid }
+@@ -235 +351,2 @@ struct NativeOpenUICard: Equatable, Sendable {
+-                return append(value, active: active.union([name]), depth: depth + 1)
++                return append(value, active: active.union([name]), depth: depth + 1,
++                              allowingMissing: allowingMissing, revealing: revealing)
+diff --git a/clean-ios/App/NativeRuntimeChatClient.swift b/clean-ios/App/NativeRuntimeChatClient.swift
+index 23967d9..a4f0b9a 100644
+--- a/clean-ios/App/NativeRuntimeChatClient.swift
++++ b/clean-ios/App/NativeRuntimeChatClient.swift
+@@ -1,0 +2,3 @@ import Foundation
++#if OMH_EMBEDDED_GUEST
++import OMHMCP
++#endif
+@@ -15,0 +19 @@ struct NativeChatOrigin: Sendable {
++    private let scheme: String
+@@ -26,0 +31 @@ struct NativeChatOrigin: Sendable {
++        scheme = "https"
+@@ -35,0 +41,13 @@ struct NativeChatOrigin: Sendable {
++#if OMH_EMBEDDED_GUEST
++    /// Only the embedded launch coordinator can supply this numerical port.
++    /// Never use it when interpreting any endpoint string supplied by a user.
++    init?(embeddedPort: UInt16) {
++        guard embeddedPort >= 1024, let url = URL(string: "http://127.0.0.1:\(embeddedPort)") else { return nil }
++        root = url
++        origin = url.absoluteString
++        host = "127.0.0.1"
++        port = Int(embeddedPort)
++        scheme = "http"
++    }
++#endif
++
+@@ -38,2 +56,2 @@ struct NativeChatOrigin: Sendable {
+-        return components.scheme?.lowercased() == "https" && components.host?.lowercased() == host &&
+-            (components.port ?? 443) == port && components.user == nil && components.password == nil
++        return components.scheme?.lowercased() == scheme && components.host?.lowercased() == host &&
++            (components.port ?? (scheme == "https" ? 443 : 80)) == port && components.user == nil && components.password == nil
+@@ -61,2 +79,122 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+-    init(runtimeURL: URL, runtimeToken: String) {
+-        origin = NativeChatOrigin(runtimeURL)
++    convenience init(runtimeURL: URL, runtimeToken: String) {
++        self.init(origin: NativeChatOrigin(runtimeURL), runtimeToken: runtimeToken)
++    }
++
++#if OMH_EMBEDDED_GUEST
++    struct EmbeddedStatus: Decodable {
++        struct Platform: Decodable { let os: String; let arch: String }
++        let runtime: String
++        let revision: String
++        let platform: Platform
++
++        var isPinnedMobileHarness: Bool {
++            runtime == "OpenMind Harness"
++                && revision == "0f6648944df1a5fb267ed5e16f4042b4bf66d1d9"
++                && platform.os == "linux" && platform.arch == "arm64"
++        }
++    }
++
++    struct EmbeddedWorkspaceResult: Decodable {
++        let runtime: String
++        let revision: String
++        let kind: String
++        let status: String
++        let result: String
++
++        var verifiesPinnedExample: Bool {
++            runtime == "OpenMind Harness" && revision == "0f6648944df1a5fb267ed5e16f4042b4bf66d1d9"
++                && kind == "workspace.read" && status == "completed"
++                && result == "OpenMind Harness local workspace verified.\n"
++        }
++    }
++
++    init(embeddedPort: UInt16, launchToken: String) {
++        origin = NativeChatOrigin(embeddedPort: embeddedPort)
++        authorization = launchToken.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == nil ? nil :
++            "Basic " + Data(("omh:" + launchToken).utf8).base64EncodedString()
++        runtimeSession = Self.session(request: 35, resource: 55, localOnly: true)
++        customSession = Self.session(request: 45, resource: 180)
++    }
++
++    func verifyEmbeddedStatus() async throws -> EmbeddedStatus {
++        guard origin?.root.scheme == "http" else { throw NativeChatFailure.invalidRuntime }
++        let session = try await json(Session.self, request(path: "/api/session"), size: 4096)
++        guard session.csrf.range(of: #"^[A-Za-z0-9_-]{16,128}$"#, options: .regularExpression) != nil else {
++            throw NativeChatFailure.malformed
++        }
++        let value = try await json(EmbeddedStatus.self, request(path: "/api/mobile/status"), size: 16_384)
++        guard value.isPinnedMobileHarness else { throw NativeChatFailure.malformed }
++        return value
++    }
++
++    static let embeddedReadOnlyTools: Set<String> = ["omh_status", "omh_task_list"]
++
++    struct EmbeddedMCPTransport: MCPSending {
++        let runtime: NativeRuntimeChatClient
++
++        func post(_ body: Data, sessionID: String?, protocolVersion: String?) async throws -> (Data, Int, [String: String]) {
++            guard sessionID == nil, protocolVersion == nil || protocolVersion == "2025-06-18" else {
++                throw NativeChatFailure.malformed
++            }
++            return try await runtime.postEmbeddedMCP(body)
++        }
++    }
++
++    func makeEmbeddedMCPClient() -> MCPClient {
++        MCPClient(transport: EmbeddedMCPTransport(runtime: self))
++    }
++
++    private func postEmbeddedMCP(_ body: Data) async throws -> (Data, Int, [String: String]) {
++        guard origin?.root.scheme == "http", body.count <= 4096,
++              let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
++              json["jsonrpc"] as? String == "2.0", let method = json["method"] as? String else {
++            throw NativeChatFailure.malformed
++        }
++        switch method {
++        case "initialize", "notifications/initialized", "tools/list":
++            break
++        case "tools/call":
++            guard let params = json["params"] as? [String: Any], let name = params["name"] as? String,
++                  Self.embeddedReadOnlyTools.contains(name), let args = params["arguments"] as? [String: Any],
++                  args.isEmpty else { throw NativeChatFailure.malformed }
++        default:
++            throw NativeChatFailure.malformed
++        }
++        let session = try await self.json(Session.self, request(path: "/api/session"), size: 4096)
++        guard session.csrf.range(of: #"^[A-Za-z0-9_-]{16,128}$"#, options: .regularExpression) != nil else {
++            throw NativeChatFailure.malformed
++        }
++        var rpc = try request(path: "/api/mobile/mcp", body: body, csrf: session.csrf)
++        rpc.setValue("application/json", forHTTPHeaderField: "Accept")
++        let (bytes, response) = try await runtimeSession.bytes(for: rpc)
++        let http = try validateRuntime(response)
++        if method == "notifications/initialized" {
++            guard http.statusCode == 202 || http.statusCode == 204 else { throw NativeChatFailure.malformed }
++            return (Data(), http.statusCode, [:])
++        }
++        guard http.mimeType?.lowercased() == "application/json" else { throw NativeChatFailure.malformed }
++        let data = try await Self.collect(bytes, limit: 65_536)
++        guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
++              envelope["jsonrpc"] as? String == "2.0",
++              let expected = json["id"] as? Int, envelope["id"] as? Int == expected else {
++            throw NativeChatFailure.malformed
++        }
++        return (data, http.statusCode, ["Content-Type": "application/json"])
++    }
++
++    func runEmbeddedWorkspaceExample() async throws -> EmbeddedWorkspaceResult {
++        guard origin?.root.scheme == "http" else { throw NativeChatFailure.invalidRuntime }
++        let session = try await json(Session.self, request(path: "/api/session"), size: 4096)
++        guard session.csrf.range(of: #"^[A-Za-z0-9_-]{16,128}$"#, options: .regularExpression) != nil else {
++            throw NativeChatFailure.malformed
++        }
++        var check = try request(path: "/api/mobile/workspace/check", body: Data("{}".utf8), csrf: session.csrf)
++        check.setValue("application/json", forHTTPHeaderField: "Accept")
++        let value = try await json(EmbeddedWorkspaceResult.self, check, size: 16_384)
++        guard value.verifiesPinnedExample else { throw NativeChatFailure.malformed }
++        return value
++    }
++#endif
++
++    private init(origin: NativeChatOrigin?, runtimeToken: String) {
++        self.origin = origin
+@@ -66 +204 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+-        customSession = Self.session(request: 30, resource: 60)
++        customSession = Self.session(request: 45, resource: 180)
+@@ -76 +214 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+-    private static func session(request: TimeInterval, resource: TimeInterval) -> URLSession {
++    private static func session(request: TimeInterval, resource: TimeInterval, localOnly: Bool = false) -> URLSession {
+@@ -81,0 +220,4 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
++        if localOnly {
++            // A device's HTTP proxy must never receive the launch credential.
++            configuration.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false, "ProxyAutoConfigEnable": false, "ProxyAutoDiscoveryEnable": false]
++        }
+@@ -184,2 +326,5 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+-    func sendCustom(body: Data, provider: PersonalProvider) async throws -> String {
+-        // The two sessions never share header credentials or a destination.
++    @MainActor
++    func sendCustom(body: Data, provider: PersonalProvider, update: (String) -> Void) async throws {
++        // The two sessions never share headers, credentials or a destination.
++        guard provider.endpoint.scheme?.lowercased() == "https" else { throw NativeChatFailure.malformed }
++        let streaming = provider.responseMode == .streaming
+@@ -191 +336 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+-        request.setValue("application/json", forHTTPHeaderField: "Accept")
++        request.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
+@@ -192,0 +338,2 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
++        let transfer = bytes.task
++        defer { transfer.cancel() }
+@@ -197,5 +344,29 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
+-        guard response.mimeType?.lowercased() == "application/json" else { throw NativeChatFailure.malformed }
+-        let data = try await Self.collect(bytes, limit: 524_288)
+-        guard let reply = try? JSONDecoder().decode(PersonalReply.self, from: data),
+-              let text = reply.choices.first?.message.content, Self.validReply(text) else { throw NativeChatFailure.malformed }
+-        return text
++        let mime = response.mimeType?.lowercased()
++        if streaming && mime != "text/event-stream" { throw NativeChatFailure.providerStreamRequired }
++        if !streaming && mime != "application/json" { throw NativeChatFailure.malformed }
++        // Cancelling even during a byte-free SSE pause must close the actual
++        // request. Do not start a second POST or retry with another mode.
++        try await withTaskCancellationHandler {
++            if streaming {
++                var stream = NativeOpenAIReplyStream()
++                for try await byte in bytes {
++                    try Task.checkCancellation()
++                    switch try stream.consume(byte) {
++                    case .some(.delta(let text)): update(text)
++                    case .some(.complete): return
++                    case nil: break
++                    }
++                }
++                try stream.finish()
++            } else {
++                let data = try await Self.collect(bytes, limit: 524_288)
++                guard let reply = try? JSONDecoder().decode(PersonalReply.self, from: data),
++                      let text = reply.choices.first?.message.content, Self.validReply(text) else {
++                    throw NativeChatFailure.malformed
++                }
++                try Task.checkCancellation()
++                update(text)
++            }
++        } onCancel: {
++            transfer.cancel()
++        }
+diff --git a/clean-ios/App/OpenMindApp.swift b/clean-ios/App/OpenMindApp.swift
+index fd3ece4..16a8a72 100644
+--- a/clean-ios/App/OpenMindApp.swift
++++ b/clean-ios/App/OpenMindApp.swift
+@@ -8,0 +9,4 @@ struct OpenMindApp: App {
++#if OMH_EMBEDDED_GUEST
++    @StateObject private var embedded = EmbeddedGuestCoordinator()
++    var body: some Scene { WindowGroup { EmbeddedWorkspace(guest: embedded) } }
++#else
+@@ -9,0 +14 @@ struct OpenMindApp: App {
++#endif
+diff --git a/clean-ios/App/PersonalProvider.swift b/clean-ios/App/PersonalProvider.swift
+index 6fb00b7..cf1d069 100644
+--- a/clean-ios/App/PersonalProvider.swift
++++ b/clean-ios/App/PersonalProvider.swift
+@@ -10,0 +11 @@ struct PersonalProvider {
++    let responseMode: PersonalProviderResponseMode
+@@ -12 +13,2 @@ struct PersonalProvider {
+-    static func parse(_ address: String, model: String, bearer: String) -> Self? {
++    static func parse(_ address: String, model: String, bearer: String,
++                      responseMode: PersonalProviderResponseMode = .completeJSON) -> Self? {
+@@ -15 +17 @@ struct PersonalProvider {
+-              parts.query == nil, parts.fragment == nil, !address.contains("\\"),
++              parts.query == nil, parts.fragment == nil, (1...65_535).contains(parts.port ?? 443), !address.contains("\\"),
+@@ -23 +25 @@ struct PersonalProvider {
+-        return Self(endpoint: endpoint, model: model, bearer: bearer)
++        return Self(endpoint: endpoint, model: model, bearer: bearer, responseMode: responseMode)
+@@ -26 +28,6 @@ struct PersonalProvider {
+-    private struct Record: Codable { let address: String; let model: String; let bearer: String }
++    private struct Record: Codable {
++        let address: String
++        let model: String
++        let bearer: String
++        let responseMode: PersonalProviderResponseMode?
++    }
+@@ -29 +36,2 @@ struct PersonalProvider {
+-        let record = Record(address: endpoint.absoluteString, model: model, bearer: bearer)
++        let record = Record(address: endpoint.absoluteString, model: model, bearer: bearer,
++                            responseMode: responseMode)
+@@ -38 +46,2 @@ struct PersonalProvider {
+-        return parse(value.address, model: value.model, bearer: value.bearer)
++        return parse(value.address, model: value.model, bearer: value.bearer,
++                     responseMode: value.responseMode ?? .completeJSON)
+@@ -47,0 +57 @@ struct PersonalProviderSettings: View {
++    @State private var streamReplies = PersonalProvider.stored()?.responseMode == .streaming
+@@ -60 +70,3 @@ struct PersonalProviderSettings: View {
+-                    Text("Use the full HTTPS URL ending in /chat/completions. Your key stays in this device’s Keychain.")
++                    Toggle("Stream replies", isOn: $streamReplies)
++                        .accessibilityIdentifier("personal-provider-streaming")
++                    Text("Your key is stored in Keychain and sent only to this HTTPS endpoint. Turn on streaming if the provider supports Server-Sent Events (SSE).")
+@@ -86 +98,2 @@ struct PersonalProviderSettings: View {
+-        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token) else {
++        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token,
++                                                     responseMode: streamReplies ? .streaming : .completeJSON) else {
+diff --git a/clean-ios/EMBEDDED-IOS.md b/clean-ios/EMBEDDED-IOS.md
+new file mode 100644
+index 0000000..cf285f1
+--- /dev/null
++++ b/clean-ios/EMBEDDED-IOS.md
+@@ -0,0 +1,28 @@
++# Embedded OpenMind Harness for iOS
++
++This is a separate native SwiftUI build. It starts a bundled ARM64 Linux image in the app's pinned iSH emulator and uses the locally packaged OpenMind Harness revision `0f6648944df1a5fb267ed5e16f4042b4bf66d1d9`. It never restores a saved external Harness URL. The normal remote-client project remains separate.
++
++## Security boundary
++
++- Only a fixed idle guest init and the bundled Node entry point are started. No shell/exec request, iSH terminal UI, OpenCode, file-provider mount, clipboard/location device, old dashboard, or debugger is registered in this app target.
++- The guest listener binds only to `127.0.0.1`. iOS cleartext policy has a single loopback IP exception. A random per-launch local credential is held in memory, not Keychain, the build, the screen, or logs. Only the app's launch-owned port may be used. URL redirects are refused. POST routes require the local credential, Origin and CSRF.
++- The workspace action reads one known bundled example through the real Harness task runner, with explicit approval.
++- The bundled MCP connection negotiates with the real pinned service through the vendored native Swift client. It exposes only `omh_status` and `omh_task_list`, with an explicit approval for each call and no editable arguments. External HTTPS model providers and the external HTTPS MCP Bridge are optional separate connections.
++- The app does not bundle model weights, expose generic Linux command execution, or claim compatibility with Linux namespaces, desktop shell tools, or background service operation. It does not invoke arbitrary device capabilities. The verified examples are not a claim about model quality or confidential-workspace storage.
++
++## Build on Apple Silicon
++
++Install the Apple iOS SDK and `meson`, `ninja`, `lld`, `libarchive`, and `xcodegen`. Check out the pinned Harness revision above inside `harness/`. Use the same pinned content in both builds.
++
++```sh
++export PATH="$(brew --prefix lld)/bin:$PATH"
++make emulator
++HARNESS_DIR="$PWD/harness" bash clean-ios/scripts/build-local-runtime.sh
++bash clean-ios/scripts/build-embedded-ios-libraries.sh iphonesimulator
++(cd clean-ios && xcodegen generate --spec project-embedded.yml)
++xcodebuild -project clean-ios/OpenMindEmbedded.xcodeproj -scheme OpenMindEmbedded \
++  -destination 'platform=iOS Simulator,id=<fresh-iPad-UDID>' \
++  -parallel-testing-enabled NO test
++```
++
++The isolated GitHub workflow restores the pinned clean app base and applies its audited overlay only in runner staging. It performs a fresh iPad test and only then builds the exact same guest payload for a physical ARM64 iPhone/iPad in one unsigned IPA. The checksum and provenance files name the workflow commit, app base, overlay digest and tested tree, and guest image. Signing is required to install on physical Apple devices. The workflow does not publish a release.
+diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.h b/clean-ios/Embedded/OMHEmbeddedGuest.h
+new file mode 100644
+index 0000000..ed2af0f
+--- /dev/null
++++ b/clean-ios/Embedded/OMHEmbeddedGuest.h
+@@ -0,0 +1,12 @@
++#import <Foundation/Foundation.h>
++#include <stdint.h>
++
++NS_ASSUME_NONNULL_BEGIN
++// Callbacks run on the main dispatch queue. Values are bounded integers only:
++// (1, 0) importing, (2, 0) booting, (3, port) bound, (4, reason) stopped.
++typedef void (^OMHEmbeddedGuestEvent)(int32_t phase, int32_t value);
++// No other executable, args, port, mount, environment, path or shell command
++// can be supplied. The token is ephemeral and must be 64 lowercase hex bytes.
++int32_t OMHEmbeddedGuestStart(NSString *launchToken, OMHEmbeddedGuestEvent event);
++void OMHEmbeddedGuestStop(void);
++NS_ASSUME_NONNULL_END
+diff --git a/clean-ios/Embedded/OMHEmbeddedGuest.m b/clean-ios/Embedded/OMHEmbeddedGuest.m
+new file mode 100644
+index 0000000..0729ad5
+--- /dev/null
++++ b/clean-ios/Embedded/OMHEmbeddedGuest.m
+@@ -0,0 +1,349 @@
++/*
++ * Minimal embedded guest startup adapted from the pinned project iSH-ARM64
++ * app/AppDelegate.m and app/ISHShellExecutor.m. See upstream's licenses.
++ * This target does not link iSH's UIKit terminal, generic executor, FileProvider,
++ * clipboard/position devices, OpenCode, debugger listener, or host capabilities.
++ */
++#import "OMHEmbeddedGuest.h"
++#import <CommonCrypto/CommonDigest.h>
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdatomic.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "kernel/calls.h"
++#include "kernel/init.h"
++#include "kernel/signal.h"
++#include "kernel/task.h"
++#include "fs/devices.h"
++#include "fs/fd.h"
++#include "fs/path.h"  // iSH guest AT_PWD, not Darwin AT_FDCWD.
++#include "fs/real.h"
++#include "fs/sock.h"
++#include "tools/fakefs.h"
++
++// iSH's wait primitive is also used by the guest's wait4 implementation. Here
++// it is invoked only for the one exact child, after its kernel exit hook.
++extern int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage, int options);
++enum { OMHWaitPid = 1, OMHWaitNoHang = 1 << 0, OMHWaitExited = 1 << 2 };
++
++static dispatch_queue_t engineQueue;
++static dispatch_queue_t stdoutQueue;
++static dispatch_once_t once;
++static atomic_bool active = false;
++static atomic_bool shouldStop = false;
++static BOOL kernelMounted;
++static BOOL kernelIrrecoverable;
++static int childPID;
++static uint64_t generation;
++static OMHEmbeddedGuestEvent callback;
++
++static void Emit(int32_t phase, int32_t value) {
++    OMHEmbeddedGuestEvent selected = callback;
++    if (selected) dispatch_async(dispatch_get_main_queue(), ^{ selected(phase, value); });
++}
++
++static int ShellStyleStatus(int status) {
++    return (status & 127) != 0 ? 128 + (status & 127) : ((status >> 8) & 255);
++}
++
++static void Finish(int32_t reason) {
++    childPID = 0;
++    Emit(4, reason);
++    callback = nil;
++    atomic_store(&active, false);
++}
++
++static void ChildExit(struct task *task, int code) {
++    // Called with pids_lock already held. Never block on the engine queue or
++    // touch Foundation/SwiftUI here. The task may be gone by the next dispatch.
++    const int pid = task->group->leader->pid;
++    dispatch_async(engineQueue, ^{
++        if (pid != childPID || pid <= 1) return;
++        struct task *saved = current;
++        current = pid_get_task(1);
++        if (current != NULL) {
++            struct siginfo_ details = {};
++            do_wait(OMHWaitPid, (pid_t_)pid, &details, NULL, OMHWaitNoHang | OMHWaitExited);
++        }
++        current = saved;
++        Finish(ShellStyleStatus(code));
++    });
++}
++
++static BOOL IsLowerHex64(NSString *value) {
++    return value.length == 64 &&
++        [value rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet]
++            .location == NSNotFound;
++}
++
++static NSString *HashBundledImage(NSURL *file) {
++    NSInputStream *input = [NSInputStream inputStreamWithURL:file];
++    if (!input) return nil;
++
++    [input open];
++    CC_SHA256_CTX sum;
++    CC_SHA256_Init(&sum);
++    unsigned char buffer[65536];
++    unsigned long long total = 0;
++    for (;;) {
++        if (atomic_load(&shouldStop)) { [input close]; return nil; }
++        NSInteger n = [input read:buffer maxLength:sizeof(buffer)];
++        if (n < 0) { [input close]; return nil; }
++        if (n == 0) break;
++        total += (unsigned long long)n;
++        if (total > 256ULL * 1024 * 1024) { [input close]; return nil; }
++        CC_SHA256_Update(&sum, buffer, (CC_LONG)n);
++    }
++    [input close];
++    if (!total) return nil;
++    unsigned char output[CC_SHA256_DIGEST_LENGTH];
++    CC_SHA256_Final(output, &sum);
++    NSMutableString *result = [NSMutableString stringWithCapacity:64];
++    for (size_t i = 0; i < sizeof(output); i++) [result appendFormat:@"%02x", output[i]];
++    return result;
++}
++
++static void ImportProgress(void *cookie, double progress, const char *message, bool *shouldCancel) {
++    // Do not propagate paths, archiver messages, or data to the UI.
++    (void)cookie; (void)progress; (void)message;
++    if (atomic_load(&shouldStop)) *shouldCancel = true;
++}
++
++static NSURL *PrepareRoot(int *status) {
++    NSBundle *bundle = NSBundle.mainBundle;
++    NSURL *image = [bundle URLForResource:@"omh-mobile-root" withExtension:@"tar.gz"];
++    NSURL *sumFile = [bundle URLForResource:@"omh-mobile-root" withExtension:@"tar.gz.sha256"];
++    if (!image || !sumFile) { *status = -101; return nil; }
++
++    NSString *expected = [[NSString stringWithContentsOfURL:sumFile encoding:NSUTF8StringEncoding error:nil]
++                           stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
++    if (!IsLowerHex64(expected) || ![HashBundledImage(image) isEqualToString:expected]) {
++        *status = -102; return nil;
++    }
++
++    NSFileManager *files = NSFileManager.defaultManager;
++    NSURL *support = [[files URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
++    NSURL *base = [support URLByAppendingPathComponent:@"EmbeddedOpenMindGuest" isDirectory:YES];
++    if (!base || ![files createDirectoryAtURL:base withIntermediateDirectories:YES
++                                    attributes:@{NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication}
++                                         error:nil]) { *status = -103; return nil; }
++    [base setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
++    NSURL *root = [base URLByAppendingPathComponent:expected isDirectory:YES];
++    NSURL *data = [root URLByAppendingPathComponent:@"data" isDirectory:YES];
++    NSURL *sealed = [root URLByAppendingPathComponent:@"bundled-image.sha256"];
++    BOOL directory = NO;
++    if ([files fileExistsAtPath:root.path]) {
++        NSString *stamp = [NSString stringWithContentsOfURL:sealed encoding:NSUTF8StringEncoding error:nil];
++        if ([stamp isEqualToString:expected] && [files fileExistsAtPath:data.path isDirectory:&directory] && directory)
++            return data;
++        // Existing data is never deleted or silently replaced when invalid.
++        *status = -104; return nil;
++    }
++    NSURL *temporary = [base URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
++    struct fakefsify_error failure = {};
++    bool imported = fakefs_import(image.fileSystemRepresentation, temporary.fileSystemRepresentation, &failure,
++                                  (struct progress){ NULL, ImportProgress });
++    if (!imported || atomic_load(&shouldStop)) {
++        if (failure.message) free(failure.message);
++        [files removeItemAtURL:temporary error:nil];
++        *status = -105; return nil;
++    }
++    BOOL wrote = [expected writeToURL:[temporary URLByAppendingPathComponent:@"bundled-image.sha256"]
++                          atomically:YES encoding:NSUTF8StringEncoding error:nil];
++    if (!wrote || ![files moveItemAtURL:temporary toURL:root error:nil]) {
++        [files removeItemAtURL:temporary error:nil];
++        *status = -106; return nil;
++    }
++    return data;
++}
++
++static int SetHostFD(int slot, int realFD) {
++    if (realFD < 0) return -1;
++    struct stat value;
++    if (fstat(realFD, &value) < 0) { close(realFD); return -1; }
++    struct fd *guest = adhoc_fd_create(&realfs_fdops);
++    if (!guest) { close(realFD); return -1; }
++    guest->real_fd = realFD;
++    guest->dir = NULL;
++    guest->flags = slot == 0 ? O_RDONLY_ : O_WRONLY_;
++    guest->stat.mode = value.st_mode;
++    guest->stat.inode = value.st_ino;
++    guest->stat.size = value.st_size;
++    current->files->files[slot] = guest;
++    return 0;
++}
++
++static int BootKernel(NSURL *root) {
++    if (kernelMounted) return 0;
++    if (kernelIrrecoverable) return -110;
++    // The pinned iSH kernel is process-local and global. If a first mount or
++    // boot fails partway, don't try to double-mount. An app relaunch is safe.
++    kernelIrrecoverable = YES;
++    int err = mount_root(&fakefs, root.fileSystemRepresentation);
++    if (err < 0) return -111;
++    if (become_first_process() < 0) return -112;
++
++    // Only private guest devices. Do not register iOS files, clipboard,
++    // location, terminal, or other host drivers.
++    generic_mknodat(AT_PWD, "/dev/null", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_NULL_MINOR));
++    generic_mknodat(AT_PWD, "/dev/zero", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_ZERO_MINOR));
++    generic_mknodat(AT_PWD, "/dev/full", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_FULL_MINOR));
++    generic_mknodat(AT_PWD, "/dev/random", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_RANDOM_MINOR));
++    generic_mknodat(AT_PWD, "/dev/urandom", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_URANDOM_MINOR));
++    generic_mkdirat(AT_PWD, "/dev/pts", 0755);
++    generic_unlinkat(AT_PWD, "/dev/clipboard");
++    generic_unlinkat(AT_PWD, "/dev/location");
++    if (do_mount(&procfs, "proc", "/proc", "", 0) < 0) return -113;
++    if (do_mount(&devptsfs, "devpts", "/dev/pts", "", 0) < 0) return -114;
++
++    // Only TCP loopback is used by the packaged app runtime. Disable pathname
++    // UNIX sockets rather than mapping guest calls into an iOS host directory.
++    // /dev/null is not a host directory, so such paths cannot bind/connect;
++    // local socketpairs that don't use a pathname are unaffected.
++    sock_tmp_prefix = "/dev/null/omh-disabled-";
++    if (SetHostFD(0, open("/dev/null", O_RDONLY)) || SetHostFD(1, open("/dev/null", O_WRONLY)) ||
++        SetHostFD(2, open("/dev/null", O_WRONLY))) return -116;
++
++    // Fixed idle PID1. Never expose its argv to the SwiftUI, model or network.
++    const char args[] = "/bin/busybox\0" "sleep\0" "2147483647\0";
++    const char env[] = "HOME=/root\0PATH=/usr/bin:/bin\0";
++    if (do_execve("/bin/busybox", 3, args, env) < 0) return -117;
++    exit_hook = ChildExit;
++    task_start(current);
++    current = NULL;
++    kernelMounted = YES;
++    kernelIrrecoverable = NO;
++    return 0;
++}
++
++static void RequestChildStop(void) {
++    if (childPID <= 1) return;
++    lock(&pids_lock);
++    struct task *task = pid_get_task((dword_t)childPID);
++    if (task) {
++        struct siginfo_ info = SIGINFO_NIL;
++        send_signal(task, SIGKILL_, info);
++    }
++    unlock(&pids_lock);
++}
++
++static int ParsePort(const char *line, size_t size) {
++    static const char prefix[] = "OMH_MOBILE_READY ";
++    if (size <= sizeof(prefix)-1 || size > sizeof(prefix)-1+5 ||
++        memcmp(line, prefix, sizeof(prefix)-1) != 0) return 0;
++    unsigned int value = 0;
++    for (size_t i = sizeof(prefix)-1; i < size; i++) {
++        if (line[i] < '0' || line[i] > '9') return 0;
++        value = value * 10 + (unsigned)(line[i] - '0');
++    }
++    return value >= 1024 && value <= 65535 ? (int)value : 0;
++}
++
++static void DrainOutput(int descriptor, int pid, uint64_t launch) {
++    dispatch_async(stdoutQueue, ^{
++        char readBuffer[256], line[32];
++        bool overflow = false, delivered = false;
++        size_t used = 0;
++        for (;;) {
++            ssize_t got = read(descriptor, readBuffer, sizeof(readBuffer));
++            if (got < 0 && errno == EINTR) continue;
++            if (got <= 0) break;
++            for (ssize_t i = 0; i < got; i++) {
++                if (readBuffer[i] == '\n') {
++                    int port = (!overflow && !delivered) ? ParsePort(line, used) : 0;
++                    if (port) {
++                        delivered = true;
++                        dispatch_async(engineQueue, ^{
++                            if (generation == launch && childPID == pid && !atomic_load(&shouldStop))
++                                Emit(3, port);
++                        });
++                    }
++                    overflow = false; used = 0;
++                } else if (used < sizeof(line)) {
++                    line[used++] = readBuffer[i];
++                } else {
++                    overflow = true;
++                }
++            }
++        }
++        close(descriptor);
++    });
++}
++
++static int StartServer(NSString *token, uint64_t launch) {
++    int out[2] = {-1, -1};
++    if (pipe(out) < 0) return -120;
++    struct task *prior = current;
++    if (become_new_init_child() < 0) {
++        current = prior;
++        close(out[0]); close(out[1]); return -121;
++    }
++    struct task *child = current;
++    int failed = SetHostFD(0, open("/dev/null", O_RDONLY)) ||
++                 SetHostFD(1, dup(out[1])) || SetHostFD(2, open("/dev/null", O_WRONLY));
++    close(out[1]);
++
++    // Double NUL terminators are the pinned iSH exec ABI. No "sh -c" and no
++    // environment is inherited from host, user input, or model responses.
++    const char args[] = "/usr/bin/node\0/opt/omh/mobile-runtime.mjs\0";
++    const char prefix[] = "HOME=/root\0PATH=/usr/bin:/bin\0NODE_ENV=production\0OMH_MOBILE_TOKEN=";
++    char env[sizeof(prefix) + 65] = {};
++    memcpy(env, prefix, sizeof(prefix)-1);
++    memcpy(env + sizeof(prefix)-1, token.UTF8String, 64);
++    int err = failed ? -1 : do_execve("/usr/bin/node", 2, args, env);
++    memset(env, 0, sizeof(env));
++    if (err < 0) {
++        // iSH owns successfully-created tasks; a failed spawn is treated as an
++        // engine failure rather than repeating or activating a fallback.
++        kernelIrrecoverable = YES;
++        current = prior;
++        close(out[0]);
++        return -122;
++    }
++    childPID = child->pid;
++    DrainOutput(out[0], childPID, launch);
++    task_start(child);
++    current = prior;
++    if (atomic_load(&shouldStop)) RequestChildStop();
++    return 0;
++}
++
++int32_t OMHEmbeddedGuestStart(NSString *launchToken, OMHEmbeddedGuestEvent event) {
++    if (!IsLowerHex64(launchToken) || !event) return -100;
++    dispatch_once(&once, ^{
++        engineQueue = dispatch_queue_create("app.openmind.embedded.guest", DISPATCH_QUEUE_SERIAL);
++        stdoutQueue = dispatch_queue_create("app.openmind.embedded.stdout", DISPATCH_QUEUE_CONCURRENT);
++    });
++    if (atomic_exchange(&active, true)) return -130;
++    atomic_store(&shouldStop, false);
++    NSString *launchKey = [launchToken copy];
++    dispatch_async(engineQueue, ^{
++        @autoreleasepool {
++            callback = [event copy];
++            uint64_t launch = ++generation;
++            int result = 0;
++            if (kernelIrrecoverable) { Finish(-110); return; }
++            Emit(1, 0);
++            NSURL *root = PrepareRoot(&result);
++            if (atomic_load(&shouldStop)) { Finish(0); return; }
++            if (!root) { Finish(result); return; }
++            Emit(2, 0);
++            result = BootKernel(root);
++            if (atomic_load(&shouldStop)) { Finish(0); return; }
++            if (result == 0) result = StartServer(launchKey, launch);
++            if (result != 0) Finish(result);
++        }
++    });
++    return 0;
++}
++
++void OMHEmbeddedGuestStop(void) {
++    if (!atomic_load(&active) || !engineQueue) return;
++    atomic_store(&shouldStop, true);
++    dispatch_async(engineQueue, ^{ RequestChildStop(); });
++}
+diff --git a/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift b/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift
+new file mode 100644
+index 0000000..d6e0b0a
+--- /dev/null
++++ b/clean-ios/EmbeddedUITests/EmbeddedHarnessTests.swift
+@@ -0,0 +1,88 @@
++import XCTest
++
++@MainActor
++final class EmbeddedHarnessTests: XCTestCase {
++    private func shot(_ name: String) {
++        let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
++        item.name = "Embedded-" + name
++        item.lifetime = .keepAlways
++        add(item)
++    }
++
++    private func openLocalControl(_ app: XCUIApplication, _ identifier: String) throws {
++        let settings = app.buttons[identifier]
++        if !settings.isHittable {
++            let menu = app.buttons["native-chat-navigation"]
++            XCTAssertTrue(menu.waitForExistence(timeout: 10))
++            menu.tap()
++        }
++        XCTAssertTrue(settings.waitForExistence(timeout: 10))
++        XCTAssertTrue(settings.isHittable)
++        settings.tap()
++    }
++
++    func testFreshHostlessHarnessRunsRealPinnedWorkspaceTask() throws {
++        continueAfterFailure = false
++        executionTimeAllowance = 12 * 60
++        let app = XCUIApplication()
++        // A preference must never turn this app back into a remote client.
++        app.launchArguments = ["-runtimeAddress", "https://not-a-harness.invalid"]
++        XCUIDevice.shared.orientation = .portrait
++        app.launch()
++        let startup = app.staticTexts["embedded-startup-status"]
++        if startup.waitForExistence(timeout: 5) { shot("01-local-startup") }
++        let composer = app.textViews["native-chat-composer"]
++        let ready = composer.waitForExistence(timeout: 200)
++        if !ready { shot("startup-failure") }
++        XCTAssertTrue(ready, "Fresh install did not authenticate a bundled ARM64 Linux Harness")
++        XCTAssertFalse(app.buttons["Connect runtime"].exists)
++        XCTAssertFalse(app.webViews.firstMatch.exists)
++        shot("02-native-workspace")
++        try openLocalControl(app, "native-chat-connection")
++        XCTAssertTrue(app.navigationBars["On-device Harness"].waitForExistence(timeout: 10))
++        XCTAssertTrue(app.staticTexts["embedded-runtime-identity"].waitForExistence(timeout: 10))
++        XCTAssertTrue(app.staticTexts["No external Harness host is required."].exists)
++        XCTAssertTrue(app.staticTexts["0f6648944df1"].exists)
++        shot("03-bundled-harness-identity")
++
++        let review = app.buttons["embedded-review-workspace"]
++        XCTAssertTrue(review.waitForExistence(timeout: 10))
++        review.tap()
++        let decision = app.alerts["Allow a read-only workspace check?"]
++        XCTAssertTrue(decision.waitForExistence(timeout: 10))
++        decision.buttons["Deny"].tap()
++        let result = app.staticTexts["embedded-workspace-result"]
++        XCTAssertTrue(result.waitForExistence(timeout: 10))
++        XCTAssertEqual(result.label, "Denied. No task submitted.")
++        review.tap()
++        XCTAssertTrue(decision.waitForExistence(timeout: 10))
++        shot("04-approve-local-example")
++        decision.buttons["Allow once"].tap()
++        XCTAssertTrue(result.wait(for: \.label, toEqual: "OpenMind Harness local workspace verified.", timeout: 45))
++        shot("05-real-workspace-task")
++        app.buttons["Done"].tap()
++
++        try openLocalControl(app, "native-chat-bridge")
++        XCTAssertTrue(app.navigationBars["MCP Bridge"].waitForExistence(timeout: 10))
++        app.buttons["embedded-mcp-connect"].tap()
++        let toolReview = app.buttons["embedded-mcp-review"]
++        XCTAssertTrue(toolReview.waitForExistence(timeout: 30))
++        toolReview.tap()
++        let toolDecision = app.alerts["Allow this read-only MCP call?"]
++        XCTAssertTrue(toolDecision.waitForExistence(timeout: 10))
++        toolDecision.buttons["Deny"].tap()
++        let toolStatus = app.staticTexts["embedded-mcp-status"]
++        XCTAssertEqual(toolStatus.label, "Denied. No MCP call sent.")
++        toolReview.tap()
++        XCTAssertTrue(toolDecision.waitForExistence(timeout: 10))
++        toolDecision.buttons["Allow once"].tap()
++        XCTAssertTrue(toolStatus.wait(for: \.label, toEqual: "Local MCP read-only response received.", timeout: 40))
++        shot("07-real-bundled-mcp-status")
++        app.terminate()
++        app.launch()
++        XCTAssertTrue(composer.waitForExistence(timeout: 120), "A second launch failed to remount its bundled guest")
++        XCTAssertFalse(app.buttons["Connect runtime"].exists)
++        XCTAssertFalse(app.webViews.firstMatch.exists)
++        shot("06-native-relaunch")
++    }
++}
+diff --git a/clean-ios/NativeChatTests/NativeCustomStreamingTests.swift b/clean-ios/NativeChatTests/NativeCustomStreamingTests.swift
+new file mode 100644
+index 0000000..61c7b3e
+--- /dev/null
++++ b/clean-ios/NativeChatTests/NativeCustomStreamingTests.swift
+@@ -0,0 +1,102 @@
++import Foundation
++import XCTest
++@testable import OpenMind
++
++final class NativeCustomStreamingTests: XCTestCase {
++    private func feed(_ text: String, to stream: inout NativeOpenAIReplyStream) throws -> [NativeOpenAIReplyStream.Update] {
++        var updates: [NativeOpenAIReplyStream.Update] = []
++        for byte in text.utf8 {
++            if let item = try stream.consume(byte) { updates.append(item) }
++        }
++        return updates
++    }
++
++    func testCustomWireSetsOnlyTheSelectedModelAndExplicitStreamingMode() throws {
++        let provider = NativeChatProvider(id: NativeChatProvider.personalID, label: "Custom API",
++                                          model: "fixture/stream-model", available: true)
++        let prompt = NativeChatMessage(role: .user, text: "Describe the evidence.")
++        for (mode, expected) in [(PersonalProviderResponseMode.completeJSON, false), (.streaming, true)] {
++            let (data, attachments) = try NativeChatWire.body(for: provider, history: [prompt], personalMode: mode)
++            let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
++            XCTAssertEqual(Set(json.keys), ["model", "messages", "stream"])
++            XCTAssertEqual(json["model"] as? String, "fixture/stream-model")
++            XCTAssertEqual(json["stream"] as? Bool, expected)
++            XCTAssertFalse(attachments)
++        }
++        let url = "https://example.invalid/v1/chat/completions"
++        XCTAssertEqual(PersonalProvider.parse(url, model: "fixture/stream-model", bearer: "key")?.responseMode, .completeJSON)
++        XCTAssertEqual(PersonalProvider.parse(url, model: "fixture/stream-model", bearer: "key",
++                                             responseMode: .streaming)?.responseMode, .streaming)
++        XCTAssertNil(PersonalProvider.parse("http://example.invalid/v1/chat/completions", model: "fixture", bearer: "key",
++                                           responseMode: .streaming))
++    }
++
++    func testSSEDeliversGenuineUTF8DeltaBeforeHeldCompletion() throws {
++        var stream = NativeOpenAIReplyStream()
++        XCTAssertEqual(try feed("\u{FEFF}: transport heartbeat\r\n\r\n", to: &stream), [])
++        XCTAssertEqual(try feed("event: message\r" + #"data: {"choices": [{"index":0,"delta":{"role":"assistant"}}]}"# + "\r\r",
++                                to: &stream), [])
++        let first = #"data: {"choices": [{"index":0,"delta":{"content":"First 🌌"}}]}"#
++        XCTAssertEqual(try feed(first, to: &stream), [], "Do not deliver an incomplete wire event.")
++        XCTAssertEqual(try feed("\r\n\r\n", to: &stream), [.delta("First 🌌")])
++        XCTAssertThrowsError(try stream.finish(), "Visible text must not complete the request.")
++
++        let second = #"data: {"choices":["# + "\n" +
++            #"data: {"index":0,"delta":{"content":" later"},"finish_reason":"stop"}]}"# + "\n\n"
++        XCTAssertEqual(try feed(second, to: &stream), [.delta(" later")])
++        XCTAssertEqual(try feed(#"data: {"choices":[],"usage":{"completion_tokens":4}}"# + "\n\n", to: &stream), [])
++        XCTAssertThrowsError(try stream.finish(), "A finish reason isn't the transport's DONE event.")
++        XCTAssertEqual(try feed("data: [DONE]\n\n", to: &stream), [.complete])
++        XCTAssertNoThrow(try stream.finish())
++    }
++
++    func testPrematureCloseAndServiceErrorsCannotBecomeCompletedReplies() throws {
++        for suffix in [
++            "data: [DONE]", "data: [DONE]\r\n",
++            "event: error\ndata: {}\n\n",
++            #"data: {"error":{"message":"private upstream details"}}"# + "\n\n",
++            #"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"# + "\n\n",
++            #"data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}"# + "\n\n"
++        ] {
++            var stream = NativeOpenAIReplyStream()
++            XCTAssertEqual(try feed(#"data: {"choices":[{"delta":{"content":"Partial"}}]}"# + "\n\n",
++                                    to: &stream), [.delta("Partial")])
++            XCTAssertThrowsError(try { _ = try feed(suffix, to: &stream); try stream.finish() }(),
++                                 "A partial or failed upstream stream was falsely completed.")
++        }
++        var empty = NativeOpenAIReplyStream()
++        XCTAssertThrowsError(try feed("data: [DONE]\n\n", to: &empty))
++    }
++
++    func testToolEventsNeverBecomeExecutableOrModelText() throws {
++        for chunk in [
++            #"{"choices":[{"delta":{"tool_calls":[{"function":{"name":"do_not_execute","arguments":"{}"}}]}}]}"#,
++            #"{"choices":[{"delta":{"function_call":{"name":"do_not_execute","arguments":"{}"}}}]}"#,
++            #"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#
++        ] {
++            var stream = NativeOpenAIReplyStream()
++            XCTAssertThrowsError(try feed("data: " + chunk + "\n\n", to: &stream)) {
++                guard case .providerToolCall? = $0 as? NativeChatFailure else { return XCTFail("Unexpected failure category") }
++            }
++        }
++        var refusal = NativeOpenAIReplyStream()
++        let refusalText = #"data: {"choices":[{"delta":{"refusal":"I can’t help with that."}}]}"#
++        XCTAssertEqual(try feed(refusalText + "\n\n", to: &refusal), [.delta("I can’t help with that.")])
++        XCTAssertEqual(try feed("data: [DONE]\n\n", to: &refusal), [.complete])
++    }
++
++    func testSSEBoundsReceivedLineAndVisibleText() throws {
++        var line = NativeOpenAIReplyStream()
++        XCTAssertThrowsError(try feed("data: " + String(repeating: "x", count: 131_073), to: &line)) {
++            guard case .oversized? = $0 as? NativeChatFailure else { return XCTFail("Expected wire limit") }
++        }
++        var visible = NativeOpenAIReplyStream()
++        let encoded = try JSONSerialization.data(withJSONObject: [
++            "choices": [["delta": ["content": String(repeating: "x", count: NativeChatWire.maxReplyLength + 1)]]]
++        ])
++        let event = "data: " + String(decoding: encoded, as: UTF8.self) + "\n\n"
++        XCTAssertThrowsError(try feed(event, to: &visible)) {
++            guard case .oversized? = $0 as? NativeChatFailure else { return XCTFail("Expected display limit") }
++        }
++    }
++}
+diff --git a/clean-ios/NativeChatTests/NativeOpenUICardTests.swift b/clean-ios/NativeChatTests/NativeOpenUICardTests.swift
+index 3abf403..966c217 100644
+--- a/clean-ios/NativeChatTests/NativeOpenUICardTests.swift
++++ b/clean-ios/NativeChatTests/NativeOpenUICardTests.swift
+@@ -30,0 +31,81 @@ final class NativeOpenUICardTests: XCTestCase {
++    func testCanonicalNDJSONPreviewUsesOnlyReceivedComponentsAndThenSettles() throws {
++        let deltas = [
++            "root = Stack([title, body])\n",
++            #"title = TextContent("Progress", "large-heavy")"#,
++            #"body = Table([Col("Task", ["Bu"#,
++            #"ild"])])"#
++        ]
++        var text = ""
++        var parser = NativeReplyFrames()
++        for (index, delta) in deltas.enumerated() {
++            let chunk = (index == 2 ? "\n" : "") + delta
++            let wire = try JSONSerialization.data(withJSONObject: ["delta": chunk]) + Data([10])
++            for byte in wire {
++                if case .some(.delta(let value)) = try parser.consume(byte) { text += value }
++            }
++            if index == 0 {
++                XCTAssertNil(NativeOpenUICard.progressive(text), "Do not invent a heading from a missing reference.")
++            } else if index <= 2 {
++                let partial = try XCTUnwrap(NativeOpenUICard.progressive(text))
++                XCTAssertEqual(partial.card.blocks, [.line(.init(text: "Progress", style: .heading))])
++                XCTAssertNil(NativeOpenUICard.read(text), "A missing or truncated table cannot be settled.")
++                XCTAssertEqual(partial.literalTail, index == 2 ? deltas[2] : "")
++            } else {
++                XCTAssertEqual(NativeOpenUICard.progressive(text)?.card.blocks, [
++                    .line(.init(text: "Progress", style: .heading)),
++                    .table(.init(headers: ["Task"], rows: [["Build"]]))
++                ])
++            }
++        }
++        XCTAssertThrowsError(try parser.finish(), "Showing verified prefix data does not imply reply completion.")
++        let done = #"{"done":true,"model":"pinned-fixture"}"# + "\n"
++        for byte in done.utf8 { _ = try parser.consume(byte) }
++        XCTAssertNoThrow(try parser.finish())
++        XCTAssertEqual(NativeOpenUICard.progressive(text)?.card, NativeOpenUICard.read(text))
++    }
++
++    func testProgressStopsAtFirstMissingNodeAndTablesAreAtomic() throws {
++        let prefix = #"""
++        root = Stack([title, body, footer])
++        title = Card([CardHeader("Progress")])
++        footer = TextContent("Footer")
++        body = Table([left, right])
++        left = Col("Task", ["Build"])
++        """# + "\n"
++        let partial = try XCTUnwrap(NativeOpenUICard.progressive(prefix))
++        XCTAssertEqual(partial.card.blocks, [.line(.init(text: "Progress", style: .heading))])
++        let final = prefix + #"right = Col("Status", ["Ready"])"#
++        XCTAssertEqual(NativeOpenUICard.progressive(final)?.card, NativeOpenUICard.read(final))
++        XCTAssertEqual(NativeOpenUICard.read(final)?.blocks.count, 3)
++        XCTAssertNil(NativeOpenUICard.progressive(prefix + #"right = Col("Status", ["Ready", "Bad"])"#))
++    }
++
++    func testTaggedPreviewDoesNotTreatClosedTruncatedOrPlainCodeFencesAsValid() throws {
++        let prefix = "root = Stack([title, body])\r\n" + #"title = TextContent("Progress")"# + "\r\n"
++        let tagged = "\u{60}\u{60}\u{60}openui\r\n" + prefix
++        XCTAssertEqual(NativeOpenUICard.progressive(tagged)?.card.lines.map(\.text), ["Progress"])
++        XCTAssertEqual(NativeOpenUICard.progressive(tagged + "\u{60}")?.literalTail, "\u{60}")
++        XCTAssertNil(NativeOpenUICard.progressive(tagged + "\u{60}\u{60}\u{60}"))
++        XCTAssertNil(NativeOpenUICard.progressive("\u{60}\u{60}\u{60}swift\n" + prefix))
++        XCTAssertNil(NativeOpenUICard.progressive(prefix.replacingOccurrences(of: "\r\n", with: "\u{2028}")))
++    }
++
++    func testInvalidOrUnsupportedStreamingTailImmediatelyFallsBackToLiteral() throws {
++        let title = #"root = Stack([title, body])"# + "\n" + #"title = TextContent("Progress")"# + "\n"
++        XCTAssertNotNil(NativeOpenUICard.progressive(title))
++        for suffix in [
++            #"body = Button("Run", @ToAssistant("run"))"#,
++            #"body = Form("#,
++            #"body = Stack([title]) not-openui"#,
++            #"body = TextContent("x", 45)"#,
++            "body = root",
++            "title = TextContent(\"Duplicate\")",
++            "unused = TextContent(\"Not part of the root\")",
++            String(repeating: " ", count: 16_384)
++        ] {
++            XCTAssertNil(NativeOpenUICard.progressive(title + suffix), suffix.prefix(80).description)
++        }
++        let invalidLater = title + #"body = Card([missing])"# + "\n" + "missing = body"
++        XCTAssertNil(NativeOpenUICard.progressive(invalidLater), "Reject reference cycles rather than presenting a valid result.")
++    }
++
+diff --git a/clean-ios/local-runtime/README.md b/clean-ios/local-runtime/README.md
+new file mode 100644
+index 0000000..6061089
+--- /dev/null
++++ b/clean-ios/local-runtime/README.md
+@@ -0,0 +1,21 @@
++# Bundled OpenMind Harness runtime (native iPhone/iPad)
++
++This is a guest payload and local protocol, not an IPA or a standalone model. It runs the pinned Harness code inside the existing iSH AArch64 threaded interpreter; SwiftUI remains the only visible UI. It does not bundle an OpenCode binary or UI, serve a web workspace, boot a paid VM, require a desktop companion, or silently substitute an external runtime.
++
++- Harness: `0f6648944df1a5fb267ed5e16f4042b4bf66d1d9`, copied via `git archive` from an exact checkout. The mobile entrypoint wraps the actual pinned dashboard HTTP handler before binding the same server. `/api/session`, `/api/state`, and `/api/chat` are the actual Harness protocols. Browser and other host routes are not exposed.
++- In the private bundled guest: fixed `/usr/bin/node /opt/omh/mobile-runtime.mjs`, strictly a per-launch 64-hex token via `OMH_MOBILE_TOKEN`. Only the child's `OMH_MOBILE_READY <port>` line identifies its ephemeral `127.0.0.1` address. No listener on all interfaces. No override URL or executable. Native must keep the local lease tied to the exact app-owned guest/launch generation; user-entered URLs retain HTTPS-only behavior.
++- Every route requires Basic `omh:<token>`. Local mutating/multiplexed routes require exact loopback Origin and the pinned session's CSRF; no CORS and no remote route elevation. The workspace proof accepts only `{}`, uses the pinned TaskQueue and read handler and the fixed installed file, and does not execute any pre-existing queue item. Local MCP discovery and calls are limited to the pinned `omh_status` and `omh_task_list`. The user-configured remote MCP Bridge remains a separate opted-in feature, not a dependency here.
++- The self-contained artifact contains CPU runtime code, not model weights. With networking disabled, local state, the real read proof, and the local MCP status/list can work. Chat with a separately configured hosted model still needs its network. Desktop-only OS utilities, arbitrary shell, native offload, and always-on scheduling are not part of this payload. No Bubblewrap capability is claimed.
++- Verify the archive's SHA-256 and include third-party license notices before distribution. iSH for ARM64 uses compiled interpreter gadgets, not JIT. It depends on Apple Silicon for device and simulator slices. Do not reuse the legacy app target's unrelated host entitlements.
++
++## Build and verify
++
++On Apple Silicon with the repository's vendored iSH emulator already built (`make emulator`), and a checkout of the exact pinned Harness:
++
++```sh
++HARNESS_DIR=/path/to/pinned/openmind-harness bash clean-ios/scripts/build-local-runtime.sh
++```
++
++This creates `build/omh-mobile-root.tar.gz` and digest-only `build/omh-mobile-root.tar.gz.sha256`. Bundle these as `root.tar.gz` and `root.tar.gz.sha256` if using iSH's existing root importer. Node is installed from Alpine's signed package repo at the stated package version. The Alpine minirootfs is checked against the official published digest. Build network access is necessary; local device startup must not download runtime bytes. The script boots a fresh copy of the exported image under the actual ARM64 iSH CLI and checks local proof over loopback without any configured model or external host. This does not substitute for iOS simulator/device acceptance.
++
++The native app's separate gate must launch the installed bundle in airplane mode (or with proven external network blocked), verify local guest provenance and port via the app-owned callback, execute the fixed Harness workspace proof, make a real local MCP initialize/list/call, check rejection without auth and absence of external traffic, then exercise restart/cancel, both SwiftUI sizes, and preserve verified unsigned packaging. Physical device installation requires normal signing; this stage does not sign.
+diff --git a/clean-ios/local-runtime/check-mobile-runtime.mjs b/clean-ios/local-runtime/check-mobile-runtime.mjs
+new file mode 100644
+index 0000000..b19f96e
+--- /dev/null
++++ b/clean-ios/local-runtime/check-mobile-runtime.mjs
+@@ -0,0 +1,104 @@
++import assert from 'node:assert/strict';
++import {randomBytes} from 'node:crypto';
++import {mkdtemp, rm} from 'node:fs/promises';
++import {request} from 'node:http';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++const expected = '0f6648944df1a5fb267ed5e16f4042b4bf66d1d9';
++const proof = 'OpenMind Harness local workspace verified.\n';
++const flags = process.argv.slice(2);
++const remote = flags[0] === '--port';
++assert(remote ? flags.length === 2 || (flags.length === 3 && flags[2] === '--expect-arm64') : flags.length === 0);
++const token = remote ? process.env.OMH_MOBILE_TOKEN : randomBytes(32).toString('hex');
++assert(/^[a-f0-9]{64}$/.test(token));
++const authorization = 'Basic ' + Buffer.from('omh:' + token).toString('base64');
++let fixture, workspace;
++try {
++  if (!remote) {
++    // Host check executes actual pinned Harness source bundled beside the
++    // runtime. It does not emulate the iOS OS or the device target.
++    const {startMobileRuntime} = await import('./mobile-runtime.mjs');
++    workspace = await mkdtemp(join(tmpdir(), 'omh-test-workspace-'));
++    fixture = await startMobileRuntime({token, workspace});
++  }
++  const port = remote ? Number(flags[1]) : fixture.port;
++  assert(Number.isInteger(port) && port > 0 && port <= 65535);
++  const origin = 'http://127.0.0.1:' + port;
++
++  function call(path, opts = {}) {
++    return new Promise((complete,fail) => {
++      const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body);
++      const headers = {...(opts.anonymous ? {} : {Authorization:authorization}), ...opts.headers};
++      if (payload !== undefined) {
++        headers['Content-Type'] = 'application/json';
++        headers['Content-Length'] = Buffer.byteLength(payload);
++      }
++      const req = request({hostname:'127.0.0.1',port,path,headers,method:opts.method??'GET'}, res => {
++        const data = [];
++        res.on('error',fail);
++        res.on('data',chunk=>data.push(chunk));
++        res.on('end',()=>{
++          try {
++            const body=Buffer.concat(data).toString('utf8');
++            complete({status:res.statusCode,body:body.length ? JSON.parse(body) : null});
++          } catch(error) { fail(error); }
++        });
++      });
++      req.once('error',fail);
++      req.setTimeout(15_000,()=>req.destroy(new Error('Local runtime proof timed out')));
++      req.end(payload);
++    });
++  }
++
++  for (const path of ['/api/chat','/api/session','/api/state','/api/mobile/status','/api/mobile/workspace/check','/api/mobile/mcp']) {
++    assert.equal((await call(path,{anonymous:true})).status,401);
++  }
++  assert.equal((await call('/api/session',{headers:{Host:'127.0.0.2:'+port}})).status,403);
++  for (const path of ['/','/classic','/api/v1/ping','/api/analysis','/api/plugins/omjb','/api/tasks/retry']) {
++    assert.equal((await call(path)).status,404);
++  }
++  const status = await call('/api/mobile/status');
++  assert.equal(status.status,200);
++  assert.equal(status.body.runtime,'OpenMind Harness');
++  assert.equal(status.body.revision,expected);
++  assert(status.body.counts && typeof status.body.counts === 'object');
++  if (flags.includes('--expect-arm64')) assert.deepEqual(status.body.platform,{os:'linux',arch:'arm64'});
++  const providers = await call('/api/chat');
++  assert.equal(providers.status,200);
++  assert(Array.isArray(providers.body.providers));
++  assert(providers.body.providers.length > 0);
++  assert(!providers.body.providers.some(p=>p.available), 'The bundle must not silently reach a model endpoint');
++  const session = await call('/api/session');
++  assert.equal(session.status,200);
++  assert.match(session.body.csrf,/^[a-f0-9]{64}$/);
++  const post = {method:'POST',headers:{Origin:origin,'X-OMH-CSRF':session.body.csrf}};
++  const check = '/api/mobile/workspace/check';
++  assert.equal((await call(check,{...post,headers:{...post.headers,Origin:'https://example.invalid'},body:{}})).status,403);
++  assert.equal((await call(check,{...post,headers:{Origin:origin},body:{}})).status,403);
++  assert.equal((await call(check,{...post,body:{path:'not-an-accepted-argument'}})).status,400);
++  const receipt = await call(check,{...post,body:{}});
++  assert.equal(receipt.status,200);
++  assert.deepEqual(receipt.body,{runtime:'OpenMind Harness',revision:expected,kind:'workspace.read',status:'completed',result:proof});
++
++  const rpc = (method,params,id=17) => call('/api/mobile/mcp',{...post,body:{jsonrpc:'2.0',id,method,params}});
++  assert.equal((await rpc('tools/list',{})).body.error.code,-32002);
++  const notify = ()=>call('/api/mobile/mcp',{...post,body:{jsonrpc:'2.0',method:'notifications/initialized'}});
++  assert.equal((await notify()).status,409);
++  const connectivity = await rpc('initialize',{protocolVersion:'2025-06-18'});
++  assert.equal(connectivity.body.result.serverInfo.name,'omh-runtime');
++  assert.equal(connectivity.body.result.protocolVersion,'2025-06-18');
++  assert.deepEqual(await notify(),{status:202,body:null});
++  const tools = await rpc('tools/list',{});
++  assert.deepEqual(tools.body.result.tools.map(t=>t.name).sort(),['omh_status','omh_task_list']);
++  const listing = await rpc('tools/call',{name:'omh_task_list',arguments:{}});
++  assert.equal(listing.body.result.isError,false);
++  const executed = JSON.parse(listing.body.result.content[0].text);
++  assert(executed.some(t=>t.kind==='workspace.read'&&t.status==='completed'));
++  assert.equal((await rpc('tools/call',{name:'omh_queue_read',arguments:{}})).body.error.code,-32601);
++  assert.equal((await rpc('tools/call',{name:'workspace.write',arguments:{}})).body.error.code,-32601);
++  console.log('PASS pinned runtime boot, loopback auth and CSRF, real local workspace task + read-only MCP, no external model.');
++} finally {
++  if (fixture) await fixture.stop();
++  if (workspace) await rm(workspace,{recursive:true,force:true});
++}
+diff --git a/clean-ios/local-runtime/mobile-runtime.mjs b/clean-ios/local-runtime/mobile-runtime.mjs
+new file mode 100644
+index 0000000..7169b2c
+--- /dev/null
++++ b/clean-ios/local-runtime/mobile-runtime.mjs
+@@ -0,0 +1,240 @@
++import {timingSafeEqual} from 'node:crypto';
++import {get} from 'node:http';
++import {lstat, mkdir, readFile, writeFile} from 'node:fs/promises';
++import {join, resolve} from 'node:path';
++import {pathToFileURL} from 'node:url';
++import {createDashboardServer, readState} from './harness/scripts/omh-dashboard.mjs';
++import {TaskQueue} from './harness/modules/task-queue.mjs';
++import {makeHandlers} from './harness/modules/queue-handlers.mjs';
++
++export const HARNESS_REVISION = '0f6648944df1a5fb267ed5e16f4042b4bf66d1d9';
++export const PROOF_FILE = 'omh-local-workspace.txt';
++export const PROOF_TEXT = 'OpenMind Harness local workspace verified.\n';
++const HOST = '127.0.0.1';
++const nativeAPI = new Map([
++  ['/api/session', ['GET']],
++  ['/api/state', ['GET']],
++  ['/api/chat', ['GET', 'POST']],
++  ['/api/mobile/status', ['GET']],
++  ['/api/mobile/workspace/check', ['POST']],
++  ['/api/mobile/mcp', ['POST']],
++]);
++const ordinaryAPI = new Set(['/api/session', '/api/state', '/api/chat']);
++const localTools = new Set(['omh_status', 'omh_task_list']);
++
++function reply(response, status, value) {
++  response.writeHead(status, {
++    'Cache-Control': 'no-store',
++    'Content-Type': 'application/json; charset=utf-8',
++    'X-Content-Type-Options': 'nosniff',
++  });
++  response.end(JSON.stringify(value));
++}
++function same(a, b) {
++  if (typeof a !== 'string' || typeof b !== 'string') return false;
++  const alo = Buffer.from(a), blo = Buffer.from(b);
++  return alo.length === blo.length && timingSafeEqual(alo, blo);
++}
++async function readJSON(request) {
++  const chunks = [];
++  let size = 0;
++  for await (const chunk of request) {
++    size += chunk.length;
++    if (size > 4_096) throw new Error('Invalid request');
++    chunks.push(chunk);
++  }
++  const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
++  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error('Invalid request');
++  return json;
++}
++// Bootstrap the same CSRF token the pinned Dashboard client sees, without
++// opening an unguarded second port and without sending it anywhere external.
++function ownSession(port, authorization) {
++  return new Promise((complete, fail) => {
++    const req = get({hostname: HOST, port, path: '/api/session', headers: {Authorization: authorization}}, res => {
++      const chunks = [];
++      let size = 0;
++      res.on('error', fail);
++      res.on('data', chunk => {
++        size += chunk.length;
++        if (size > 1_024) { req.destroy(new Error('Local session response invalid')); return; }
++        chunks.push(chunk);
++      });
++      res.on('end', () => {
++        try {
++          const {csrf} = JSON.parse(Buffer.concat(chunks).toString('utf8'));
++          if (res.statusCode !== 200 || !/^[a-f0-9]{64}$/.test(csrf)) throw new Error('Local session response invalid');
++          complete(csrf);
++        } catch (error) { fail(error); }
++      });
++    });
++    req.once('error', fail);
++    req.setTimeout(3_000, () => req.destroy(new Error('Local session did not respond')));
++  });
++}
++
++export async function startMobileRuntime({token, workspace, state = join(workspace, '.omh')}) {
++  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw new TypeError('Incorrect launch token');
++  workspace = resolve(workspace);
++  state = resolve(state);
++  for (const key of ['OMH_DISCOVERY_TOKEN', 'OMH_DASHBOARD_ADMIN_TOKEN', 'OMH_WEB_ACCESS_TOKEN',
++                     'OMH_DESKTOP_PINNED_MCP', 'ELECTRON_RUN_AS_NODE']) {
++    delete process.env[key];
++  }
++  // MCP's pinned module captures paths at module evaluation. Exactly one
++  // workspace and one runtime are allowed per guest Node process.
++  process.env.OMH_WORKSPACE = workspace;
++  process.env.OMH_STATE_DIR = state;
++  await mkdir(workspace, {recursive: true, mode: 0o700});
++  await mkdir(state, {recursive: true, mode: 0o700});
++  const proofPath = join(workspace, PROOF_FILE);
++  await writeFile(proofPath, PROOF_TEXT, {flag:'wx', mode:0o600}).catch(error => {
++    if (error.code !== 'EEXIST') throw error;
++  });
++  const mcp = await import('./harness/scripts/omh-mcp.mjs');
++  const authorization = 'Basic ' + Buffer.from('omh:' + token).toString('base64');
++  const server = await createDashboardServer(state, {workspace, chatEnv: Object.create(null)});
++  const [pinnedHandler] = server.listeners('request');
++  if (server.listenerCount('request') !== 1 || typeof pinnedHandler !== 'function') throw new Error('Unexpected upstream listener');
++  server.removeListener('request', pinnedHandler);
++  let csrf = '';
++  let proofActive = false;
++  let mcpNegotiated = false;
++  let mcpInitialized = false;
++
++  async function route(request, response) {
++    const port = server.address()?.port;
++    const origin = 'http://' + HOST + ':' + port;
++    if (!port || request.headers.host !== HOST + ':' + port || request.socket.remoteAddress !== HOST ||
++        request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'none' &&
++        request.headers['sec-fetch-site'] !== 'same-origin') {
++      return reply(response, 403, {error:'Local runtime requests only'});
++    }
++    if (!same(request.headers.authorization, authorization)) return reply(response, 401, {error:'Runtime authentication required'});
++    const path = request.url;
++    const methods = nativeAPI.get(path);
++    if (!methods) return reply(response, 404, {error:'Not found'});
++    if (!methods.includes(request.method)) return reply(response, 405, {error:'Method not allowed'});
++    if (ordinaryAPI.has(path)) {
++      return await pinnedHandler.call(server, request, response);
++    }
++    if (path === '/api/mobile/status') {
++      const runtimeState = await readState(state);
++      return reply(response, 200, {
++        runtime: 'OpenMind Harness',
++        revision: HARNESS_REVISION,
++        platform: {os:process.platform, arch:process.arch},
++        counts:runtimeState.counts,
++      });
++    }
++    if (!csrf || request.headers.origin !== origin || !same(request.headers['x-omh-csrf'], csrf)) {
++      return reply(response, 403, {error:'Runtime submission is not authorized'});
++    }
++    if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
++      return reply(response, 415, {error:'JSON required'});
++    }
++    let message;
++    try { message = await readJSON(request); }
++    catch { return reply(response, 400, {error:'Invalid request'}); }
++
++    if (path === '/api/mobile/workspace/check') {
++      if (Object.keys(message).length) return reply(response, 400, {error:'Workspace check takes no arguments'});
++      if (proofActive) return reply(response, 409, {error:'Workspace check already running'});
++      proofActive = true;
++      try {
++        // No caller can provide a path, shell command, or approval. Restrict
++        // the actual queue worker to this one task ID and this one handler.
++        // Check the fixture content before executing; do not return arbitrary
++        // user files if a previously installed workspace was changed.
++        const file = await lstat(proofPath);
++        if (!file.isFile() || file.size !== Buffer.byteLength(PROOF_TEXT)) {
++          return reply(response, 409, {error:'Local proof file changed'});
++        }
++        const installed = await readFile(proofPath,{encoding:'utf8',flag:'r'});
++        if (installed !== PROOF_TEXT) return reply(response, 409, {error:'Local proof file changed'});
++        const handlers = makeHandlers(workspace, {stateDir:state});
++        const queue = await new TaskQueue(join(state,'tasks.json'), {'workspace.read':handlers['workspace.read']}).load();
++        const queued = await queue.enqueue('workspace.read', {path:PROOF_FILE});
++        const finished = await queue.runById(queued.id);
++        if (finished?.status !== 'completed' || finished.result !== PROOF_TEXT) {
++          return reply(response, 500, {error:'Pinned Harness did not complete the local read'});
++        }
++        return reply(response, 200, {
++          runtime:'OpenMind Harness',
++          revision:HARNESS_REVISION,
++          kind:finished.kind,
++          status:finished.status,
++          result:finished.result,
++        });
++      } finally { proofActive = false; }
++    }
++
++    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
++        (Object.hasOwn(message,'id') && message.id !== null && typeof message.id !== 'string' &&
++         !Number.isSafeInteger(message.id))) {
++      return reply(response, 400, {error:'Invalid local MCP request'});
++    }
++    if (message.method === 'notifications/initialized' && !Object.hasOwn(message,'id')) {
++      if (!mcpNegotiated) return reply(response,409,{error:'Initialize the local MCP bridge first'});
++      mcpInitialized = true;
++      response.writeHead(202, {'Cache-Control':'no-store'});
++      return response.end();
++    }
++    if (!Object.hasOwn(message,'id')) return reply(response, 400, {error:'Local MCP request ID required'});
++    if (!['initialize','ping','tools/list','tools/call'].includes(message.method) ||
++        (message.method === 'tools/call' && !localTools.has(message.params?.name))) {
++      return reply(response, 200, {jsonrpc:'2.0', id:message.id,error:{code:-32601,message:'Tool or method is not available locally'}});
++    }
++    if ((message.method === 'tools/list' || message.method === 'tools/call') && !mcpInitialized) {
++      return reply(response,200,{jsonrpc:'2.0',id:message.id,error:{code:-32002,message:'Local MCP is not initialized'}});
++    }
++    const result = await mcp.handleRPC(message);
++    if (message.method === 'initialize' && result?.result?.serverInfo?.name === 'omh-runtime') {
++      mcpNegotiated = true;
++      mcpInitialized = false;
++    }
++    if (message.method === 'tools/list' && Array.isArray(result?.result?.tools)) {
++      result.result.tools = result.result.tools.filter(tool => localTools.has(tool.name));
++    }
++    return reply(response, 200, result);
++  }
++
++  server.on('request', (request,response) => {
++    route(request,response).catch(() => {
++      if (!response.headersSent) reply(response,500,{error:'The on-device runtime could not complete the request'});
++      else response.destroy();
++    });
++  });
++  await new Promise((complete,fail) => {
++    server.once('error',fail);
++    server.listen(0, HOST, () => {server.removeListener('error',fail);complete();});
++  });
++  const port = server.address().port;
++  try { csrf = await ownSession(port, authorization); }
++  catch (error) { server.close();server.closeAllConnections();throw error; }
++  let closing;
++  const stop = () => closing ??= new Promise(complete => {
++    server.close(complete);
++    server.closeAllConnections();
++  });
++  return {port,stop};
++}
++
++if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
++  try {
++    // Never accept a URL, port, command, or arbitrary code from argv.
++    if (process.argv.length !== 2) throw new Error('Fixed local runtime entrypoint');
++    if (process.platform !== 'linux' || process.arch !== 'arm64') throw new Error('Wrong bundled guest architecture');
++    // The runtime path is fixed. The proof and persistent state live in
++    // the guest, not in the app bundle or a connected desktop.
++    const {port,stop} = await startMobileRuntime({token: process.env.OMH_MOBILE_TOKEN, workspace:'/root/workspace'});
++    delete process.env.OMH_MOBILE_TOKEN;
++    process.once('SIGTERM', () => { void stop(); });
++    process.once('SIGINT', () => { void stop(); });
++    process.stdout.write('OMH_MOBILE_READY ' + port + '\n');
++  } catch {
++    delete process.env.OMH_MOBILE_TOKEN;
++    process.stderr.write('OMH_MOBILE_FAILED START\n');
++    process.exitCode = 1;
++  }
++}
+diff --git a/clean-ios/project-embedded.yml b/clean-ios/project-embedded.yml
+new file mode 100644
+index 0000000..6f702e4
+--- /dev/null
++++ b/clean-ios/project-embedded.yml
+@@ -0,0 +1,98 @@
++name: OpenMindEmbedded
++options:
++  deploymentTarget:
++    iOS: "16.0"
++packages:
++  OMHMCP:
++    path: Vendor/OMHMCP
++targets:
++  OpenMindEmbedded:
++    type: application
++    platform: iOS
++    sources:
++      - path: App
++      - path: Embedded
++        excludes: [Info.plist]
++      - path: ../ish-arm64/tools/fakefs.c
++      - path: ../build/omh-mobile-root.tar.gz
++        buildPhase: resources
++      - path: ../build/omh-mobile-root.tar.gz.sha256
++        buildPhase: resources
++    dependencies:
++      - package: OMHMCP
++        product: OMHMCP
++    info:
++      path: Embedded/Info.plist
++      properties:
++        CFBundleDisplayName: OpenMind
++        UILaunchScreen: {}
++        LSRequiresIPhoneOS: true
++        NSAppTransportSecurity:
++          NSExceptionDomains:
++            "127.0.0.1":
++              NSExceptionAllowsInsecureHTTPLoads: true
++        NSLocalNetworkUsageDescription: Connect to a model provider or MCP Bridge that you choose.
++    settings:
++      base:
++        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.embedded
++        PRODUCT_MODULE_NAME: OpenMind
++        TARGETED_DEVICE_FAMILY: "1,2"
++        MARKETING_VERSION: "0.1.0"
++        CURRENT_PROJECT_VERSION: "1"
++        SKIP_INSTALL: NO
++        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
++        SUPPORTS_MACCATALYST: NO
++        SWIFT_VERSION: "5.0"
++        CLANG_ENABLE_OBJC_ARC: YES
++        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Embedded/OMHEmbeddedGuest.h"
++        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OMH_EMBEDDED_GUEST"
++        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) GUEST_ARM64=1 OMH_APP=1"
++        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../ish-arm64 $(SRCROOT)/../ish-arm64/deps/libarchive/libarchive"
++        ARCHS: arm64
++        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64 i386
++        OTHER_LDFLAGS:
++          - "$(inherited)"
++          - "$(SRCROOT)/../build/embedded-ios/$(PLATFORM_NAME)/libish.a"
++          - "$(SRCROOT)/../build/embedded-ios/$(PLATFORM_NAME)/libish_emu.a"
++          - "$(SRCROOT)/../build/embedded-ios/$(PLATFORM_NAME)/libfakefs.a"
++          - "$(SRCROOT)/../build/embedded-ios/$(PLATFORM_NAME)/libarchive.a"
++          - "-lsqlite3"
++          - "-lz"
++          - "-lbz2"
++          - "-liconv"
++          - "-lxml2"
++  OpenMindEmbeddedUnitTests:
++    type: bundle.unit-test
++    platform: iOS
++    sources: [NativeChatTests]
++    dependencies:
++      - target: OpenMindEmbedded
++    settings:
++      base:
++        GENERATE_INFOPLIST_FILE: YES
++        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.embedded.unittests
++        BUNDLE_LOADER: "$(TEST_HOST)"
++        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/OpenMindEmbedded.app/OpenMindEmbedded"
++        ARCHS: arm64
++        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64 i386
++  OpenMindEmbeddedUITests:
++    type: bundle.ui-testing
++    platform: iOS
++    sources: [EmbeddedUITests]
++    dependencies:
++      - target: OpenMindEmbedded
++    settings:
++      base:
++        GENERATE_INFOPLIST_FILE: YES
++        PRODUCT_BUNDLE_IDENTIFIER: app.jackfruit686.openmind-harness.embedded.uitests
++        ARCHS: arm64
++        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64 i386
++schemes:
++  OpenMindEmbedded:
++    build:
++      targets:
++        OpenMindEmbedded: all
++        OpenMindEmbeddedUnitTests: [test]
++        OpenMindEmbeddedUITests: [test]
++    test:
++      targets: [OpenMindEmbeddedUnitTests, OpenMindEmbeddedUITests]
+diff --git a/clean-ios/scripts/build-embedded-ios-libraries.sh b/clean-ios/scripts/build-embedded-ios-libraries.sh
+new file mode 100644
+index 0000000..fc99f2d
+--- /dev/null
++++ b/clean-ios/scripts/build-embedded-ios-libraries.sh
+@@ -0,0 +1,49 @@
++#!/usr/bin/env bash
++# Build the pinned in-process iSH libraries without any iSH app/UI targets.
++set -euo pipefail
++platform="${1:?Supply iphonesimulator or iphoneos}"
++case "$platform" in
++  iphonesimulator) target=arm64-apple-ios16.0-simulator ;;
++  iphoneos) target=arm64-apple-ios16.0 ;;
++  *) echo 'Only iOS device and simulator targets are allowed' >&2; exit 2 ;;
++esac
++root="$(cd "$(dirname "$0")/../.." && pwd)"
++engine="$root/ish-arm64"
++build="$root/build/embedded-ios/$platform"
++sdk="$(xcrun --sdk "$platform" --show-sdk-path)"
++sha="$(git -C "$root" rev-parse HEAD:ish-arm64)"
++[[ "$sha" == "a4d4daf98122953869f158a9241c29ca6fe4db82" ]]
++command -v ld.lld >/dev/null || { echo "LLVM ld.lld is required to link the ARM64 guest VDSO" >&2; exit 1; }
++mkdir -p "$build"
++cat > "$build/cross.ini" <<CROSS
++[binaries]
++c = ['xcrun', '--sdk', '$platform', 'clang']
++ar = ['xcrun', '--sdk', '$platform', 'ar']
++strip = ['xcrun', '--sdk', '$platform', 'strip']
++
++[host_machine]
++system = 'darwin'
++cpu_family = 'aarch64'
++cpu = 'arm64'
++endian = 'little'
++
++[properties]
++needs_exe_wrapper = true
++
++[built-in options]
++c_args = ['-target', '$target', '-isysroot', '$sdk']
++c_link_args = ['-target', '$target', '-isysroot', '$sdk']
++CROSS
++if [[ ! -f "$build/meson-private/coredata.dat" ]]; then
++  CC_FOR_BUILD='xcrun clang' meson setup "$build" "$engine" --cross-file "$build/cross.ini" \
++    --buildtype=release --default-library=static -Dguest_arch=arm64 -Dkernel=ish -Dengine=asbestos -Dlog=
++fi
++ninja -C "$build" libish.a libish_emu.a libfakefs.a
++xcodebuild -project "$engine/deps/libarchive.xcodeproj" -target libarchive -configuration Release \
++  -sdk "$platform" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
++  "CONFIGURATION_BUILD_DIR=$build" "SYMROOT=$build/libarchive-products" \
++  "OBJROOT=$build/libarchive-objects" ONLY_ACTIVE_ARCH=YES build
++for lib in libish.a libish_emu.a libfakefs.a libarchive.a; do
++  test -s "$build/$lib"
++  test "$(xcrun lipo -archs "$build/$lib")" = arm64
++done
+diff --git a/clean-ios/scripts/build-local-runtime.sh b/clean-ios/scripts/build-local-runtime.sh
+new file mode 100755
+index 0000000..15e01c7
+--- /dev/null
++++ b/clean-ios/scripts/build-local-runtime.sh
+@@ -0,0 +1,110 @@
++#!/bin/bash
++# Build the no-JIT AArch64 guest payload for the native SwiftUI app. This
++# deliberately never invokes the existing OpenCode rootfs/IPA build.
++set -euo pipefail
++
++ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
++PIN=0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
++ALPINE_VERSION=3.21.0
++ALPINE_FILE="alpine-minirootfs-$ALPINE_VERSION-aarch64.tar.gz"
++ALPINE_BASE=https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64
++NODE_APK=22.23.5-r0
++HARNESS_DIR="${HARNESS_DIR:-$ROOT/harness}"
++ISH_BUILD="${ISH_BUILD:-$ROOT/ish-arm64/build-arm64-release}"
++OUT="${OUT:-$ROOT/build/omh-mobile-root.tar.gz}"
++APP_ROOT="$ROOT/clean-ios/local-runtime"
++[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || {
++  echo "This guest build needs the vendored AArch64 iSH emulator built on Apple Silicon." >&2; exit 1;
++}
++[[ "$(git -C "$HARNESS_DIR" rev-parse HEAD)" == "$PIN" ]] || {
++  echo "Provide HARNESS_DIR at the pinned Harness commit $PIN." >&2; exit 1;
++}
++for f in "$ISH_BUILD/ish" "$ISH_BUILD/tools/fakefsify" "$ISH_BUILD/tools/unfakefsify"; do
++  [[ -x "$f" ]] || { echo "Missing vendored ARM64 tool: $f (see make emulator)." >&2; exit 1; }
++done
++WORK=$(mktemp -d "${TMPDIR:-/tmp}/omh-mobile-root.XXXXXX")
++guest_pid=
++cleanup() {
++  if [[ -n "$guest_pid" ]]; then
++    kill "$guest_pid" 2>/dev/null || true
++    wait "$guest_pid" 2>/dev/null || true
++  fi
++  rm -rf "$WORK"
++}
++trap cleanup EXIT
++trap 'exit 130' INT
++trap 'exit 143' TERM
++mkdir -p "$(dirname "$OUT")"
++cd "$WORK"
++
++curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
++  --connect-timeout 15 --max-time 120 -o "$ALPINE_FILE" "$ALPINE_BASE/$ALPINE_FILE"
++curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
++  --connect-timeout 15 --max-time 60 -o alpine.sha256 "$ALPINE_BASE/$ALPINE_FILE.sha256"
++ALPINE_SHA="$(awk 'NR==1 {print $1}' alpine.sha256)"
++[[ "$ALPINE_SHA" =~ ^[a-f0-9]{64}$ ]]
++printf '%s  %s\n' "$ALPINE_SHA" "$ALPINE_FILE" | shasum -a 256 -c -
++"$ISH_BUILD/tools/fakefsify" "$ALPINE_FILE" build-root
++
++# apk uses the keys supplied by the checksummed Alpine image. Install only
++# the pinned Node runtime and CA roots. No npm, OpenCode, shell server, git,
++# Python, native offload, bubblewrap or downloaded model is included.
++"$ISH_BUILD/ish" -f "$WORK/build-root" /bin/sh -s -- "$NODE_APK" <<'GUEST'
++set -eu
++printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf
++apk update
++apk upgrade --no-progress
++apk add --no-progress "nodejs=$1" ca-certificates
++mkdir -p /dev/pts /proc /root/workspace
++test -x /bin/busybox
++test -x /usr/bin/node
++: > /etc/resolv.conf
++apk cache clean
++GUEST
++
++payload="$WORK/payload"
++install -d "$payload/opt/omh/harness" "$payload/lib" "$payload/ish" "$payload/root/workspace"
++# Archive only the exact ref; uncommitted workspace material cannot enter.
++# Retain any imported runtime plug-in resources, but not the browser frontend.
++git -C "$HARNESS_DIR" archive "$PIN" \
++  LICENSE lib modules plugins/omjb-mcp \
++  scripts/omh-dashboard.mjs scripts/omh-runtime.mjs scripts/omh-mcp.mjs \
++  scripts/omh-daemon.mjs scripts/omh-launcher.mjs | tar -x -C "$payload/opt/omh/harness"
++find "$payload/opt/omh/harness/modules" -type f -name '*.test.mjs' -delete
++rm -f "$payload/opt/omh/harness/plugins/omjb-mcp/query.py"
++install -m 0644 "$APP_ROOT/mobile-runtime.mjs" "$payload/opt/omh/mobile-runtime.mjs"
++printf '%s\n' 'OpenMind Harness local workspace verified.' > "$payload/root/workspace/omh-local-workspace.txt"
++patch_root="$ROOT/ish-arm64/app/RootfsPatch.bundle"
++for polyfill in wasm-polyfill.js fetch-polyfill.js; do
++  install -m 0644 "$patch_root/files/lib/$polyfill" "$payload/lib/$polyfill"
++done
++/usr/libexec/PlistBuddy -c 'Print :version' "$patch_root/manifest.plist" > "$payload/ish/overlay-version"
++printf '{"harness":"%s","alpine":"%s","alpine_sha256":"%s","node_apk":"%s"}\n' \
++  "$PIN" "$ALPINE_VERSION" "$ALPINE_SHA" "$NODE_APK" > "$payload/opt/omh/build-manifest.json"
++COPYFILE_DISABLE=1 tar -czf "$WORK/payload.tgz" -C "$payload" .
++"$ISH_BUILD/ish" -f "$WORK/build-root" /bin/sh -c 'cd / && tar xzf -' < "$WORK/payload.tgz"
++"$ISH_BUILD/ish" -f "$WORK/build-root" /usr/bin/node --version
++
++# Export first, then verify a separately imported copy of the actual delivered
++# archive. Smoke state and ephemeral validation tokens do not ship.
++image="$WORK/omh-mobile-root.tar.gz"
++"$ISH_BUILD/tools/unfakefsify" build-root "$image"
++"$ISH_BUILD/tools/fakefsify" "$image" smoke-root
++fixture_token="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
++"$ISH_BUILD/ish" -f "$WORK/smoke-root" /bin/sh -c \
++  "export OMH_MOBILE_TOKEN=$fixture_token; exec /usr/bin/node /opt/omh/mobile-runtime.mjs" > "$WORK/guest.log" 2>&1 &
++guest_pid=$!
++port=
++for ((i=0;i<120;i++)); do
++  port="$(sed -nE 's/^OMH_MOBILE_READY ([0-9]+)$/\1/p' "$WORK/guest.log" | head -n1)"
++  if [[ -n "$port" ]]; then break; fi
++  if ! kill -0 "$guest_pid" 2>/dev/null; then break; fi
++  sleep 1
++done
++[[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || { tail -n30 "$WORK/guest.log" >&2; exit 1; }
++OMH_MOBILE_TOKEN="$fixture_token" node "$APP_ROOT/check-mobile-runtime.mjs" --port "$port" --expect-arm64
++output_tmp="$OUT.tmp.$$"
++install -m 0644 "$image" "$output_tmp"
++mv -f "$output_tmp" "$OUT"
++shasum -a 256 "$OUT" | awk '{print $1}' > "$OUT.sha256"
++printf 'Verified bundled ARM64 guest archive: %s\n' "$OUT"
+diff --git a/clean-ios/scripts/package-embedded-ipa.sh b/clean-ios/scripts/package-embedded-ipa.sh
+new file mode 100644
+index 0000000..f43e68a
+--- /dev/null
++++ b/clean-ios/scripts/package-embedded-ipa.sh
+@@ -0,0 +1,60 @@
++#!/usr/bin/env bash
++set -euo pipefail
++archive="${1:?Supply the device archive path}"
++out="${2:?Supply the unsigned artifact output directory}"
++app="$archive/Products/Applications/OpenMindEmbedded.app"
++[[ -d "$app" ]]
++mkdir -p "$out"
++stage="$(mktemp -d)"
++trap 'rm -rf "$stage"' EXIT
++mkdir "$stage/Payload"
++ditto "$app" "$stage/Payload/OpenMindEmbedded.app"
++name=OpenMind-Embedded-Universal-Unsigned.ipa
++ditto -c -k --keepParent "$stage/Payload" "$out/$name"
++python3 - "$out/$name" <<'PY'
++import hashlib, pathlib, plistlib, re, subprocess, sys, tempfile, zipfile
++with zipfile.ZipFile(sys.argv[1]) as ipa:
++    assert ipa.testzip() is None
++    app = "Payload/OpenMindEmbedded.app/"
++    names = ipa.namelist()
++    assert len(names) == len(set(names))
++    assert all(name == "Payload/" or name.startswith(app) for name in names)
++    assert not any("embedded.mobileprovision" in name or "_CodeSignature/" in name or ".." in name.split('/') for name in names)
++    info = plistlib.loads(ipa.read(app + "Info.plist"))
++    assert info["UIDeviceFamily"] == [1, 2]
++    assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
++    assert info["CFBundleIdentifier"] == "app.jackfruit686.openmind-harness.embedded"
++    ats = info.get("NSAppTransportSecurity", {})
++    assert ats == {"NSExceptionDomains": {"127.0.0.1": {"NSExceptionAllowsInsecureHTTPLoads": True}}}
++    assert not any("OpenCode" in name or "TerminalViewController" in name or name.endswith(('.html','.storyboardc')) for name in names)
++    with ipa.open(app + "omh-mobile-root.tar.gz") as image:
++        digest = hashlib.file_digest(image, "sha256").hexdigest()
++    assert digest == ipa.read(app + "omh-mobile-root.tar.gz.sha256").decode().strip()
++    assert digest == pathlib.Path("build/omh-mobile-root.tar.gz.sha256").read_text().strip()
++    executable = ipa.read(app + info["CFBundleExecutable"])
++    with tempfile.NamedTemporaryFile() as binary:
++        binary.write(executable)
++        binary.flush()
++        platform = subprocess.check_output(["xcrun", "vtool", "-show-build", binary.name], text=True)
++        assert re.search(r"^\s*platform\s+IOS\s*$", platform, re.MULTILINE), platform
++        architecture = subprocess.check_output(["xcrun", "lipo", "-archs", binary.name], text=True).split()
++        assert architecture == ["arm64"], architecture
++        load_commands = subprocess.check_output(["xcrun", "otool", "-l", binary.name], text=True)
++        assert "LC_CODE_SIGNATURE" not in load_commands
++print("Verified unsigned ARM64 iOS device app for iPhone/iPad, exact embedded guest image, and no legacy HTML/UI resources.")
++PY
++(cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
++base="$(git rev-parse HEAD)"
++tree="$(git write-tree)"
++test -n "${EMBEDDED_BASE_SHA:-}" && test "$base" = "$EMBEDDED_BASE_SHA"
++test -n "${EMBEDDED_APP_TREE:-}" && test "$tree" = "$EMBEDDED_APP_TREE"
++test -n "${EMBEDDED_CLEAN_TREE:-}" && test "$(git rev-parse "$tree:clean-ios")" = "$EMBEDDED_CLEAN_TREE"
++test -n "${GITHUB_SHA:-}" && test -n "${EMBEDDED_OVERLAY_SHA256:-}"
++printf '%s\n' "$base" > "$out/SOURCE-BASE-COMMIT.txt"
++printf '%s\n' "$tree" > "$out/SOURCE-OVERLAY-TREE.txt"
++printf '%s\n' "$EMBEDDED_CLEAN_TREE" > "$out/SOURCE-CLEAN-IOS-TREE.txt"
++printf '%s\n' "$EMBEDDED_OVERLAY_SHA256" > "$out/SOURCE-OVERLAY-SHA256"
++printf '%s\n' "$GITHUB_SHA" > "$out/PACKAGING-WORKFLOW-COMMIT.txt"
++cp build/omh-mobile-root.tar.gz.sha256 "$out/GUEST-ROOTFS-SHA256"
++printf '%s\n' "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-tjcrims0nx/omh-iOS}/actions/runs/${GITHUB_RUN_ID:-local}" > "$out/ACCEPTANCE-RUN.txt"
++printf '%s\n' 'Unsigned iPhone/iPad device payload with embedded ARM64 Linux Harness. Verified on a fresh iPad simulator; a signed physical-device install was not tested.' > "$out/README.txt"
