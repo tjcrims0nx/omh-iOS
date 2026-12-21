@@ -250,8 +250,9 @@ final class NativeWorkspaceTests: XCTestCase {
         for (id, title) in [("review", "Review some code"), ("explain", "Explain a concept"), ("plan", "Plan a project")] {
             let suggestion = app.buttons["native-chat-suggestion-" + id]
             XCTAssertTrue(suggestion.waitForExistence(timeout: 8))
-            XCTAssertGreaterThanOrEqual(suggestion.frame.height, 44)
-            XCTAssertGreaterThanOrEqual(suggestion.frame.width, 44)
+            // XCUI can report a 44-point frame as 43.99999999999997.
+            XCTAssertGreaterThanOrEqual(suggestion.frame.height, 44 - 0.000001)
+            XCTAssertGreaterThanOrEqual(suggestion.frame.width, 44 - 0.000001)
             try press(suggestion)
             XCTAssertEqual(composer.value as? String, title)
             XCTAssertFalse(app.keyboards.firstMatch.exists, "A suggestion should fill the composer without forcing keyboard focus")
@@ -275,8 +276,29 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(afterDiscard?.isEmpty ?? true)
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = .landscapeLeft
-            XCTAssertTrue(app.buttons["native-chat-provider-settings"].waitForExistence(timeout: 10))
+            let providerSettings = app.buttons["native-chat-provider-settings"]
+            let sidebarToggle = app.buttons["native-chat-sidebar-toggle"]
+            XCTAssertTrue(providerSettings.waitForExistence(timeout: 10))
+            XCTAssertTrue(sidebarToggle.waitForExistence(timeout: 10))
             photo("04-landscape-sidebar")
+
+            try press(app.buttons["native-chat-suggestion-plan"])
+            let expandedX = sidebarToggle.frame.minX
+            XCTAssertEqual(sidebarToggle.label, "Hide sidebar")
+            try press(sidebarToggle)
+            XCTAssertFalse(providerSettings.exists)
+            XCTAssertEqual(sidebarToggle.label, "Show sidebar")
+            XCTAssertLessThan(sidebarToggle.frame.minX, expandedX - 150)
+            XCTAssertEqual(composer.value as? String, "Plan a project")
+            photo("14-sidebar-collapsed")
+
+            try press(sidebarToggle)
+            XCTAssertTrue(providerSettings.waitForExistence(timeout: 10))
+            XCTAssertEqual(sidebarToggle.label, "Hide sidebar")
+            XCTAssertEqual(sidebarToggle.frame.minX, expandedX, accuracy: 1)
+            XCTAssertEqual(composer.value as? String, "Plan a project")
+            try press(app.buttons["native-chat-new"])
+            try discardChat(app)
         }
         try await checkStream(app, reduced: false)
         app.terminate()

@@ -17,6 +17,7 @@ struct NativeChatView: View {
     @State private var composerFocused = false
     @StateObject private var composerInput = NativeComposerInput()
     @State private var drawerOpen = false
+    @State private var sidebarCollapsed = false
     @State private var deferredNavigation: (() -> Void)?
     @State private var importOpen = false
     @State private var importTypes: [UTType] = [.plainText]
@@ -74,7 +75,7 @@ struct NativeChatView: View {
         GeometryReader { geometry in
             let wide = horizontalSize == .regular && geometry.size.width >= 760
             HStack(spacing: 0) {
-                if wide {
+                if wide && !sidebarCollapsed {
                     sidebar(inDrawer: false)
                         .frame(width: 222)
                 }
@@ -143,6 +144,19 @@ struct NativeChatView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open navigation")
                 .accessibilityIdentifier("native-chat-navigation")
+            } else {
+                Button {
+                    sidebarCollapsed.toggle()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .foregroundStyle(NativeChatPalette.accent)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(sidebarCollapsed ? "Show sidebar" : "Hide sidebar")
+                .accessibilityIdentifier("native-chat-sidebar-toggle")
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("OpenMind")
