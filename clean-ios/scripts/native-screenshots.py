@@ -14,7 +14,9 @@ def required(family):
         full += [mode + "-" + phase for phase in ("thinking", "partial-reply", "completed-reply", "cancelled")]
     frames = [f"{mode}-{phase}-orb-frame-{index}" for mode in ("full", "reduced")
               for phase in ("idle", "thinking", "streaming", "completed") for index in range(3)]
-    return ["Native-" + name for name in full] + frames
+    backdrop = [f"Native-backdrop-{mode}-{index}"
+                for mode, count in (("full", 4), ("reduced", 3)) for index in range(count)]
+    return ["Native-" + name for name in full] + frames + backdrop
 
 
 def verify(folder, family):

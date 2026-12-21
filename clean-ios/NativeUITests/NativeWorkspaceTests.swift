@@ -184,6 +184,7 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(app.buttons["native-chat-model"])
         try press(app.buttons["Ollama (local)"])
         try await NativeOrbEvidence.check(app, id: "native-orb-silver", name: mode + "-idle", reduced: reduced, in: self)
+        try await NativeBackdropEvidence.check(app, reduced: reduced, in: self)
 
         try sendFixturePrompt("Motion proof " + mode, in: app, composer: composer)
         try await signalFixture(path + "-complete/waiting")

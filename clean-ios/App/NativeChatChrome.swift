@@ -15,17 +15,68 @@ enum NativeChatPalette {
     static let attention = Color(red: 0.988, green: 0.785, blue: 0.675)
 }
 
+/// Native adaptation of the two pre-redesign desktop light currents. Only their
+/// centers move; the existing ink, purple stops, opacities and radii stay put.
+struct NativeChatCurrents: Equatable {
+    let upper: UnitPoint
+    let lower: UnitPoint
+    static let still = Self(upper: .topTrailing, lower: .bottomLeading)
+
+    static func moving(at elapsed: TimeInterval) -> Self {
+        let lower = sweep(elapsed + 4, leg: 11)
+        let upper = sweep(elapsed + 9, leg: 15)
+        return Self(upper: UnitPoint(x: 1.04 - 0.08 * upper, y: 0.03 - 0.07 * upper),
+                    lower: UnitPoint(x: -0.04 + 0.09 * lower, y: 0.96 + 0.08 * lower))
+    }
+
+    // CSS ease-in-out is cubic-bezier(.42,0,.58,1). Fold the clock at each
+    // turn, then solve the monotonic x curve to get the original y envelope.
+    private static func sweep(_ elapsed: Double, leg: Double) -> CGFloat {
+        let phase = max(0, elapsed).truncatingRemainder(dividingBy: 2 * leg) / leg
+        let x = min(phase, 2 - phase)
+        var t = x
+        for _ in 0..<4 {
+            let at = t * (1.26 + t * (-0.78 + 0.52 * t))
+            let slope = 1.26 + t * (-1.56 + 1.56 * t)
+            t -= (at - x) / slope
+        }
+        return CGFloat(t * t * (3 - 2 * t))
+    }
+}
+
 struct NativeChatBackdrop: View {
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var origin = Date()
+
+    var body: some View {
+        Group {
+            if scenePhase == .active && !systemReduceMotion && !NativeChatMotionEvidence.forceReducedMotion {
+                // This clock belongs to the decoration, not to the transcript.
+                TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { tick in
+                    NativeChatBackdropField(currents: .moving(at: tick.date.timeIntervalSince(origin)))
+                }
+            } else {
+                // No timeline to tick while inactive or when motion is reduced.
+                NativeChatBackdropField(currents: .still)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+struct NativeChatBackdropField: View {
+    let currents: NativeChatCurrents
+
     var body: some View {
         ZStack {
             NativeChatPalette.ink
             RadialGradient(colors: [Color(red: 0.28, green: 0.14, blue: 0.40).opacity(0.58), .clear],
-                           center: .topTrailing, startRadius: 42, endRadius: 570)
+                           center: currents.upper, startRadius: 42, endRadius: 570)
             RadialGradient(colors: [Color(red: 0.21, green: 0.12, blue: 0.32).opacity(0.45), .clear],
-                           center: .bottomLeading, startRadius: 16, endRadius: 430)
+                           center: currents.lower, startRadius: 16, endRadius: 430)
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
