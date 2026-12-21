@@ -174,6 +174,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.alerts["Save Password?"].exists, "The token editor must not leave a Passwords sheet over chat")
         try press(app.buttons["native-chat-model"])
         try press(app.buttons["Ollama (local)"])
+        photo(mode + "-violet-empty-chat")
         try await NativeOrbEvidence.check(app, id: "native-orb-silver", name: mode + "-idle", reduced: reduced, in: self)
 
         try sendFixturePrompt("Motion proof " + mode, in: app, composer: composer)

@@ -258,7 +258,7 @@ private struct Workspace: View {
         .overlay { RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.22), lineWidth: 1) }
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(base.ignoresSafeArea())
+        .background { NativeVioletField().ignoresSafeArea() }
     }
     private var connectionForm: some View {
         Form {

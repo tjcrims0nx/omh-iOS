@@ -88,6 +88,9 @@ struct NativeChatView: View {
                         .layoutPriority(2)
                     transcript
                         .frame(minHeight: 0)
+                        .background {
+                            if model.messages.isEmpty { NativeVioletField() }
+                        }
                     composer
                         .layoutPriority(1)
                 }
@@ -428,7 +431,7 @@ struct NativeChatView: View {
                 .overlay { Capsule().strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NativeSignalChipStyle())
             .accessibilityIdentifier("native-chat-suggestion-" + suggestion.id)
         }
     }
@@ -524,13 +527,17 @@ struct NativeChatView: View {
         .background(entry.role == .assistant ? NativeChatPalette.surface : NativeChatPalette.userBubble,
                     in: RoundedRectangle(cornerRadius: 16))
         .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(settles ? NativeChatPalette.accent.opacity(0.80) : NativeChatPalette.divider,
-                              lineWidth: settles ? 1.5 : 1)
-                .shadow(color: settles ? NativeChatPalette.accent.opacity(0.35) : .clear, radius: 8)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: settles)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if entry.role == .assistant && !settles {
+                NativeChatChromeEdge(cornerRadius: 16, role: .reply, engaged: streaming)
+            } else {
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(settles ? NativeVioletFieldTokens.reply.opacity(0.80) : NativeChatPalette.divider,
+                                  lineWidth: settles ? 1.5 : 1)
+                    .shadow(color: settles ? NativeChatPalette.accent.opacity(0.35) : .clear, radius: 8)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: settles)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -595,7 +602,9 @@ struct NativeChatView: View {
         }
         .padding(7)
         .background(NativeChatPalette.composer, in: RoundedRectangle(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
+        .overlay {
+            NativeChatChromeEdge(cornerRadius: 18, role: .composer, engaged: composerFocused)
+        }
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, horizontalSize == .regular ? 24 : 12)
