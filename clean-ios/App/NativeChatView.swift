@@ -77,10 +77,6 @@ struct NativeChatView: View {
                 if wide {
                     sidebar(inDrawer: false)
                         .frame(width: 222)
-                    Rectangle()
-                        .fill(NativeChatPalette.divider)
-                        .frame(width: 1)
-                        .accessibilityHidden(true)
                 }
                 VStack(spacing: 0) {
                     header(showsDrawerButton: !wide)
@@ -164,13 +160,15 @@ struct NativeChatView: View {
         }
         .padding(.horizontal, showsDrawerButton ? 12 : 24)
         .padding(.vertical, 8)
-        .background(NativeChatPalette.surface.opacity(0.89))
+        .background(showsDrawerButton ? NativeChatPalette.surface.opacity(0.89) : Color.clear)
         .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(NativeChatPalette.divider)
-                .frame(height: 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if showsDrawerButton {
+                Rectangle()
+                    .fill(NativeChatPalette.divider)
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
