@@ -1,5 +1,7 @@
 import Foundation
 import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 enum NativeChatPalette {
     static let ink = Color(red: 0.063, green: 0.051, blue: 0.090)
@@ -44,7 +46,118 @@ struct NativeChatCurrents: Equatable {
     }
 }
 
+/// A single, softly eased pull on the existing gradient field. This is a
+/// passive cue on blank chat, not a control, progress state, or imported shader.
+struct NativeChatTouchLight {
+    var point: UnitPoint
+    let began: Date
+    let fieldSize: CGSize
+    var released: Date?
+
+    func strength(at date: Date) -> CGFloat {
+        func smooth(_ x: Double) -> Double {
+            let p = max(0, min(1, x))
+            return p * p * (3 - 2 * p)
+        }
+        let age = date.timeIntervalSince(began)
+        let fadeStart = released.map { max(0.22, $0.timeIntervalSince(began)) } ?? age
+        return CGFloat(smooth(age / 0.22) * (1 - smooth((age - fadeStart) / 2.4)))
+    }
+}
+
+enum NativeChatContactPhase: Equatable {
+    case began, moved, ended
+}
+
+/// Direct touch observation without winning a gesture or changing hit testing.
+/// The view belongs to the transcript's decoration and only sees contact
+/// starting inside that viewport. The caller further narrows it to blank chat.
+struct NativeChatContactProbe: UIViewRepresentable {
+    var observe: (NativeChatContactPhase, CGPoint) -> Bool
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+
+    func updateUIView(_ view: Anchor, context: Context) { view.observe = observe }
+
+    final class Anchor: UIView {
+        var observe: ((NativeChatContactPhase, CGPoint) -> Bool)?
+        private weak var installedWindow: UIWindow?
+        private lazy var observer: DirectContact = {
+            let recognizer = DirectContact(target: nil, action: nil)
+            recognizer.anchor = self
+            recognizer.cancelsTouchesInView = false
+            recognizer.delaysTouchesBegan = false
+            recognizer.delaysTouchesEnded = false
+            recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            return recognizer
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard installedWindow !== window else { return }
+            installedWindow?.removeGestureRecognizer(observer)
+            installedWindow = window
+            window?.addGestureRecognizer(observer)
+        }
+    }
+
+    private final class DirectContact: UIGestureRecognizer {
+        weak var anchor: Anchor?
+        private var contact: UITouch?
+        private var lastUpdate: TimeInterval = 0
+
+        override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard contact == nil, touches.count == 1, let touch = touches.first, let anchor else {
+                stop()
+                return
+            }
+            let point = touch.location(in: anchor)
+            guard anchor.bounds.contains(point), anchor.observe?(.began, point) == true else {
+                state = .failed
+                return
+            }
+            contact = touch
+            lastUpdate = touch.timestamp
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let contact, touches.contains(contact), let anchor,
+                  contact.timestamp - lastUpdate >= 1.0 / 30.0 else { return }
+            let point = contact.location(in: anchor)
+            guard anchor.bounds.contains(point), anchor.observe?(.moved, point) == true else {
+                stop()
+                return
+            }
+            lastUpdate = contact.timestamp
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { stop() }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { stop() }
+
+        override func reset() {
+            endContact()
+            super.reset()
+        }
+
+        private func endContact() {
+            guard let touch = contact else { return }
+            contact = nil
+            if let anchor { _ = anchor.observe?(.ended, touch.location(in: anchor)) }
+        }
+
+        private func stop() {
+            endContact()
+            // This observer never enters began/recognized and cannot win.
+            state = .failed
+        }
+    }
+}
+
 struct NativeChatBackdrop: View {
+    var touchLight: NativeChatTouchLight? = nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var origin = Date()
@@ -54,7 +167,10 @@ struct NativeChatBackdrop: View {
             if scenePhase == .active && !systemReduceMotion && !NativeChatMotionEvidence.forceReducedMotion {
                 // This clock belongs to the decoration, not to the transcript.
                 TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { tick in
-                    NativeChatBackdropField(currents: .moving(at: tick.date.timeIntervalSince(origin)))
+                    let currents = NativeChatCurrents.moving(at: tick.date.timeIntervalSince(origin))
+                    let strength = touchLight?.strength(at: tick.date) ?? 0
+                    NativeChatBackdropField(currents: currents, touchPoint: touchLight?.point,
+                                            touchSize: touchLight?.fieldSize, strength: strength)
                 }
             } else {
                 // No timeline to tick while inactive or when motion is reduced.
@@ -68,15 +184,47 @@ struct NativeChatBackdrop: View {
 
 struct NativeChatBackdropField: View {
     let currents: NativeChatCurrents
+    var touchPoint: UnitPoint? = nil
+    var touchSize: CGSize? = nil
+    var strength: CGFloat = 0
+
+    private var upperWeight: CGFloat {
+        guard let target = touchPoint, let size = touchSize else { return 0 }
+        // Wide iPads are not square: compare the actual screen-point
+        // distance, keeping the existing smooth crossover width relative.
+        let scale = max(1, size.width, size.height)
+        func distance(_ point: UnitPoint) -> CGFloat {
+            let x = (point.x - target.x) * size.width / scale
+            let y = (point.y - target.y) * size.height / scale
+            return x * x + y * y
+        }
+        // Blend only near the crossover so the field never snaps between corners.
+        let f = max(0, min(1, (distance(currents.lower) - distance(currents.upper) + 0.14) / 0.28))
+        return f * f * (3 - 2 * f)
+    }
+
+    private func pulled(_ point: UnitPoint, amount: CGFloat) -> UnitPoint {
+        guard let target = touchPoint, amount > 0 else { return point }
+        let dx = max(-0.28, min(0.28, (target.x - point.x) * 0.45))
+        let dy = max(-0.23, min(0.23, (target.y - point.y) * 0.45))
+        return UnitPoint(x: point.x + amount * dx, y: point.y + amount * dy)
+    }
 
     var body: some View {
+        let upper = strength * upperWeight
+        let lower = strength - upper
+        let upperCenter = pulled(currents.upper, amount: upper)
+        let lowerCenter = pulled(currents.lower, amount: lower)
         ZStack {
             NativeChatPalette.ink
             RadialGradient(colors: [Color(red: 0.28, green: 0.14, blue: 0.40).opacity(0.58), .clear],
-                           center: currents.upper, startRadius: 42, endRadius: 570)
+                           center: upperCenter, startRadius: 42, endRadius: 570 + 72 * upper)
+                .scaleEffect(x: 1 + 0.09 * upper, y: 1 + 0.045 * upper, anchor: upperCenter)
             RadialGradient(colors: [Color(red: 0.21, green: 0.12, blue: 0.32).opacity(0.45), .clear],
-                           center: currents.lower, startRadius: 16, endRadius: 430)
+                           center: lowerCenter, startRadius: 16, endRadius: 430 + 72 * lower)
+                .scaleEffect(x: 1 + 0.045 * lower, y: 1 + 0.09 * lower, anchor: lowerCenter)
         }
+        .clipped()
     }
 }
 

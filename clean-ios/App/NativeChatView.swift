@@ -12,9 +12,12 @@ struct NativeChatView: View {
     let onBridge: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var composerFocused = false
+    @State private var emptyChatContentFrame: CGRect?
+    @State private var backdropTouch: NativeChatTouchLight?
     @StateObject private var composerInput = NativeComposerInput()
     @State private var drawerOpen = false
     @State private var sidebarCollapsed = false
@@ -83,7 +86,7 @@ struct NativeChatView: View {
                     header(showsDrawerButton: !wide)
                         .fixedSize(horizontal: false, vertical: true)
                         .layoutPriority(2)
-                    transcript
+                    transcript(in: geometry)
                         .frame(minHeight: 0)
                     composer
                         .layoutPriority(1)
@@ -91,7 +94,8 @@ struct NativeChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
-        .background { NativeChatBackdrop().ignoresSafeArea() }
+        .coordinateSpace(name: "native-chat-workspace-points")
+        .background { NativeChatBackdrop(touchLight: backdropTouch).ignoresSafeArea() }
         .preferredColorScheme(.dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-chat-workspace")
@@ -114,14 +118,22 @@ struct NativeChatView: View {
         } message: {
             Text("Switching clears this conversation, draft, and attachments. Nothing from this chat is sent to the new model.")
         }
-        .onChange(of: model.busy) { updateReplyMotion(isBusy: $0) }
-        .onChange(of: reduceMotion) { reduced in
-            if reduced { clearSettling() }
+        .onChange(of: model.busy) {
+            if $0 { backdropTouch = nil }
+            updateReplyMotion(isBusy: $0)
         }
+        .onChange(of: reduceMotion) { reduced in
+            if reduced {
+                clearSettling()
+                backdropTouch = nil
+            }
+        }
+        .onChange(of: scenePhase) { if $0 != .active { backdropTouch = nil } }
         .onAppear {
             if model.busy { updateReplyMotion(isBusy: true) }
         }
         .onDisappear {
+            backdropTouch = nil
             followTask?.cancel()
             followTask = nil
             clearSettling()
@@ -298,13 +310,19 @@ struct NativeChatView: View {
         composerInput.synchronize(to: model.draft)
     }
 
-    private var transcript: some View {
+    private func transcript(in workspace: GeometryProxy) -> some View {
         GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         if model.messages.isEmpty {
                             emptyChat
+                                .background {
+                                    GeometryReader { content in
+                                        Color.clear.preference(key: NativeChatEmptyContentFrame.self,
+                                            value: content.frame(in: .named("native-chat-workspace-points")))
+                                    }
+                                }
                         } else {
                             ForEach(model.messages, id: \.id) { entry in
                                 // The model creates an empty assistant row on Send.
@@ -332,6 +350,16 @@ struct NativeChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .coordinateSpace(name: "native-chat-transcript")
+                .onPreferenceChange(NativeChatEmptyContentFrame.self) { emptyChatContentFrame = $0 }
+                .background {
+                    if model.messages.isEmpty && !reduceMotion && scenePhase == .active {
+                        NativeChatContactProbe { phase, point in
+                            observeBackdropContact(phase, at: point, viewport: viewport, workspace: workspace)
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .onPreferenceChange(NativeChatTailPosition.self) { end in
                     // A LazyVStack drops its marker when the user scrolls
@@ -383,6 +411,41 @@ struct NativeChatView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-chat-transcript")
+    }
+
+    private func observeBackdropContact(_ phase: NativeChatContactPhase, at point: CGPoint,
+                                         viewport: GeometryProxy, workspace: GeometryProxy) -> Bool {
+        if phase == .ended {
+            if var light = backdropTouch, light.released == nil {
+                light.released = Date()
+                backdropTouch = light
+            }
+            return true
+        }
+        let viewportFrame = viewport.frame(in: .named("native-chat-workspace-points"))
+        let location = CGPoint(x: viewportFrame.minX + point.x, y: viewportFrame.minY + point.y)
+        guard scenePhase == .active, !reduceMotion, model.messages.isEmpty, !model.busy,
+              !composerFocused, !drawerOpen, viewportFrame.contains(location),
+              let content = emptyChatContentFrame, location.y >= content.maxY + 4,
+              // When the foreground occupies a scrollable area, only scrolling
+              // gets the touch. 80pt allows the current outer padding + tail.
+              content.height + 80 <= viewportFrame.height else { return false }
+        let insets = workspace.safeAreaInsets
+        let width = workspace.size.width + insets.leading + insets.trailing
+        let height = workspace.size.height + insets.top + insets.bottom
+        guard width > 0, height > 0 else { return false }
+        let x = min(1, max(0, (location.x + insets.leading) / width))
+        let y = min(1, max(0, (location.y + insets.top) / height))
+        if phase == .began {
+            backdropTouch = NativeChatTouchLight(point: UnitPoint(x: x, y: y), began: Date(),
+                                                fieldSize: CGSize(width: width, height: height))
+        } else if var light = backdropTouch, light.released == nil {
+            light.point = UnitPoint(x: light.point.x * 0.30 + x * 0.70, y: light.point.y * 0.30 + y * 0.70)
+            backdropTouch = light
+        } else {
+            return false
+        }
+        return true
     }
 
     private func scheduleFollow(_ proxy: ScrollViewProxy) {
@@ -834,6 +897,13 @@ struct NativeChatView: View {
 private struct NativeChatTailPosition: PreferenceKey {
     static var defaultValue: CGFloat? { nil }
     static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct NativeChatEmptyContentFrame: PreferenceKey {
+    static var defaultValue: CGRect? { nil }
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
         value = nextValue() ?? value
     }
 }

@@ -16,7 +16,10 @@ def required(family):
               for phase in ("idle", "thinking", "streaming", "completed") for index in range(3)]
     backdrop = [f"Native-backdrop-{mode}-{index}"
                 for mode, count in (("full", 4), ("reduced", 3)) for index in range(count)]
-    return ["Native-" + name for name in full] + frames + backdrop
+    touch = [f"Native-backdrop-touch-{mode}-{moment}"
+             for mode in ("full", "reduced") for moment in ("before", "contact")]
+    touch.append("Native-backdrop-touch-full-released")
+    return ["Native-" + name for name in full] + frames + backdrop + touch
 
 
 def verify(folder, family):

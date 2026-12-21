@@ -8,7 +8,7 @@ import XCTest
 enum NativeBackdropEvidence {
     private enum Failure: Error { case missingGeometry }
 
-    static func check(_ app: XCUIApplication, reduced: Bool, in test: XCTestCase) async throws {
+    private static func blankRegion(_ app: XCUIApplication) throws -> (frame: CGRect, region: CGRect) {
         let frame = app.frame
         let composer = app.textViews["native-chat-composer"]
         let suggestions = ["plan", "review", "explain"].map { app.buttons["native-chat-suggestion-" + $0] }
@@ -37,6 +37,11 @@ enum NativeBackdropEvidence {
             throw Failure.missingGeometry
         }
 
+        return (frame, region)
+    }
+
+    static func check(_ app: XCUIApplication, reduced: Bool, in test: XCTestCase) async throws {
+        let (frame, region) = try blankRegion(app)
         let waits: [UInt64] = reduced ? [0, 400_000_000, 700_000_000] : [0, 2_500_000_000, 4_500_000_000, 3_000_000_000]
         var samples: [[UInt8]] = []
         for (index, delay) in waits.enumerated() {
@@ -65,6 +70,98 @@ enum NativeBackdropEvidence {
         } else {
             XCTAssertGreaterThanOrEqual(strongest, first.count / 400,
                                         "Visible empty chat stayed static; moving chrome controls do not count")
+        }
+    }
+
+    /// Loopback signal for the optional Mac-only recorder. Sends just the
+    /// bounds of the blank test area, never app text or a key the user entered.
+    private static func video(_ step: String, mode: String, frame: CGRect, region: CGRect) async throws -> Bool {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "https://[::1]:4445/__native/backdrop-capture/" + mode + "/" + step)))
+        request.httpMethod = "POST"
+        request.setValue("Bearer personal-provider-fixture-key", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 32
+        if step == "begin" {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "x": (region.minX - frame.minX) / frame.width,
+                "y": (region.minY - frame.minY) / frame.height,
+                "width": region.width / frame.width, "height": region.height / frame.height,
+                "aspect": frame.width / frame.height,
+            ])
+        }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (_, response) = try await session.data(for: request)
+        return (response as? HTTPURLResponse)?.statusCode == 204
+    }
+
+    static func checkTouch(_ app: XCUIApplication, reduced: Bool, in test: XCTestCase) async throws {
+        let (frame, region) = try blankRegion(app)
+        XCTAssertGreaterThan(region.height, 100, "Need room for a direct blank-area drag")
+        // Start on the leading side and drag to the trailing current. The
+        // measured endpoint is far from the original contact's glow.
+        let start = CGPoint(x: region.minX + region.width * 0.24, y: region.midY)
+        let point = CGPoint(x: region.minX + region.width * 0.82, y: region.midY)
+        let near = CGRect(x: point.x - 18, y: point.y - 18, width: 36, height: 36)
+        let far = CGRect(x: start.x - 18, y: start.y - 18, width: 36, height: 36)
+        XCTAssertTrue(region.contains(near) && region.contains(far))
+        let mode = reduced ? "reduced" : "full"
+        func coordinate(_ point: CGPoint) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: CGVector(dx: (point.x - frame.minX) / frame.width,
+                                                          dy: (point.y - frame.minY) / frame.height))
+        }
+        func sampled(_ name: String) throws -> (near: Double, far: Double) {
+            let shot = app.screenshot()
+            let evidence = XCTAttachment(screenshot: shot)
+            evidence.name = "Native-backdrop-touch-" + mode + "-" + name
+            evidence.lifetime = .keepAlways
+            test.add(evidence)
+            func blue(_ box: CGRect) throws -> Double {
+                let pixels = try sample(shot.image, frame: frame, region: box)
+                let offsets = stride(from: 2, to: pixels.count, by: 4)
+                return Double(offsets.reduce(0) { sum, i in sum + Int(pixels[i]) }) / Double(offsets.count)
+            }
+            return (try blue(near), try blue(far))
+        }
+        let hit = coordinate(point)
+        let recording = (try? await video("begin", mode: mode, frame: frame, region: region)) ?? false
+        if recording { try await Task.sleep(nanoseconds: 1_100_000_000) }
+        let before = try XCTContext.runActivity(named: "Fluid " + mode + ": no-touch comparison") { _ in
+            try sampled("before")
+        }
+        XCTContext.runActivity(named: "Fluid " + mode + ": leading hold, traverse, trailing hold") { _ in
+            coordinate(start).press(forDuration: 1.25, thenDragTo: hit,
+                                    withVelocity: .default, thenHoldForDuration: 1.25)
+        }
+        try await Task.sleep(nanoseconds: 120_000_000)
+        let after = try sampled("contact")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "A blank drag must not focus the composer")
+        if reduced {
+            XCTAssertEqual(after.near, before.near, accuracy: 1, "Reduce Motion must prevent the touch glow")
+            XCTAssertEqual(after.far, before.far, accuracy: 1)
+        } else {
+            let localGain = after.near - before.near
+            let remoteGain = after.far - before.far
+            XCTAssertGreaterThanOrEqual(localGain, 4, "The trailing current did not follow the visible drag")
+            XCTAssertGreaterThanOrEqual(localGain - remoteGain, 2,
+                                        "The visible light must follow the drag, not remain at the initial press")
+            try await Task.sleep(nanoseconds: 2_650_000_000)
+            let released = try sampled("released")
+            XCTAssertGreaterThanOrEqual(after.near - released.near, 3, "The contact light must ease away")
+        }
+        if recording {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                let y = min(region.maxY - 24, max(region.minY + 24, frame.minY + frame.height * 0.78))
+                let x = min(region.maxX - 24, max(region.minX + 24, frame.minX + frame.width * 0.80))
+                XCTContext.runActivity(named: "Fluid " + mode + ": large-iPad lower-right diagnostic") { _ in
+                    coordinate(CGPoint(x: start.x, y: y)).press(forDuration: 1.2,
+                        thenDragTo: coordinate(CGPoint(x: x, y: y)), withVelocity: .default,
+                        thenHoldForDuration: 1.2)
+                }
+            }
+            try await Task.sleep(nanoseconds: 2_650_000_000)
+            let sealed = (try? await video("end", mode: mode, frame: frame, region: region)) ?? false
+            XCTContext.runActivity(named: "Fluid " + mode + ": released; optional cropped video " + (sealed ? "saved" : "unavailable")) { _ in }
         }
     }
 

@@ -185,6 +185,11 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(app.buttons["Ollama (local)"])
         try await NativeOrbEvidence.check(app, id: "native-orb-silver", name: mode + "-idle", reduced: reduced, in: self)
         try await NativeBackdropEvidence.check(app, reduced: reduced, in: self)
+        try await NativeBackdropEvidence.checkTouch(app, reduced: reduced, in: self)
+        try press(app.buttons["native-chat-suggestion-plan"])
+        XCTAssertEqual(composer.value as? String, "Plan a project")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "The prompt suggestion retains its existing tap behavior")
+        try discardChat(app)
 
         try sendFixturePrompt("Motion proof " + mode, in: app, composer: composer)
         try await signalFixture(path + "-complete/waiting")

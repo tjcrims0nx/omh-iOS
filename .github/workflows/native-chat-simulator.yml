@@ -69,6 +69,7 @@ jobs:
         env:
           OMH_SIM_RESULT_PATH: ${{ runner.temp }}/OpenMindNative.xcresult
           OMH_SIM_EVIDENCE_PATH: ${{ runner.temp }}/native-evidence
+          OMH_NATIVE_BACKDROP_CLIPS_PATH: ${{ runner.temp }}/native-backdrop-clips
         run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"
       - name: Export named screenshots and individual chrome frames
         if: always()
@@ -101,6 +102,16 @@ jobs:
           path: ${{ runner.temp }}/native-evidence
           retention-days: 1
           if-no-files-found: warn
+      - name: Preserve only cropped blank-chat motion clips
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-backdrop-${{ matrix.family }}-cropped-video
+          path: |
+            ${{ runner.temp }}/native-backdrop-clips/backdrop-full.mp4
+            ${{ runner.temp }}/native-backdrop-clips/backdrop-reduced.mp4
+          retention-days: 1
+          if-no-files-found: ignore
       - name: Dispose this job's simulator
         if: always() && env.IOS_SIM_ID != ''
         run: |

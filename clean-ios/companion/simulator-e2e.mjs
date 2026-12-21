@@ -11,6 +11,7 @@ import {once} from 'node:events';
 import {makeCompanion} from './https.mjs';
 import {makeVisualFixture} from './visual-fixture.mjs';
 import {startNativeMotionFixture} from './native-motion-fixture.mjs';
+import {makeBackdropRecorder} from './native-backdrop-recorder.mjs';
 
 const [harness, bridge, dir, python] = process.argv.slice(2).map(p => resolve(p));
 const from = (base, name) => import(pathToFileURL(join(base, name)));
@@ -189,8 +190,19 @@ const mcp = createServer(tls, async (req, res) => {
 // Avoid a fixture-only idle close during the test; the production transport is unchanged.
 mcp.keepAliveTimeout = 60_000;
 let releaseNativeModel;
+const recordBackdrop = makeBackdropRecorder({
+  sim: process.env.OMH_BACKDROP_CAPTURE_SIM,
+  out: nativeLane ? process.env.OMH_NATIVE_BACKDROP_CLIPS_PATH : null,
+  dir,
+});
 const models = createServer(tls, async (req, res) => {
  try {
+  const recording = /^\/__native\/backdrop-capture\/(full|reduced)\/(begin|end)$/.exec(req.url ?? '');
+  if (recording && req.method === 'POST') {
+    if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
+    await recordBackdrop(req, res, recording[1], recording[2]);
+    return;
+  }
   const control = /^\/__native\/motion\/(full|reduced)-(complete|stop)\/(waiting|first|finish|cancelled)$/.exec(req.url ?? '');
   if (motion && control && req.method === 'POST') {
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }

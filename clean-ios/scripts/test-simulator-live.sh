@@ -47,7 +47,7 @@ CERT
 openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial \
   -out "$dir/server.crt" -days 1 -sha256 -extfile "$dir/ext.cnf" >/dev/null 2>&1
 xcrun simctl keychain "$sim" add-root-cert "$dir/ca.crt"
-node companion/simulator-e2e.mjs "$harness" "$bridge" "$dir" "$(command -v python3)" >"$dir/server.log" 2>&1 &
+OMH_BACKDROP_CAPTURE_SIM="$sim" node companion/simulator-e2e.mjs "$harness" "$bridge" "$dir" "$(command -v python3)" >"$dir/server.log" 2>&1 &
 server_pid=$!
 for _ in {1..60}; do
   [[ ! -f "$dir/ready" ]] || break
