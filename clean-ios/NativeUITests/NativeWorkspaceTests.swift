@@ -130,6 +130,7 @@ final class NativeWorkspaceTests: XCTestCase {
     }
 
     private func sendFixturePrompt(_ prompt: String, in app: XCUIApplication, composer: XCUIElement,
+                                   dismissKeyboardBeforeSend: Bool = false,
                                    file: StaticString = #filePath, line: UInt = #line) throws {
         try press(composer, file: file, line: line)
         let keyboard = app.keyboards.firstMatch
@@ -139,6 +140,14 @@ final class NativeWorkspaceTests: XCTestCase {
             throw ActionFailure.incorrectDraft
         }
         composer.typeText(prompt)
+        if dismissKeyboardBeforeSend {
+            try press(app.buttons["native-chat-dismiss-keyboard"], file: file, line: line)
+            guard keyboard.waitForNonExistence(timeout: 8), (composer.value as? String) == prompt else {
+                photo("Custom-Ready-Failure-at-" + String(line))
+                XCTFail("Dismissing the keyboard must preserve the exact custom-provider draft", file: file, line: line)
+                throw ActionFailure.incorrectDraft
+            }
+        }
         let send = app.buttons["native-chat-send"]
         guard send.isEnabled || send.wait(for: \.isEnabled, toEqual: true, timeout: 5) else {
             photo("Send-Draft-Failure-at-" + String(line))
@@ -353,7 +362,8 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])
         try press(app.buttons["Custom API"])
-        try sendFixturePrompt("Verify the custom API", in: app, composer: composer)
+        try sendFixturePrompt("Verify the custom API", in: app, composer: composer,
+                              dismissKeyboardBeforeSend: true)
         XCTAssertTrue(app.buttons["native-chat-stop"].waitForExistence(timeout: 8))
         photo("05-waiting-for-model")
         try await signalFixture()
