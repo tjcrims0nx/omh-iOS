@@ -214,7 +214,8 @@ struct NativeChatBackdropField: View {
         return f * f * (3 - 2 * f)
     }
 
-    private func pulled(_ point: UnitPoint, amount: CGFloat) -> UnitPoint {
+    private func pulled(_ point: UnitPoint, amount: CGFloat, radius: CGFloat,
+                        stretch: CGSize) -> UnitPoint {
         guard let target = touchPoint, let size = touchSize, amount > 0 else { return point }
         // On a narrow iPhone an equal fraction of the width is far fewer
         // points than of the height; the old cap left the glow near its home
@@ -225,22 +226,38 @@ struct NativeChatBackdropField: View {
         let yLimit = 0.23 + 0.10 * portrait
         let dx = max(-xLimit, min(xLimit, (target.x - point.x) * (0.45 + 0.55 * portrait)))
         let dy = max(-yLimit, min(yLimit, (target.y - point.y) * (0.45 + 0.31 * portrait)))
-        return UnitPoint(x: point.x + amount * dx, y: point.y + amount * dy)
+        let center = UnitPoint(x: point.x + amount * dx, y: point.y + amount * dy)
+        // On a large portrait tablet the lower blank canvas can lie beyond
+        // both fixed-radius falloffs. Reach only while touched, along the
+        // same ray and only as far as needed to reveal the existing light.
+        guard size.width >= 760, size.height > size.width else { return center }
+        let tx = (target.x - center.x) * size.width
+        let ty = (target.y - center.y) * size.height
+        let pointDistance = (tx * tx + ty * ty).squareRoot()
+        let radialDistance = ((tx / stretch.width) * (tx / stretch.width) +
+                              (ty / stretch.height) * (ty / stretch.height)).squareRoot()
+        let visibleEdge = radius + 72 * amount - 115 * amount
+        guard radialDistance > visibleEdge, pointDistance > 0 else { return center }
+        let step = min(1 - visibleEdge / radialDistance, (248 * amount) / pointDistance)
+        return UnitPoint(x: center.x + (target.x - center.x) * step,
+                         y: center.y + (target.y - center.y) * step)
     }
 
     var body: some View {
         let upper = strength * upperWeight
         let lower = strength - upper
-        let upperCenter = pulled(currents.upper, amount: upper)
-        let lowerCenter = pulled(currents.lower, amount: lower)
+        let upperStretch = CGSize(width: 1 + 0.09 * upper, height: 1 + 0.045 * upper)
+        let lowerStretch = CGSize(width: 1 + 0.045 * lower, height: 1 + 0.09 * lower)
+        let upperCenter = pulled(currents.upper, amount: upper, radius: 570, stretch: upperStretch)
+        let lowerCenter = pulled(currents.lower, amount: lower, radius: 430, stretch: lowerStretch)
         ZStack {
             NativeChatPalette.ink
             RadialGradient(colors: [Color(red: 0.28, green: 0.14, blue: 0.40).opacity(0.58), .clear],
                            center: upperCenter, startRadius: 42, endRadius: 570 + 72 * upper)
-                .scaleEffect(x: 1 + 0.09 * upper, y: 1 + 0.045 * upper, anchor: upperCenter)
+                .scaleEffect(x: upperStretch.width, y: upperStretch.height, anchor: upperCenter)
             RadialGradient(colors: [Color(red: 0.21, green: 0.12, blue: 0.32).opacity(0.45), .clear],
                            center: lowerCenter, startRadius: 16, endRadius: 430 + 72 * lower)
-                .scaleEffect(x: 1 + 0.045 * lower, y: 1 + 0.09 * lower, anchor: lowerCenter)
+                .scaleEffect(x: lowerStretch.width, y: lowerStretch.height, anchor: lowerCenter)
         }
         .clipped()
     }

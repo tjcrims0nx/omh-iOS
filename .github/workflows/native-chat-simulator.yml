@@ -54,10 +54,16 @@ jobs:
           for runtime in sorted((k for k in devices if k.startswith(prefix)),
                                 key=lambda k: tuple(map(int,k[len(prefix):].split('-'))), reverse=True):
               options=[d for d in devices[runtime] if d['isAvailable'] and d['name'].startswith(sys.argv[2]+' ')]
+              if sys.argv[2] == 'iPad':
+                  # This lane has a required large-portrait probe; a mini
+                  # must not make the full iPad gate appear green.
+                  options=[d for d in options if '13-inch' in d['name'] or '12.9-inch' in d['name']]
+                  options.sort(key=lambda d: ('13-inch' not in d['name'], 'iPad Pro' not in d['name']))
               if options:
                   print(options[0]['deviceTypeIdentifier'], runtime)
                   break
-          else: sys.exit('No available simulator of the required family')
+          else: sys.exit('No eligible 13-/12.9-inch iPad simulator' if sys.argv[2] == 'iPad'
+                         else 'No available simulator of the required family')
           PY
           )
           read -r type runtime <<< "$choice"
@@ -120,6 +126,8 @@ jobs:
           path: |
             ${{ runner.temp }}/native-backdrop-clips/backdrop-full.mp4
             ${{ runner.temp }}/native-backdrop-clips/backdrop-reduced.mp4
+            ${{ runner.temp }}/native-backdrop-clips/backdrop-portrait-full.mp4
+            ${{ runner.temp }}/native-backdrop-clips/backdrop-portrait-reduced.mp4
           retention-days: 1
           if-no-files-found: ignore
       - name: Dispose this job's simulator

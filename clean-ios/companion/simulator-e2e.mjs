@@ -197,7 +197,7 @@ const recordBackdrop = makeBackdropRecorder({
 });
 const models = createServer(tls, async (req, res) => {
  try {
-  const recording = /^\/__native\/backdrop-capture\/(full|reduced)\/(begin|end)$/.exec(req.url ?? '');
+  const recording = /^\/__native\/backdrop-capture\/((?:portrait-)?(?:full|reduced))\/(begin|end)$/.exec(req.url ?? '');
   if (recording && req.method === 'POST') {
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
     await recordBackdrop(req, res, recording[1], recording[2]);

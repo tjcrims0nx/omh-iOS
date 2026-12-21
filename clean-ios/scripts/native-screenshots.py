@@ -19,7 +19,9 @@ def required(family):
     touch = [f"Native-backdrop-touch-{mode}-{moment}"
              for mode in ("full", "reduced") for moment in ("before", "contact")]
     touch.append("Native-backdrop-touch-full-released")
-    return ["Native-" + name for name in full] + frames + backdrop + touch
+    portrait = [f"Native-backdrop-portrait-{mode}-{phase}"
+                for mode in ("full", "reduced") for phase in ("before", "contact", "released")] if family == "iPad" else []
+    return ["Native-" + name for name in full] + frames + backdrop + touch + portrait
 
 
 def verify(folder, family):

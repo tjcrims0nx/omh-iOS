@@ -290,6 +290,7 @@ final class NativeWorkspaceTests: XCTestCase {
         let afterDiscard = composer.value as? String
         XCTAssertTrue(afterDiscard?.isEmpty ?? true)
         if UIDevice.current.userInterfaceIdiom == .pad {
+            try await NativeBackdropEvidence.checkLargePortraitCorner(app, reduced: false, in: self)
             XCUIDevice.shared.orientation = .landscapeLeft
             let providerSettings = app.buttons["native-chat-provider-settings"]
             let sidebarToggle = app.buttons["native-chat-sidebar-toggle"]
@@ -320,6 +321,17 @@ final class NativeWorkspaceTests: XCTestCase {
         // It is not proof that a user changed the OS Settings app.
         app.launchArguments = ["-OMHNativeMotionEvidence", "-OMHNativeReduceMotionEvidence"]
         app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .portrait
+            XCTAssertTrue(composer.waitForExistence(timeout: 30))
+            try await NativeBackdropEvidence.checkLargePortraitCorner(app, reduced: true, in: self)
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let landscapeBy = Date().addingTimeInterval(6)
+            while app.frame.width <= app.frame.height && Date() < landscapeBy {
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        }
         try await checkStream(app, reduced: true)
         try sendFixturePrompt("Native card proof", in: app, composer: composer)
         let previewHeading = app.descendants(matching: .any)

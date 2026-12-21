@@ -91,8 +91,24 @@ enum NativeBackdropEvidence {
         }
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let (_, response) = try await session.data(for: request)
-        return (response as? HTTPURLResponse)?.statusCode == 204
+        do {
+            let (_, response) = try await session.data(for: request)
+            let result = response as? HTTPURLResponse
+            let status = result?.value(forHTTPHeaderField: "X-OMH-Backdrop-Status") ?? ""
+            let safe: Set<String> = [
+                "ready", "saved", "recording-disabled", "invalid-mode", "mode-busy-or-used",
+                "crop-request-too-large", "invalid-crop", "encoder-tools-unavailable",
+                "simctl-exited-early", "simctl-spawn-error", "ready-timeout", "recording-lease-missing",
+                "finish-timeout", "probe-failed", "invalid-video-geometry", "invalid-video-duration",
+                "crop-encode-failed", "clip-write-failed",
+            ]
+            let outcome = safe.contains(status) ? status : "no-recorder-status"
+            XCTContext.runActivity(named: "Backdrop recording " + mode + " " + step + ": " + outcome) { _ in }
+            return result?.statusCode == 204
+        } catch {
+            XCTContext.runActivity(named: "Backdrop recording " + mode + " " + step + ": loopback-transport-error") { _ in }
+            return false
+        }
     }
 
     static func checkTouch(_ app: XCUIApplication, reduced: Bool, in test: XCTestCase) async throws {
@@ -162,6 +178,60 @@ enum NativeBackdropEvidence {
             try await Task.sleep(nanoseconds: 2_650_000_000)
             let sealed = (try? await video("end", mode: mode, frame: frame, region: region)) ?? false
             XCTContext.runActivity(named: "Fluid " + mode + ": released; optional cropped video " + (sealed ? "saved" : "unavailable")) { _ in }
+        }
+    }
+
+    /// New coverage for the lower-right quadrant of large portrait tablets.
+    /// Keeps the established landscape and general touch assertions unchanged.
+    static func checkLargePortraitCorner(_ app: XCUIApplication, reduced: Bool, in test: XCTestCase) async throws {
+        let readyBy = Date().addingTimeInterval(6)
+        while app.frame.height <= app.frame.width && Date() < readyBy {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width, "Portrait corner proof requires portrait")
+        guard app.frame.width >= 760 else {
+            XCTFail("Required large-iPad portrait width is 760pt or more")
+            throw Failure.missingGeometry
+        }
+        let (frame, region) = try blankRegion(app)
+        let at = CGPoint(x: frame.minX + frame.width * 0.85, y: frame.minY + frame.height * 0.78)
+        let box = CGRect(x: at.x - 18, y: at.y - 18, width: 36, height: 36)
+        guard region.contains(box) else {
+            XCTFail("The near-corner point must be real blank iPad chat, not the composer")
+            throw Failure.missingGeometry
+        }
+        let mode = reduced ? "portrait-reduced" : "portrait-full"
+        let recording = (try? await video("begin", mode: mode, frame: frame, region: region)) ?? false
+        if recording { try await Task.sleep(nanoseconds: 1_100_000_000) }
+        func blue(_ phase: String) throws -> Double {
+            let shot = app.screenshot()
+            let event = XCTAttachment(screenshot: shot)
+            event.name = "Native-backdrop-" + mode + "-" + phase
+            event.lifetime = .keepAlways
+            test.add(event)
+            let pixels = try sample(shot.image, frame: frame, region: box)
+            return Double(stride(from: 2, to: pixels.count, by: 4).reduce(0) { $0 + Int(pixels[$1]) }) /
+                   Double(pixels.count / 4)
+        }
+        let baseline = try blue("before")
+        let hit = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.78))
+        XCTContext.runActivity(named: "Portrait tablet: hold the lower-right contact") { _ in
+            hit.press(forDuration: 1.35)
+        }
+        let after = try blue("contact")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "Blank contact must not focus the composer")
+        try await Task.sleep(nanoseconds: 2_650_000_000)
+        let rested = try blue("released")
+        if recording {
+            let sealed = (try? await video("end", mode: mode, frame: frame, region: region)) ?? false
+            XCTContext.runActivity(named: "Portrait tablet: optional held-contact clip " + (sealed ? "saved" : "unavailable")) { _ in }
+        }
+        if reduced {
+            XCTAssertEqual(after, baseline, accuracy: 1, "Reduce Motion must prevent portrait touch movement")
+            XCTAssertEqual(rested, baseline, accuracy: 1)
+        } else {
+            XCTAssertGreaterThanOrEqual(after - max(baseline, rested), 4,
+                "The original purple must reach the actual lower-right contact above untouched idle levels")
         }
     }
 
