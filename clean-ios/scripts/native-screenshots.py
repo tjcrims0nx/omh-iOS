@@ -7,7 +7,7 @@ def required(family):
     full = ["01-terminal", "02-authentication-rejected", "03-connected-chat", "05-waiting-for-model",
             "06-model-reply", "07-bridge-approval", "08-bridge-result", "09-native-openui-table", "10-rejected-replacement", "11-keyboard-and-header", "12-held-native-openui-preview"]
     if family == "iPad":
-        full += ["04-landscape-sidebar"]
+        full += ["04-landscape-sidebar", "14-sidebar-collapsed"]
     elif family != "iPhone":
         raise ValueError("Unexpected simulator family")
     for mode in ("full", "reduced"):

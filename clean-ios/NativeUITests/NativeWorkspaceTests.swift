@@ -297,7 +297,6 @@ final class NativeWorkspaceTests: XCTestCase {
             XCTAssertEqual(sidebarToggle.label, "Hide sidebar")
             XCTAssertEqual(sidebarToggle.frame.minX, expandedX, accuracy: 1)
             XCTAssertEqual(composer.value as? String, "Plan a project")
-            try press(app.buttons["native-chat-new"])
             try discardChat(app)
         }
         try await checkStream(app, reduced: false)
