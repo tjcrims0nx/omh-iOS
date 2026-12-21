@@ -12,6 +12,7 @@ def required(family):
         raise ValueError("Unexpected simulator family")
     for mode in ("full", "reduced"):
         full += [mode + "-" + phase for phase in ("violet-empty-chat", "thinking", "partial-reply", "completed-reply", "cancelled")]
+    full += ["restored-violet-empty-chat"]
     frames = [f"{mode}-{phase}-orb-frame-{index}" for mode in ("full", "reduced")
               for phase in ("idle", "thinking", "streaming", "completed") for index in range(3)]
     return ["Native-" + name for name in full] + frames

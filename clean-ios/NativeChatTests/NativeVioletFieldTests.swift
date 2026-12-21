@@ -26,12 +26,24 @@ final class NativeVioletFieldTests: XCTestCase {
         XCTAssertEqual(NativeVioletField.progress(elapsed: 2), 0.5)
         XCTAssertEqual(NativeVioletField.progress(elapsed: 4), 1)
         XCTAssertEqual(NativeVioletField.progress(elapsed: 48), 1)
+        XCTAssertEqual(NativeVioletFieldTouchGlow.phase(elapsed: -2), 0)
+        XCTAssertEqual(NativeVioletFieldTouchGlow.phase(elapsed: 0.4), 0.5, accuracy: 0.001)
+        XCTAssertEqual(NativeVioletFieldTouchGlow.phase(elapsed: 0.8), 1)
+        XCTAssertEqual(NativeVioletFieldTouchGlow.phase(elapsed: 48), 1)
+        let size = CGSize(width: 320, height: 450)
+        XCTAssertEqual(NativeVioletFieldTouchGlow.center(CGPoint(x: 80, y: 225), in: size),
+                       UnitPoint(x: 0.25, y: 0.5))
+        XCTAssertEqual(NativeVioletFieldTouchGlow.center(CGPoint(x: -5, y: 700), in: size),
+                       UnitPoint(x: 0, y: 1))
     }
 
     func testVioletWashRendersOnCompactAndWideSurfaces() throws {
         for size in [CGSize(width: 320, height: 450), CGSize(width: 744, height: 410)] {
-            func sample(_ progress: CGFloat) throws -> [UInt8] {
+            func sample(_ progress: CGFloat, touch: CGPoint? = nil, elapsed: TimeInterval = 0) throws -> [UInt8] {
                 let content = NativeVioletFieldWash(progress: progress)
+                    .overlay {
+                        if let touch { NativeVioletFieldTouchGlow(location: touch, elapsed: elapsed) }
+                    }
                     .frame(width: size.width, height: size.height)
                     .background(NativeVioletFieldTokens.ink)
                 let renderer = ImageRenderer(content: content)
@@ -60,6 +72,15 @@ final class NativeVioletFieldTests: XCTestCase {
             XCTAssertGreaterThan(changed.count, 24, "Decorative surface was blank or flat")
             let repeated = try sample(1)
             XCTAssertEqual(repeated, settled, "The settled field must stay static")
+            let left = CGPoint(x: size.width * 0.25, y: size.height * 0.5)
+            let right = CGPoint(x: size.width * 0.75, y: size.height * 0.5)
+            let pulseLeft = try sample(1, touch: left)
+            let pulseRight = try sample(1, touch: right)
+            let centerLeft = (8 * 16 + 4) * 4 + 2
+            let centerRight = (8 * 16 + 12) * 4 + 2
+            XCTAssertGreaterThan(Int(pulseLeft[centerLeft]), Int(pulseRight[centerLeft]) + 8)
+            XCTAssertGreaterThan(Int(pulseRight[centerRight]), Int(pulseLeft[centerRight]) + 8)
+            XCTAssertEqual(try sample(1, touch: left, elapsed: NativeVioletFieldTokens.touchSeconds), settled)
         }
     }
 }

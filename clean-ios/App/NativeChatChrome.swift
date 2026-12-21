@@ -187,6 +187,7 @@ enum NativeVioletFieldTokens {
     static let glint = swatch(0x85, 0xDD, 0xE5)
     static let reply = swatch(0xD5, 0xA4, 0xFF)
     static let entranceSeconds: TimeInterval = 4
+    static let touchSeconds: TimeInterval = 0.80
 
     private static func swatch(_ r: Int, _ g: Int, _ b: Int) -> Color {
         Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
@@ -203,7 +204,14 @@ enum NativeVioletFieldMode: Equatable {
     }
 }
 
+struct NativeVioletFieldTouch: Equatable {
+    let location: CGPoint
+    let time = Date()
+    let id = UUID()
+}
+
 struct NativeVioletField: View {
+    var touch: NativeVioletFieldTouch? = nil
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -229,6 +237,12 @@ struct NativeVioletField: View {
                     }
                 } else {
                     NativeVioletFieldWash(progress: 1)
+                }
+                if mode == .entrance, let touch {
+                    TimelineView(.animation(minimumInterval: 1.0 / 12.0)) { clock in
+                        NativeVioletFieldTouchGlow(location: touch.location,
+                            elapsed: clock.date.timeIntervalSince(touch.time))
+                    }
                 }
                 // Keep the texture out of the timeline so its 20pt grid stays still.
                 NativeVioletFieldDots().fill(NativeVioletFieldTokens.reply.opacity(0.13))
@@ -256,6 +270,35 @@ struct NativeVioletField: View {
         return CGFloat(linear * linear * (3 - 2 * linear))
     }
 
+}
+
+/// The glow paints over the decoration only and never participates in hit testing.
+struct NativeVioletFieldTouchGlow: View {
+    let location: CGPoint
+    let elapsed: TimeInterval
+
+    var body: some View {
+        GeometryReader { area in
+            let span = max(1, min(area.size.width, area.size.height))
+            let phase = Self.phase(elapsed: elapsed)
+            RadialGradient(colors: [NativeVioletFieldTokens.reply.opacity(0.44),
+                                    NativeVioletFieldTokens.bloom.opacity(0.19), .clear],
+                           center: Self.center(location, in: area.size),
+                           startRadius: 0, endRadius: min(150, span * (0.17 + 0.15 * phase)))
+                .opacity(Double((1 - phase) * (1 - phase)))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    static func center(_ point: CGPoint, in size: CGSize) -> UnitPoint {
+        UnitPoint(x: min(1, max(0, point.x / max(1, size.width))),
+                  y: min(1, max(0, point.y / max(1, size.height))))
+    }
+
+    static func phase(elapsed: TimeInterval) -> CGFloat {
+        CGFloat(min(1, max(0, elapsed / NativeVioletFieldTokens.touchSeconds)))
+    }
 }
 
 struct NativeVioletFieldWash: View {
