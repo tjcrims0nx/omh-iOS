@@ -119,7 +119,7 @@ enum NativeBackdropEvidence {
             func blue(_ box: CGRect) throws -> Double {
                 let pixels = try sample(shot.image, frame: frame, region: box)
                 let offsets = stride(from: 2, to: pixels.count, by: 4)
-                return Double(offsets.reduce(0) { sum, i in sum + Int(pixels[i]) }) / Double(offsets.count)
+                return Double(offsets.reduce(0) { sum, i in sum + Int(pixels[i]) }) / Double(pixels.count / 4)
             }
             return (try blue(near), try blue(far))
         }
