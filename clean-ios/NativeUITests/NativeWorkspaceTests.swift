@@ -247,11 +247,15 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.alerts["Save Password?"].exists, "A runtime token is not a Passwords login")
         photo("03-connected-chat")
 
-        let plan = app.buttons["native-chat-suggestion-plan"]
-        try press(plan)
-        let suggested = composer.value as? String
-        XCTAssertEqual(suggested, "Plan a project")
-        XCTAssertFalse(app.keyboards.firstMatch.exists, "A suggestion should fill the composer without forcing keyboard focus")
+        for (id, title) in [("review", "Review some code"), ("explain", "Explain a concept"), ("plan", "Plan a project")] {
+            let suggestion = app.buttons["native-chat-suggestion-" + id]
+            XCTAssertTrue(suggestion.waitForExistence(timeout: 8))
+            XCTAssertGreaterThanOrEqual(suggestion.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(suggestion.frame.width, 44)
+            try press(suggestion)
+            XCTAssertEqual(composer.value as? String, title)
+            XCTAssertFalse(app.keyboards.firstMatch.exists, "A suggestion should fill the composer without forcing keyboard focus")
+        }
         try press(app.buttons["native-chat-new"])
         try cancelNewChat(app)
         XCTAssertEqual(composer.value as? String, "Plan a project", "Cancel must preserve the existing draft")

@@ -1,7 +1,7 @@
 name: Native SwiftUI chat acceptance
 on:
   push:
-    branches: [test/ios-native-chat]
+    branches: [test/ios-native-chat, test/mobile-ui-polish-20261221]
     paths:
       - clean-ios/**
       - .github/workflows/native-chat-simulator.yml

@@ -43,10 +43,10 @@ struct NativeChatView: View {
         let waiting: Bool
     }
 
-    private let suggestions: [(id: String, title: String, icon: String)] = [
-        ("plan", "Plan a project", "list.bullet.rectangle"),
-        ("review", "Review some code", "chevron.left.forwardslash.chevron.right"),
-        ("explain", "Explain a concept", "lightbulb"),
+    private let suggestions: [(id: String, title: String)] = [
+        ("plan", "Plan a project"),
+        ("review", "Review some code"),
+        ("explain", "Explain a concept"),
     ]
 
     private var selectedProvider: NativeChatProvider? {
@@ -395,7 +395,7 @@ struct NativeChatView: View {
                 .font(.subheadline)
                 .foregroundStyle(NativeChatPalette.muted)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { suggestionButtons(multiline: false) }
+                HStack(spacing: 18) { suggestionButtons(multiline: false) }
                 VStack(alignment: .leading, spacing: 6) { suggestionButtons(multiline: true) }
             }
             .padding(.top, 4)
@@ -411,24 +411,21 @@ struct NativeChatView: View {
                 // The user can tap the editor to type or send the draft as is.
                 model.draft = suggestion.title
             } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: suggestion.icon).accessibilityHidden(true)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(suggestion.title)
+                        .multilineTextAlignment(.leading)
                     Image(systemName: "arrow.up.right")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(NativeChatPalette.accent)
                         .accessibilityHidden(true)
                 }
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(NativeChatPalette.primary)
+                .foregroundStyle(NativeChatPalette.accent)
                 .fixedSize(horizontal: !multiline, vertical: true)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .background(NativeChatPalette.elevated, in: Capsule())
-                .overlay { Capsule().strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
-                .contentShape(Capsule())
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint("Fills the message field without sending.")
             .accessibilityIdentifier("native-chat-suggestion-" + suggestion.id)
         }
     }
