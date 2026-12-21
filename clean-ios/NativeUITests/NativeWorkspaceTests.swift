@@ -165,23 +165,6 @@ final class NativeWorkspaceTests: XCTestCase {
         }
     }
 
-    private func checkVioletTouch(_ app: XCUIApplication, reduced: Bool) throws {
-        let transcript = app.descendants(matching: .any).matching(identifier: "native-chat-transcript").firstMatch
-        XCTAssertTrue(transcript.waitForExistence(timeout: 8))
-        let before = try XCTUnwrap(Int(transcript.value as? String ?? ""))
-        let emptyPoint = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.80))
-        emptyPoint.tap()
-        if reduced {
-            XCTAssertEqual(transcript.value as? String, String(before),
-                           "Reduce Motion must not start a decorative touch glow")
-        } else {
-            let reacted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", String(before + 1)),
-                                                     object: transcript)
-            XCTAssertEqual(XCTWaiter.wait(for: [reacted], timeout: 4), .completed,
-                           "One real tap in empty chat must reach the decorative touch observer")
-        }
-    }
-
     private func checkStream(_ app: XCUIApplication, reduced: Bool) async throws {
         let mode = reduced ? "reduced" : "full"
         let path = "/__native/motion/" + mode
@@ -191,8 +174,6 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.alerts["Save Password?"].exists, "The token editor must not leave a Passwords sheet over chat")
         try press(app.buttons["native-chat-model"])
         try press(app.buttons["Ollama (local)"])
-        photo(mode + "-violet-empty-chat")
-        try checkVioletTouch(app, reduced: reduced)
         try await NativeOrbEvidence.check(app, id: "native-orb-silver", name: mode + "-idle", reduced: reduced, in: self)
 
         try sendFixturePrompt("Motion proof " + mode, in: app, composer: composer)
@@ -336,14 +317,6 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.webViews.firstMatch.exists)
         photo("09-native-openui-table")
         try discardChat(app)
-        // Restore normal animation by relaunching without the simulator-only override.
-        // No OS accessibility setting or persistent preference is written.
-        app.terminate()
-        app.launchArguments = ["-OMHNativeMotionEvidence"]
-        app.launch()
-        XCTAssertTrue(composer.waitForExistence(timeout: 30))
-        try checkVioletTouch(app, reduced: false)
-        photo("restored-violet-empty-chat")
         try navigate(app, "native-chat-provider-settings")
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 8))
         try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")

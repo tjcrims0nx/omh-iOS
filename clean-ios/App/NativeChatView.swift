@@ -14,9 +14,6 @@ struct NativeChatView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSize
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.scenePhase) private var scene
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
     @State private var composerFocused = false
     @StateObject private var composerInput = NativeComposerInput()
     @State private var drawerOpen = false
@@ -34,8 +31,6 @@ struct NativeChatView: View {
     @State private var activeReplyID: UUID?
     @State private var completedReplyID: UUID?
     @State private var settlingReplyID: UUID?
-    @State private var fieldTouch: NativeVioletFieldTouch?
-    @State private var fieldTouchEvidenceCount = 0
     @State private var settleTask: Task<Void, Never>?
 
     private enum TranscriptMarker: Hashable {
@@ -66,12 +61,6 @@ struct NativeChatView: View {
 
     private var reduceMotion: Bool { systemReduceMotion || NativeChatMotionEvidence.forceReducedMotion }
 
-    private var fieldRespondsToTouch: Bool {
-        model.messages.isEmpty && NativeVioletFieldMode.resolve(active: scene == .active,
-            reduceMotion: reduceMotion, reduceTransparency: reduceTransparency,
-            increasedContrast: contrast == .increased) == .entrance
-    }
-
     private var waitingForReply: Bool {
         guard model.busy else { return false }
         return model.waiting || (model.messages.last?.role == .assistant && model.messages.last?.text.isEmpty == true)
@@ -99,24 +88,6 @@ struct NativeChatView: View {
                         .layoutPriority(2)
                     transcript
                         .frame(minHeight: 0)
-                        .background {
-                            if model.messages.isEmpty { NativeVioletField(touch: fieldTouch) }
-                        }
-                        .contentShape(Rectangle())
-                        .simultaneousGesture(
-                            SpatialTapGesture().onEnded { tap in
-                                guard fieldRespondsToTouch else { return }
-                                fieldTouch = NativeVioletFieldTouch(location: tap.location)
-                                if NativeChatMotionEvidence.exposeAnchors { fieldTouchEvidenceCount += 1 }
-                            }, including: fieldRespondsToTouch ? .all : .none)
-                        .task(id: fieldTouch) {
-                            guard fieldTouch != nil else { return }
-                            let duration = UInt64(NativeVioletFieldTokens.touchSeconds * 1_000_000_000)
-                            do { try await Task.sleep(nanoseconds: duration) }
-                            catch { return }
-                            guard !Task.isCancelled else { return }
-                            fieldTouch = nil
-                        }
                     composer
                         .layoutPriority(1)
                 }
@@ -147,9 +118,6 @@ struct NativeChatView: View {
             Text("Switching clears this conversation, draft, and attachments. Nothing from this chat is sent to the new model.")
         }
         .onChange(of: model.busy) { updateReplyMotion(isBusy: $0) }
-        .onChange(of: fieldRespondsToTouch) { active in
-            if !active { fieldTouch = nil }
-        }
         .onChange(of: reduceMotion) { reduced in
             if reduced { clearSettling() }
         }
@@ -403,7 +371,6 @@ struct NativeChatView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-chat-transcript")
-        .accessibilityValue(Text(NativeChatMotionEvidence.exposeAnchors ? String(fieldTouchEvidenceCount) : ""))
     }
 
     private func scheduleFollow(_ proxy: ScrollViewProxy) {
@@ -461,7 +428,7 @@ struct NativeChatView: View {
                 .overlay { Capsule().strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
                 .contentShape(Capsule())
             }
-            .buttonStyle(NativeSignalChipStyle())
+            .buttonStyle(.plain)
             .accessibilityIdentifier("native-chat-suggestion-" + suggestion.id)
         }
     }
@@ -557,17 +524,13 @@ struct NativeChatView: View {
         .background(entry.role == .assistant ? NativeChatPalette.surface : NativeChatPalette.userBubble,
                     in: RoundedRectangle(cornerRadius: 16))
         .overlay {
-            if entry.role == .assistant && !settles {
-                NativeChatChromeEdge(cornerRadius: 16, role: .reply, engaged: streaming)
-            } else {
-                RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(settles ? NativeVioletFieldTokens.reply.opacity(0.80) : NativeChatPalette.divider,
-                                  lineWidth: settles ? 1.5 : 1)
-                    .shadow(color: settles ? NativeChatPalette.accent.opacity(0.35) : .clear, radius: 8)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: settles)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(settles ? NativeChatPalette.accent.opacity(0.80) : NativeChatPalette.divider,
+                              lineWidth: settles ? 1.5 : 1)
+                .shadow(color: settles ? NativeChatPalette.accent.opacity(0.35) : .clear, radius: 8)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: settles)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -632,9 +595,7 @@ struct NativeChatView: View {
         }
         .padding(7)
         .background(NativeChatPalette.composer, in: RoundedRectangle(cornerRadius: 18))
-        .overlay {
-            NativeChatChromeEdge(cornerRadius: 18, role: .composer, engaged: composerFocused)
-        }
+        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, horizontalSize == .regular ? 24 : 12)
