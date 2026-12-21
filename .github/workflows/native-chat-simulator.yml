@@ -65,6 +65,16 @@ jobs:
           echo "IOS_SIM_ID=$sim" >> "$GITHUB_ENV"
           xcrun simctl boot "$sim"
           xcrun simctl bootstatus "$sim" -b
+      - name: Prepare optional cropped backdrop recording
+        if: ${{ github.event.repository.private == false }}
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            brew install ffmpeg
+          fi
       - name: Exercise native app via real interactions
         env:
           OMH_SIM_RESULT_PATH: ${{ runner.temp }}/OpenMindNative.xcresult

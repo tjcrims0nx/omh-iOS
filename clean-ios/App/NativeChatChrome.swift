@@ -54,6 +54,12 @@ struct NativeChatTouchLight {
     let fieldSize: CGSize
     var released: Date?
 
+    static func portraitReach(in size: CGSize) -> CGFloat {
+        let aspect = size.height / max(1, size.width)
+        let p = max(0, min(1, (aspect - 1) / 1.12))
+        return p * p * (3 - 2 * p)
+    }
+
     func strength(at date: Date) -> CGFloat {
         func smooth(_ x: Double) -> Double {
             let p = max(0, min(1, x))
@@ -61,7 +67,12 @@ struct NativeChatTouchLight {
         }
         let age = date.timeIntervalSince(began)
         let fadeStart = released.map { max(0.22, $0.timeIntervalSince(began)) } ?? age
-        return CGFloat(smooth(age / 0.22) * (1 - smooth((age - fadeStart) / 2.4)))
+        let fade = smooth((age - fadeStart) / 2.4)
+        let portrait = Double(Self.portraitReach(in: fieldSize))
+        // Preserve the short release motion, but avoid losing the lateral
+        // bend abruptly on narrow screens. Both curves finish at 2.4s.
+        let release = fade * (1 - portrait + portrait * fade)
+        return CGFloat(smooth(age / 0.22) * (1 - release))
     }
 }
 
@@ -204,9 +215,16 @@ struct NativeChatBackdropField: View {
     }
 
     private func pulled(_ point: UnitPoint, amount: CGFloat) -> UnitPoint {
-        guard let target = touchPoint, amount > 0 else { return point }
-        let dx = max(-0.28, min(0.28, (target.x - point.x) * 0.45))
-        let dy = max(-0.23, min(0.23, (target.y - point.y) * 0.45))
+        guard let target = touchPoint, let size = touchSize, amount > 0 else { return point }
+        // On a narrow iPhone an equal fraction of the width is far fewer
+        // points than of the height; the old cap left the glow near its home
+        // corner throughout a horizontal drag. Let it follow across the
+        // compact canvas instead, without overshooting the contact.
+        let portrait = NativeChatTouchLight.portraitReach(in: size)
+        let xLimit = 0.28 + 0.52 * portrait
+        let yLimit = 0.23 + 0.10 * portrait
+        let dx = max(-xLimit, min(xLimit, (target.x - point.x) * (0.45 + 0.55 * portrait)))
+        let dy = max(-yLimit, min(yLimit, (target.y - point.y) * (0.45 + 0.31 * portrait)))
         return UnitPoint(x: point.x + amount * dx, y: point.y + amount * dy)
     }
 
