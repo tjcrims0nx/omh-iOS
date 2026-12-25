@@ -121,50 +121,20 @@ Otherwise, we want support for source maps and generally smaller files.
 When adding images, make sure to crush them first.
 You can use [libdot/bin/imgcrush](./libdot/bin/imgcrush) to do so losslessly.
 
-# Node/npm Usage
+# JavaScript developer tools in the iOS fork
 
-We bundle our own node/npm binaries and sets of node_modules so that we do not
-rely on the respective infrastructures being up, as well as the various npm
-packages being unchanged (e.g. deleting versions, changing their contents,
-etc...).
-We want our builds to be as hermetic as possible.
+The vendored `libdot/bin/node` and `libdot/bin/npm` toolchain is retired in
+this fork. Its frozen bundle contains obsolete Firebase Tools and Rollup.
+Commands that depend on it (including Nassh's npm `prepare`, upstream
+JavaScript lint, and browser tests) stop instead of downloading or launching
+that bundle. No replacement Node runtime is selected automatically.
 
-For node/npm, we use the versions the Chromium project snapshots in their
-gs://chromium-nodejs/ bucket.
-See the node/npm scripts in [libdot/bin/](./libdot/bin/) for more details.
-
-Using these tools are all transparent to libdot users -- the libdot/bin/node
-and libdot/bin/npm wrappers take care of downloading everything and setting
-up the $PATH to include the tools.
-
-## node_modules
-
-We roll our own tarballs of the node_modules directory (rather than re-use
-the one Chromium creates) since we have our own set of packages we care about.
-
-Our dependencies are maintained in the top level [package.json](./package.json).
-
-The tarball can be created with the libdot/bin/node_modules_create_bundle script
-and then uploaded to the gs://chromeos-localmirror/secureshell/distfiles/ site.
-Then update the NODE_MODULES_HASH setting in libdot/bin/node.
-
-For example, to update it, run the script and follow its directions.
-You'll want to create & upload a new gerrit commit for the node file too.
-```sh
-# Create the bundle.  This will also prune & upgrade modules.
-$ ./libdot/bin/node_modules_create_bundle
--*- Removing modules not listed in package.json
-...
--*- Updating modules from package.json
-...
--*- Creating tarball
--*- Compressing tarball
-7.4M    node_modules-bef2e594c44731d96ba28d0ce1df789a4611b5bbae70666cbef13f069155a44b.tar.xz
--*- To update the hash, run:
-sed -i "/^NODE_MODULES_HASH=/s:=.*:='bef2e594c44731d96ba28d0ce1df789a4611b5bbae70666cbef13f069155a44b':" './libdot/bin/node'
--*- To upload the new modules:
-gsutil cp -a public-read node_modules-bef2e594c44731d96ba28d0ce1df789a4611b5bbae70666cbef13f069155a44b.tar.xz gs://chromeos-localmirror/secureshell/distfiles/
-```
+The iOS Xcode resource build uses the Python `hterm/bin/mkdist` and concat
+path, not this developer toolchain. Removing the unused Firebase declaration
+and pinning Rollup in the two manifests affect fresh dependency resolution;
+those edits do not update an existing archive or cache. The wrappers do not
+delete caches. Do not invoke tools from a previously populated vendor
+`node_modules` directory directly; such invocations are outside the wrappers.
 
 # Submitting patches
 
