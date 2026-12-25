@@ -24,7 +24,6 @@
     "eslint": "~7",
     "eslint-plugin-html": "~6",
     "eslint-plugin-jsdoc": "~27",
-    "firebase-tools": ">=7",
     "http-server": "~0",
     "jsdoc-to-markdown": "~6",
     "license-checker": "~25",
@@ -35,7 +34,7 @@
     "pkijs": "~2.1",
     "@polymer/polymer": "^3.3",
     "punycode": "~2",
-    "rollup": ">=1.16",
+    "rollup": "2.80.0",
     "rollup-plugin-node-resolve": ">=5",
     "rollup-plugin-terser": ">=5",
     "terser": "~4"

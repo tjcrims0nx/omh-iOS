@@ -35,7 +35,7 @@
     "license-checker": "~25",
     "mocha": "~8",
     "mocha-headless-chrome": "~3",
-    "rollup": ">=1.16",
+    "rollup": "2.80.0",
     "rollup-plugin-node-resolve": ">=5",
     "rollup-plugin-terser": ">=5",
     "terser": "~4"
