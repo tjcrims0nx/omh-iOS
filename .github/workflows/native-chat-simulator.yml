@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 1ff3a72ee7eafb9a7e799c966de3c264d1c37b50
+          test "$(git rev-parse HEAD^)" = 8107c1bba20e460c55a1a4ff125c7bcc600bd91f
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
           test "$(git -C bridge rev-parse HEAD)" = 95f87992ee80aa3db716625878950ebc96f84fa6
       - name: Verify native motion cancellation fixture
