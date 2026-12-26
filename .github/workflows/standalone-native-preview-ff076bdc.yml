@@ -1,0 +1,319 @@
+name: Archive reviewed native standalone preview (unsigned)
+'on':
+  workflow_dispatch:
+    inputs:
+      approved_workflow_commit:
+        description: Exact reviewed workflow commit on main
+        required: true
+        type: string
+      approved_public_source:
+        description: Exact tested public standalone source SHA
+        required: true
+        type: string
+      approve_one_unsigned_preview:
+        description: Approve this unsigned standalone preview dispatch only
+        required: true
+        type: boolean
+        default: false
+      approve_verified_zero_cost_storage:
+        description: Confirm zero-paid compute and storage were verified before dispatch
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: standalone-preview-ff076bdc
+  cancel-in-progress: false
+
+env:
+  SOURCE_SHA: ff076bdc1625907e80291ef1468afa4e3d0d75da
+  CLEAN_TREE: 165617502c7df1712940614a49a013eb2d789778
+  SIM_RUN: '51995291944'
+  XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+  PYTHONOPTIMIZE: '0'
+
+jobs:
+  archive:
+    if: ${{ github.event.repository.private == false && github.event.repository.fork == false && github.repository == 'tjcrims0nx/omh-iOS' && github.ref == 'refs/heads/main' && github.actor == 'tjcrims0nx' && github.triggering_actor == 'tjcrims0nx' && github.run_attempt == '1' }}
+    name: Native standalone unsigned iPhone and iPad device payload
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Require this exact approved public standalone archive attempt
+        env:
+          REVIEWED_WORKFLOW: ${{ inputs.approved_workflow_commit }}
+          APPROVED_SOURCE: ${{ inputs.approved_public_source }}
+          APPROVED_ARCHIVE: ${{ inputs.approve_one_unsigned_preview }}
+          APPROVED_STORAGE: ${{ inputs.approve_verified_zero_cost_storage }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_SERVER_URL" = https://github.com
+          test "$GITHUB_REPOSITORY" = tjcrims0nx/omh-iOS
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_ACTOR" = tjcrims0nx
+          test "$GITHUB_TRIGGERING_ACTOR" = tjcrims0nx
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          [[ "$REVIEWED_WORKFLOW" =~ ^[0-9a-f]{40}$ ]]
+          test "$REVIEWED_WORKFLOW" = "$GITHUB_SHA"
+          test "$APPROVED_SOURCE" = "$SOURCE_SHA"
+          test "$APPROVED_ARCHIVE" = true
+          test "$APPROVED_STORAGE" = true
+          test "$(uname -m)" = arm64
+          mkdir "$RUNNER_TEMP/standalone-receipt"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/standalone-receipt/PACKAGING-WORKFLOW-COMMIT.txt"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ff076bdc1625907e80291ef1468afa4e3d0d75da
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact tested public source and local Swift package
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD:clean-ios)" = "$CLEAN_TREE"
+          test "$(git rev-parse HEAD:clean-ios/project.yml)" = e2fff84168e40838ad1bd1426e77c9157c398d19
+          test "$(git rev-parse HEAD:clean-ios/Vendor/OMHMCP/Package.swift)" = dea6ecba771dfba177d46b336b03eb6275fc5493
+          test "$(git rev-parse HEAD:.github/workflows/native-chat-simulator.yml)" = 463a31f524400fc5d838b23c52c7d4d18a2b01e3
+          test "$(git rev-parse HEAD:LICENSE)" = f288702d2fa16d3cdf0035b15a9fcbc552cd88e7
+          test "$(git rev-parse HEAD:clean-ios/Vendor/OMHMCP/LICENSE)" = d645695673349e3947e8e5ae42332d0ac3164cd7
+          test -z "$(git status --porcelain)"
+          printf '%s\n' "$SOURCE_SHA" > "$RUNNER_TEMP/standalone-receipt/SOURCE-COMMIT.txt"
+          printf '%s\n' "$CLEAN_TREE" > "$RUNNER_TEMP/standalone-receipt/SOURCE-TREE.txt"
+
+      - name: Independently check the two exact historical simulator jobs and their rosters
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/standalone-historical"
+          d="$RUNNER_TEMP/standalone-historical"
+          root="repos/tjcrims0nx/omh-iOS/actions"
+          gh api --hostname github.com "$root/runs/$SIM_RUN" > "$d/run.json"
+          gh api --hostname github.com "$root/runs/$SIM_RUN/jobs?filter=latest&per_page=100" > "$d/jobs.json"
+          gh api --hostname github.com "$root/runs/$SIM_RUN/artifacts?per_page=100" > "$d/artifacts.json"
+          gh api --hostname github.com "$root/jobs/160762627709/logs" > "$d/iPhone.log"
+          gh api --hostname github.com "$root/jobs/160762627475/logs" > "$d/iPad.log"
+          python3 - "$d" "$RUNNER_TEMP/standalone-receipt/SIMULATOR-EVIDENCE.json" <<'PY'
+          import hashlib, json, os, re, sys
+          from collections import Counter
+          from pathlib import Path
+
+          def need(value, why):
+              if not value:
+                  raise SystemExit(why)
+
+          directory, output = map(Path, sys.argv[1:])
+          repo = "tjcrims0nx/omh-iOS"
+          sha = os.environ["SOURCE_SHA"]
+          runid = int(os.environ["SIM_RUN"])
+          run = json.loads((directory / "run.json").read_text())
+          jobs = json.loads((directory / "jobs.json").read_text())
+          artifacts = json.loads((directory / "artifacts.json").read_text())
+          need(run["id"] == runid and run["run_attempt"] == 1, "unexpected run identity")
+          need(run["head_sha"] == sha and run["head_branch"] == "test/mobile-ui-polish-20261221", "unexpected run source")
+          need(run["event"] == "push" and run["path"] == ".github/workflows/native-chat-simulator.yml", "unexpected historical workflow")
+          need(run["repository"]["full_name"] == repo and run["head_repository"]["full_name"] == repo, "unexpected historical repository")
+          need(run["status"] == "completed" and run["conclusion"] == "success", "historical run is not green")
+          expected = {"iPhone": (160762627709, 55), "iPad": (160762627475, 63)}
+          ids = {"Native chat / " + family: job for family, (job, _) in expected.items()}
+          need(jobs["total_count"] == 2 and len(jobs["jobs"]) == 2, "unexpected job roster")
+          need({j["name"]: j["id"] for j in jobs["jobs"]} == ids, "wrong native jobs")
+          need(artifacts["total_count"] == 0 and not artifacts["artifacts"], "unexpected artifact state; no retained screenshots claimed")
+          required_steps = {
+              "Enforce public standalone fixture scope",
+              "Verify exact source and pinned fixture dependencies",
+              "Verify native motion cancellation fixture",
+              "Prepare dependencies and fresh simulator",
+              "Exercise native app via real interactions",
+              "Export named screenshots and individual chrome frames",
+              "Require all requested screenshot evidence",
+              "Dispose this job's simulator",
+          }
+          for j in jobs["jobs"]:
+              need(j["head_sha"] == sha and j["status"] == "completed" and j["conclusion"] == "success", "wrong job state or source")
+              good = {s["name"] for s in j["steps"] if s["status"] == "completed" and s["conclusion"] == "success"}
+              need(required_steps <= good, "missing successful required step")
+
+          NODE = ["full: only a real armed stream disconnect is acknowledged","reduced: only a real armed stream disconnect is acknowledged","unarmed premature socket close after first token is never cancellation","unarmed watchdog expiry is never cancellation","armed watchdog is capped below app/provider deadlines; it fails closed","server teardown while armed is never a user cancellation","an overdue first phase cannot arm even before its timer callback runs","a late armed peer close is expiry even if its timer has not fired","waiting acknowledges only a real accepted and flushed SSE stream","complete peer close before first payload cannot be a ready or completed receipt","complete case monotonic expiry is terminal even if timer callback is delayed","an arm acknowledgement cannot outlive its durable journal deadline","arm waits for the actual first payload, not its pending journal append"]
+          NATIVE = ["NativeChatTests.NativeChatProtocolTests testHistoryDropsInterruptedRepliesBoundsContextAndKeepsExactPrompt","NativeChatTests.NativeChatProtocolTests testMatchesPinnedCompanionWireAndKeepsKeysOutsideJSON","NativeChatTests.NativeChatProtocolTests testNDJSONBuffersUTF8AcrossIndividualBytesAndRequiresCompletion","NativeChatTests.NativeChatProtocolTests testProtocolRejectsSpoofedAttachmentsAndUnsafeOrigins","NativeChatTests.NativeComposerInputTests testRealMarkedTextCommitsBeforeDraftSnapshotAndDoesNotReappear","NativeChatTests.NativeComposerInputTests testUnfocusedEditorDoesNotOverwriteAnUpdatedModelBeforeLayout","NativeChatTests.NativeOpenUICardTests testCanonicalNDJSONPreviewUsesOnlyReceivedComponentsAndThenSettles","NativeChatTests.NativeOpenUICardTests testExactPinnedHarnessCanonicalPromptExampleIsNativeData","NativeChatTests.NativeOpenUICardTests testInvalidOrUnsupportedStreamingTailImmediatelyFallsBackToLiteral","NativeChatTests.NativeOpenUICardTests testProgressStopsAtFirstMissingNodeAndTablesAreAtomic","NativeChatTests.NativeOpenUICardTests testReadsDocumentedStackTextAndCardHeaderAsData","NativeChatTests.NativeOpenUICardTests testTaggedPreviewDoesNotTreatClosedTruncatedOrPlainCodeFencesAsValid","NativeChatTests.NativeOpenUICardTests testUnsupportedActionsAndBrokenProgramsFallBackToLiteralText","NativeChatTests.NativeReplyClipboardTests testCopyWritesOnlyExactCompletedAssistantText","NativeChatTests.RuntimeTokenFieldTests testKeyboardStoresOnlyAMaskAndEditingRemainsCorrect","NativeChatUITests.NativeWorkspaceTests testNativeConnectionChatAndReadOnlyBridge"]
+          SUMMARY = {"tests": 13, "pass": 13, "fail": 0, "cancelled": 0, "skipped": 0, "todo": 0}
+
+          def check_log(raw, family, captures):
+              need(0 < len(raw) <= 8 * 1024 * 1024, "unexpected historical log size")
+              log = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw.decode("utf-8", "strict"))
+              lines = [re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ", "", x) for x in log.splitlines()]
+              for k, v in SUMMARY.items():
+                  need([x for x in lines if x.startswith("ℹ " + k + " ")] == [f"ℹ {k} {v}"], "wrong Node summary")
+              node = [m.group(1) for x in lines if (m := re.fullmatch(r"✔ (.*) \([0-9.]+ms\)", x))]
+              native = [m.group(1) for x in lines if (m := re.fullmatch(r"Test Case '-\[((?:NativeChatTests|NativeChatUITests)\.[^'\]]+)\]' passed \([0-9.]+ seconds\)\.", x))]
+              need(Counter(node) == Counter(NODE), "missing/repeated/unrecognized Node case")
+              need(Counter(native) == Counter(NATIVE), "missing/repeated/unrecognized native case")
+              need(not any(re.match(r"^Test Case '-\[(?:NativeChatTests|NativeChatUITests)\..+\]' (?:failed|skipped)", x) for x in lines), "failed/skipped native test")
+              need(lines.count(f"{family}: all {captures} screenshot/frame captures exported") == 1, "missing exact export receipt")
+
+          report = {"run": runid, "source": sha, "evidence_class": "historical standalone simulator test logs", "retained_screenshot_artifacts": 0, "families": {}}
+          for family, (job, captures) in expected.items():
+              raw = (directory / f"{family}.log").read_bytes()
+              check_log(raw, family, captures)
+              report["families"][family] = {
+                  "job": job, "node_fixture_passed": 13, "native_unit_passed": 15, "native_ui_passed": 1,
+                  "failed": 0, "skipped": 0, "captures_exported_historically": captures,
+                  "historical_log_sha256": hashlib.sha256(raw).hexdigest()
+              }
+          output.write_text(json.dumps(report, indent=2) + "\n")
+          print("Historical exact roster: 29/29 iPhone + 29/29 iPad. Screenshot export completed; no retained screenshot artifacts.")
+          PY
+
+      - name: Prepare pinned public XcodeGen and exact Apple toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          test -d "$DEVELOPER_DIR"
+          test "$(xcodebuild -version | head -n 1)" = 'Xcode 26.6'
+          xcrun --sdk iphoneos --show-sdk-path >/dev/null
+          z="$RUNNER_TEMP/xcodegen-2.49.1.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$z"
+          printf '%s  %s\n' "$XCODEGEN_SHA256" "$z" | shasum -a 256 -c -
+          python3 - "$z" <<'PY'
+          import stat, sys, zipfile
+          from pathlib import PurePosixPath
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = z.namelist()
+              if (z.testzip() is not None or len(names) != len(set(names))
+                  or any(PurePosixPath(n).is_absolute() or ".." in PurePosixPath(n).parts for n in names)
+                  or any(stat.S_ISLNK(x.external_attr >> 16) for x in z.infolist())):
+                  raise SystemExit("Unexpected XcodeGen archive")
+          PY
+          mkdir "$RUNNER_TEMP/xcodegen-fixed"
+          ditto -x -k "$z" "$RUNNER_TEMP/xcodegen-fixed"
+          tool="$(find "$RUNNER_TEMP/xcodegen-fixed" -type f -name xcodegen -print)"
+          test -n "$tool"
+          test "$(printf '%s\n' "$tool" | wc -l | tr -d ' ')" = 1
+          test -x "$tool"
+          test "$("$tool" --version)" = 'Version: 2.49.1'
+          printf 'DEVELOPER_DIR=%s\nXCODEGEN_BIN=%s\n' "$DEVELOPER_DIR" "$tool" >> "$GITHUB_ENV"
+          printf '%s\n' "$XCODEGEN_SHA256" > "$RUNNER_TEMP/standalone-receipt/XCODEGEN-ZIP-SHA256.txt"
+
+      - name: Archive only the public native standalone app for iPhoneOS without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD:clean-ios)" = "$CLEAN_TREE"
+          cd clean-ios
+          "$XCODEGEN_BIN" generate
+          xcodebuild -project OpenMind.xcodeproj -scheme OpenMindNative \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/OpenMind-standalone-unsigned.xcarchive" \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO archive
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+
+      - name: Package and verify one unsigned universal device IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/OpenMind-standalone-unsigned.xcarchive"
+          app="$archive/Products/Applications/OpenMind.app"
+          python3 - "$archive" <<'PY'
+          from pathlib import Path
+          import plistlib, sys
+          a = Path(sys.argv[1]) / "Products" / "Applications"
+          apps = list(a.glob("*.app"))
+          if len(apps) != 1 or apps[0].name != "OpenMind.app":
+              raise SystemExit("Expected one standalone app")
+          app = apps[0]
+          info = plistlib.loads((app / "Info.plist").read_bytes())
+          if (info.get("UIDeviceFamily") != [1, 2] or info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]
+              or info.get("CFBundleIdentifier") != "app.jackfruit686.openmind-harness.clean"
+              or info.get("CFBundleExecutable") != "OpenMind"
+              or not (app / "OpenMind").is_file()
+              or (app / "embedded.mobileprovision").exists() or (app / "_CodeSignature").exists()):
+              raise SystemExit("Device app metadata/signature gate failed")
+          PY
+          mkdir "$RUNNER_TEMP/standalone-stage" "$RUNNER_TEMP/unsigned-ipa"
+          mkdir "$RUNNER_TEMP/standalone-stage/Payload"
+          ditto "$app" "$RUNNER_TEMP/standalone-stage/Payload/OpenMind.app"
+          output="$RUNNER_TEMP/unsigned-ipa"
+          ipa="$output/OpenMind-native-ff076bdc-unsigned.ipa"
+          ditto -c -k --keepParent "$RUNNER_TEMP/standalone-stage/Payload" "$ipa"
+          python3 - "$ipa" <<'PY'
+          from pathlib import Path, PurePosixPath
+          import plistlib, re, stat, subprocess, sys, tempfile, zipfile
+
+          def need(value, why):
+              if not value:
+                  raise SystemExit(why)
+
+          p = Path(sys.argv[1])
+          need(0 < p.stat().st_size <= 10 * 1024 * 1024, "IPA exceeds approved artifact bound")
+          with zipfile.ZipFile(p) as z:
+              app = "Payload/OpenMind.app/"
+              names = z.namelist()
+              need(z.testzip() is None and len(names) == len(set(names)), "bad IPA ZIP")
+              need(all(n == "Payload/" or n.startswith(app) for n in names), "unexpected IPA contents")
+              need(not any(PurePosixPath(n).is_absolute() or ".." in PurePosixPath(n).parts for n in names), "unsafe archive path")
+              need(not any(stat.S_ISLNK(x.external_attr >> 16) for x in z.infolist()), "unexpected archive symlink")
+              need(not any("embedded.mobileprovision" in n or "_CodeSignature/" in n for n in names), "signature/provisioning bundle files present")
+              need(not any("PlugIns" in PurePosixPath(n).parts[2:] or any(part.endswith((".appex", ".xctest", ".app")) for part in PurePosixPath(n).parts[2:]) for n in names), "unexpected nested app, plugin or test bundle")
+              need(not any(PurePosixPath(n).name.lower() in {"omh-operator-linux.img", "omh-mobile-root.tar.gz", "root.tar.gz", "rootfspatch.bundle", "term.html", "ish"} for n in names), "unexpected bundled guest")
+              info = plistlib.loads(z.read(app + "Info.plist"))
+              need(info.get("UIDeviceFamily") == [1, 2], "wrong families")
+              need(info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], "wrong platform")
+              need(info.get("CFBundleIdentifier") == "app.jackfruit686.openmind-harness.clean" and info.get("CFBundleExecutable") == "OpenMind", "wrong app")
+              exe = z.read(app + "OpenMind")
+              with tempfile.NamedTemporaryFile() as binary:
+                  binary.write(exe)
+                  binary.flush()
+                  v = subprocess.check_output(["xcrun", "vtool", "-show-build", binary.name], text=True)
+                  need(re.search(r"^\s*platform\s+IOS\s*$", v, re.MULTILINE) is not None and "IOSSIMULATOR" not in v, "not iOS device Mach-O")
+                  a = subprocess.check_output(["xcrun", "lipo", "-archs", binary.name], text=True).split()
+                  need(a == ["arm64"], "wrong executable architecture")
+          print("Verified one iPhoneOS standalone device payload, with no packaged provisioning or signature bundle files; not a normally installable signed release.")
+          PY
+          (cd "$output" && shasum -a 256 OpenMind-native-ff076bdc-unsigned.ipa > SHA256SUMS)
+          cp "$RUNNER_TEMP/standalone-receipt/"* "$output/"
+          cp LICENSE "$output/LICENSE-GPL-3.0.txt"
+          cp clean-ios/Vendor/OMHMCP/LICENSE "$output/LICENSE-OMHMCP-Apache-2.0.txt"
+          cat > "$output/README.txt" <<'TXT'
+          Public standalone native HTTPS companion, source ff076bdc. Runtime stays on a trusted host.
+          Historical simulator verification: 29/29 per family; screenshot export steps passed, screenshots not retained.
+          No new simulator execution, provider calls, bundled Linux shell, Tern renderer or private components.
+          This is an unsigned/unprovisioned preview, not normally installable. No assertion about linker-level ad hoc Mach-O signature is made.
+          Normal installation requires authorized Apple signing and provisioning. Not a device-tested release.
+          OpenMind Harness upstream attribution includes Blackfrost-AI. GPLv3 and OMHMCP Apache-2.0 license copies are included.
+          Corresponding public source: https://github.com/tjcrims0nx/omh-iOS/tree/ff076bdc1625907e80291ef1468afa4e3d0d75da
+          Exact source archive: https://github.com/tjcrims0nx/omh-iOS/archive/ff076bdc1625907e80291ef1468afa4e3d0d75da.zip
+          Build on Apple Silicon macOS with Xcode 26.6 and XcodeGen 2.49.1 (official ZIP SHA-256 is recorded alongside this file).
+          In clean-ios, generate OpenMind.xcodeproj with xcodegen generate, then archive OpenMindNative in Release for generic/platform=iOS, CODE_SIGNING_ALLOWED=NO and CODE_SIGNING_REQUIRED=NO. Package Payload/OpenMind.app only; validate iPhoneOS ARM64 and both device families. No runtime/provider calls are part of this archive procedure.
+          One authorized dispatch only; GitHub first-attempt and concurrency guards are not a global one-use guarantee. Repetition requires new authorization.
+          TXT
+          python3 - "$output" <<'PY'
+          import sys
+          from pathlib import Path
+          files = list(Path(sys.argv[1]).iterdir())
+          if any(not f.is_file() or f.is_symlink() for f in files) or sum(f.stat().st_size for f in files) > 10 * 1024 * 1024:
+              raise SystemExit("Total preview artifact exceeds bound")
+          PY
+          cat "$output/SHA256SUMS"
+      - name: Retain exactly one bounded unsigned preview artifact (no release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: OpenMind-native-ff076bdc-unsigned-preview
+          path: ${{ runner.temp }}/unsigned-ipa/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: false
