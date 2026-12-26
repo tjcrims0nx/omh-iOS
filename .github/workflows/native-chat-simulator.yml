@@ -22,6 +22,7 @@ jobs:
       OMH_NATIVE_UI_LANE: '1'
       NODE_USE_ENV_PROXY: '0'
       PYTHONOPTIMIZE: '0'
+      TEST_RUNNER_OMH_NATIVE_BACKDROP_MODE: screenshots
     steps:
       - name: Enforce public standalone fixture scope
         run: |
@@ -55,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 8107c1bba20e460c55a1a4ff125c7bcc600bd91f
+          test "$(git rev-parse HEAD^)" = 386aa8635279794809c5362f02a5e74989fd212e
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
           test "$(git -C bridge rev-parse HEAD)" = 95f87992ee80aa3db716625878950ebc96f84fa6
       - name: Verify native motion cancellation fixture

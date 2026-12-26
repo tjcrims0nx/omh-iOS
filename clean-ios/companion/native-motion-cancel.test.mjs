@@ -36,7 +36,7 @@ async function setup(t, mode='full') {
   t.after(()=>{res.destroy();req.destroy();});
   assert.equal(res.statusCode,200);
   const ctrl=op=>fixture.control(key,op);
-  const steps=()=>events.filter(e=>e.key===key).map(e=>e.step);
+  const steps=()=>events.filter(e=>e.kind==='motion'&&e.key===key).map(e=>e.step);
   const waitFor=async step=>{
     for(let i=0;i<1000 && !steps().includes(step);i++) await new Promise(r=>setImmediate(r));
     assert.ok(steps().includes(step),'expected '+step+', saw '+steps().join(','));
@@ -132,4 +132,142 @@ test('a late armed peer close is expiry even if its timer has not fired', async 
   await x.waitFor('expired');
   assert.equal(await x.ctrl('cancelled'),409);
   assert.deepEqual(x.steps(),['accepted','first','armed','expired']);
+});
+
+async function setupComplete(t, {holdAccepted=false}={}) {
+  const ticks=clock(), events=[];
+  let releaseAcceptance, reached;
+  const acceptedGate=new Promise(resolve=>releaseAcceptance=resolve);
+  const reachedAcceptance=new Promise(resolve=>reached=resolve);
+  const fixture=await startNativeMotionFixture(async event=>{
+    events.push(event);
+    if (event.kind==='motion'&&event.step==='accepted') {
+      reached();
+      if (holdAccepted) await acceptedGate;
+    }
+  },ticks);
+  t.after(async()=>{ releaseAcceptance(); await fixture.close(); });
+  const key='full-complete';
+  const receipt=op=>fixture.controlReceipt(key,op);
+  function connect() {
+    const req=request(fixture.url,{method:'POST',agent:false});
+    req.on('error',()=>{});
+    const response=once(req,'response').then(([res])=>{res.on('error',()=>{});return res;});
+    req.end(JSON.stringify({model:'native-motion-fixture',messages:[{content:'Motion proof full'}],stream:true}));
+    return {req,response};
+  }
+  const steps=()=>events.filter(e=>e.kind==='motion'&&e.key===key).map(e=>e.step);
+  const waitFor=async step=>{
+    for(let i=0;i<1000&&!steps().includes(step);i++) await new Promise(r=>setImmediate(r));
+    assert.ok(steps().includes(step));
+  };
+  return {ticks,events,fixture,receipt,connect,reachedAcceptance,releaseAcceptance,steps,waitFor};
+}
+
+test('waiting acknowledges only a real accepted and flushed SSE stream', async t=>{
+  const x=await setupComplete(t,{holdAccepted:true});
+  assert.deepEqual(await x.receipt('waiting'),{status:409,reason:'missing'});
+  const {response}=x.connect();
+  await x.reachedAcceptance;
+  // This is the real scheduling gap: old code acknowledged waiting even
+  // though journal append was outstanding and not one byte had been sent.
+  assert.deepEqual(await x.receipt('waiting'),{status:409,reason:'accepting'});
+  assert.deepEqual(await x.receipt('first'),{status:409,reason:'accepting'});
+  for(let i=0;i<5;i++)assert.deepEqual(await x.receipt('waiting'),{status:409,reason:'accepting'});
+  x.ticks.advance(500);
+  x.releaseAcceptance();
+  const res=await response;
+  assert.equal(res.statusCode,200);
+  assert.deepEqual(await x.receipt('waiting'),{status:204,reason:'ok'});
+  const partial=once(res,'data');
+  assert.deepEqual(await x.receipt('first'),{status:204,reason:'ok'});
+  assert.match(String((await partial)[0]),/ORBIT/);
+  const remaining=[];
+  res.on('data',b=>remaining.push(b));
+  const end=once(res,'end');
+  assert.deepEqual(await x.receipt('finish'),{status:204,reason:'ok'});
+  await end;
+  assert.match(Buffer.concat(remaining).toString(),/ landed\./);
+  assert.match(Buffer.concat(remaining).toString(),/\[DONE\]/);
+  assert.deepEqual(x.steps(),['accepted','first','finish']);
+  const trace=x.events.filter(e=>e.kind==='native-motion-trace');
+  assert.equal(trace.filter(e=>e.operation==='waiting'&&e.reason==='accepting').length,1);
+  assert.deepEqual(trace.find(e=>e.event==='ready').elapsedMs,500);
+});
+
+test('complete peer close before first payload cannot be a ready or completed receipt', async t=>{
+  const x=await setupComplete(t);
+  const {response}=x.connect();
+  const res=await response;
+  res.destroy();
+  await x.waitFor('closed');
+  assert.deepEqual(await x.receipt('waiting'),{status:409,reason:'closed'});
+  assert.deepEqual(await x.receipt('finish'),{status:409,reason:'closed'});
+  assert.deepEqual(x.steps(),['accepted','closed']);
+});
+
+test('complete case monotonic expiry is terminal even if timer callback is delayed', async t=>{
+  const x=await setupComplete(t);
+  const {response}=x.connect();
+  const res=await response;
+  x.ticks.elapseWithoutCallbacks(90_001);
+  assert.deepEqual(await x.receipt('waiting'),{status:409,reason:'expired'});
+  assert.deepEqual(await x.receipt('first'),{status:409,reason:'expired'});
+  res.destroy();
+  await x.waitFor('expired');
+  assert.deepEqual(x.steps(),['accepted','expired']);
+});
+
+test('an arm acknowledgement cannot outlive its durable journal deadline', async t=>{
+  const ticks=clock(), events=[];
+  let release, reached;
+  const pending = new Promise(resolve=>release=resolve);
+  const writing = new Promise(resolve=>reached=resolve);
+  const fixture=await startNativeMotionFixture(async event=>{
+    events.push(event);
+    if(event.kind==='motion'&&event.step==='armed') { reached(); await pending; }
+  },ticks);
+  t.after(async()=>{release();await fixture.close()});
+  const req=request(fixture.url,{method:'POST',agent:false});
+  req.on('error',()=>{});
+  const response=once(req,'response');
+  req.end(JSON.stringify({model:'native-motion-fixture',messages:[{content:'Stop proof full'}],stream:true}));
+  const [res]=await response;
+  res.on('error',()=>{});
+  res.resume();
+  t.after(()=>res.destroy());
+  const receipt=op=>fixture.controlReceipt('full-stop',op);
+  assert.deepEqual(await receipt('first'),{status:204,reason:'ok'});
+  const arm=receipt('arm');
+  await writing;
+  ticks.elapseWithoutCallbacks(90_000);
+  release();
+  assert.deepEqual(await arm,{status:409,reason:'expired'});
+  assert.deepEqual(await receipt('cancelled'),{status:409,reason:'expired'});
+});
+
+test('arm waits for the actual first payload, not its pending journal append', async t=>{
+  const ticks=clock();
+  let release, reached;
+  const pending=new Promise(r=>release=r), writing=new Promise(r=>reached=r);
+  const fixture=await startNativeMotionFixture(async e=>{
+    if(e.kind==='motion'&&e.step==='first'){ reached(); await pending; }
+  },ticks);
+  t.after(async()=>{release();await fixture.close()});
+  const req=request(fixture.url,{method:'POST',agent:false});
+  req.on('error',()=>{});
+  const response=once(req,'response');
+  req.end(JSON.stringify({model:'native-motion-fixture',messages:[{content:'Stop proof full'}],stream:true}));
+  const [res]=await response;
+  res.on('error',()=>{});
+  t.after(()=>res.destroy());
+  const receipt=op=>fixture.controlReceipt('full-stop',op);
+  const first=receipt('first');
+  await writing;
+  assert.deepEqual(await receipt('arm'),{status:409,reason:'pending'});
+  const data=once(res,'data');
+  release();
+  assert.deepEqual(await first,{status:204,reason:'ok'});
+  assert.match(String((await data)[0]),/ORBIT/);
+  assert.deepEqual(await receipt('arm'),{status:204,reason:'ok'});
 });

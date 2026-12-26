@@ -106,27 +106,76 @@ final class NativeWorkspaceTests: XCTestCase {
         var request = URLRequest(url: try XCTUnwrap(URL(string: "https://[::1]:4445" + path)))
         request.httpMethod = "POST"
         request.setValue("Bearer personal-provider-fixture-key", forHTTPHeaderField: "Authorization")
-        let session = URLSession(configuration: .ephemeral)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4
+        config.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let deadline = ProcessInfo.processInfo.systemUptime + 18
-        repeat {
-            let (_, response) = try await session.data(for: request)
-            let code = (response as? HTTPURLResponse)?.statusCode
-            if code == 204 { return }
-            guard code == 409 else {
-                photo("Fixture-Failure-at-" + String(line))
-                XCTFail("Fixture control returned HTTP \(code ?? 0)", file: file, line: line)
-                throw ActionFailure.fixtureFailed
+        let strictReceipt = path.hasPrefix("/__native/motion/") || path == "/__native/card/finish"
+        let knownReasons: Set<String> = ["ok", "missing", "accepting", "closed", "expired",
+                                          "pending", "unexpected-phase", "shutdown", "unarmed-close"]
+        var conflicts: [String: Int] = [:]
+        func conflictSummary() -> String {
+            conflicts.keys.sorted().map { "\($0)=\(conflicts[$0] ?? 0)" }.joined(separator: ",")
+        }
+        @MainActor func fail(_ detail: String) -> ActionFailure {
+            photo("Fixture-Failure-at-" + String(line))
+            let app = XCUIApplication()
+            let notice = app.staticTexts["native-chat-status"]
+            // Only fixed classifications, never the response body, actual key or model text.
+            let state: String
+            if notice.exists && notice.label == "The runtime rejected this connection. Check its URL and access token." {
+                state = "runtime authentication rejected"
+            } else if notice.exists && notice.label.hasPrefix("The runtime could not complete the request") {
+                state = "runtime HTTP rejection visible"
+            } else if notice.exists && notice.label == "The HTTPS request timed out." {
+                state = "runtime timeout visible"
+            } else if notice.exists && notice.label == "Reply stopped." {
+                state = "stopped visible"
+            } else if app.descendants(matching: .any)["native-chat-thinking"].exists {
+                state = "thinking visible"
+            } else if app.descendants(matching: .any)["native-chat-streaming"].exists {
+                state = "streaming visible"
+            } else {
+                state = "other or no runtime status visible"
             }
+            XCTFail("Required authenticated fixture stage was not observed: " + detail
+                    + "; 409 reasons=[" + conflictSummary() + "]; " + state, file: file, line: line)
+            return .fixtureFailed
+        }
+
+        while true {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
+            request.timeoutInterval = min(4, remaining)
+            let response: URLResponse
+            do {
+                let (_, received) = try await session.data(for: request)
+                response = received
+            } catch {
+                // A timed-out POST may already have taken effect. Do not replay it.
+                let category = (error as? URLError)?.code == .timedOut ? "timeout" : "transport failure"
+                throw fail(category)
+            }
+            guard let http = response as? HTTPURLResponse else { throw fail("non-HTTP response") }
+            let header = http.value(forHTTPHeaderField: "X-OMH-Fixture-Status") ?? "unknown"
+            let reason = knownReasons.contains(header) ? header : "unknown"
+            if http.statusCode == 204 {
+                guard !strictReceipt || reason == "ok" else { throw fail("invalid success receipt") }
+                guard ProcessInfo.processInfo.systemUptime <= deadline else { throw fail("poll deadline after response") }
+                return
+            }
+            guard http.statusCode == 409 else { throw fail("HTTP \(http.statusCode)") }
+            conflicts[reason, default: 0] += 1
+            if strictReceipt && !["missing", "accepting", "pending"].contains(reason) {
+                throw fail("fixture returned a terminal or invalid receipt")
+            }
+            // Retry only the existing explicit pending/conflict response, not
+            // the app's send/tap or an ambiguously delivered transport request.
             try await Task.sleep(nanoseconds: 100_000_000)
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        photo("Fixture-Failure-at-" + String(line))
-        let notice = XCUIApplication().staticTexts["native-chat-status"]
-        // Record only an allowlisted status classification; never capture model content in logs.
-        let status = notice.exists && notice.label.hasPrefix("The runtime could not complete the request")
-            ? "runtime HTTP rejection visible" : "no runtime HTTP rejection visible"
-        XCTFail("Required authenticated fixture stage was not observed: " + status, file: file, line: line)
-        throw ActionFailure.fixtureFailed
+        }
+        throw fail("poll deadline")
     }
 
     private func sendFixturePrompt(_ prompt: String, in app: XCUIApplication, composer: XCUIElement,
@@ -220,9 +269,14 @@ final class NativeWorkspaceTests: XCTestCase {
         try await signalFixture(path + "-stop/cancelled")
         // A transport error can also leave a partial reply. Require the user
         // cancellation outcome as well as an independently observed disconnect.
-        let stopped = app.descendants(matching: .any)["native-chat-status"]
-        XCTAssertTrue(stopped.waitForExistence(timeout: 8))
-        XCTAssertEqual(stopped.label, "Reply stopped.")
+        // SwiftUI Label can expose both Image and StaticText with this ID.
+        // Assert the exact real status text, not the decorative icon.
+        let stopped = app.staticTexts["native-chat-status"]
+        guard stopped.waitForExistence(timeout: 8), stopped.label == "Reply stopped." else {
+            photo(mode + "-stop-status-failure")
+            XCTFail("A real Stop must produce the exact user-cancellation status")
+            throw ActionFailure.unexpectedRuntimeState
+        }
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-incomplete"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-reply-complete"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-thinking"].exists)

@@ -206,12 +206,14 @@ const models = createServer(tls, async (req, res) => {
   const control = /^\/__native\/motion\/(full|reduced)-(complete|stop)\/(waiting|first|arm|finish|cancelled)$/.exec(req.url ?? '');
   if (motion && control && req.method === 'POST') {
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
-    res.writeHead(await motion.control(control[1]+'-'+control[2], control[3])).end(); return;
+    const receipt = await motion.controlReceipt(control[1]+'-'+control[2], control[3]);
+    res.writeHead(receipt.status, {'X-OMH-Fixture-Status': receipt.reason}).end(); return;
   }
   // This separate signed-in test route may release only a card already being streamed.
   if (motion && req.url === '/__native/card/finish' && req.method === 'POST') {
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
-    res.writeHead(await motion.control('card', 'finish')).end(); return;
+    const receipt = await motion.controlReceipt('card', 'finish');
+    res.writeHead(receipt.status, {'X-OMH-Fixture-Status': receipt.reason}).end(); return;
   }
   // Test-only loopback latch for photographing a genuinely in-flight request.
   if (nativeLane && req.url === '/__native/release' && req.method === 'POST') {

@@ -76,6 +76,13 @@ enum NativeBackdropEvidence {
     /// Loopback signal for the optional Mac-only recorder. Sends just the
     /// bounds of the blank test area, never app text or a key the user entered.
     private static func video(_ step: String, mode: String, frame: CGRect, region: CGRect) async throws -> Bool {
+        // The screenshot-only CI workflow has no video destination. Do not
+        // spend network time probing an intentionally disabled optional service.
+        // Every native screenshot/pixel assertion and touch action still runs.
+        if ProcessInfo.processInfo.environment["OMH_NATIVE_BACKDROP_MODE"] == "screenshots" {
+            XCTContext.runActivity(named: "Backdrop recording " + mode + " " + step + ": screenshot-only configuration") { _ in }
+            return false
+        }
         var request = URLRequest(url: try XCTUnwrap(URL(string: "https://[::1]:4445/__native/backdrop-capture/" + mode + "/" + step)))
         request.httpMethod = "POST"
         request.setValue("Bearer personal-provider-fixture-key", forHTTPHeaderField: "Authorization")
