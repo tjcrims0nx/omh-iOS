@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// The view owns presentation and the native document picker. The model owns
@@ -34,6 +35,7 @@ struct NativeChatView: View {
     @State private var followTask: Task<Void, Never>?
     @State private var activeReplyID: UUID?
     @State private var completedReplyID: UUID?
+    @State private var copiedReplyID: UUID?
     @State private var settlingReplyID: UUID?
     @State private var settleTask: Task<Void, Never>?
 
@@ -119,7 +121,10 @@ struct NativeChatView: View {
             Text("Switching clears this conversation, draft, and attachments. Nothing from this chat is sent to the new model.")
         }
         .onChange(of: model.busy) {
-            if $0 { backdropTouch = nil }
+            if $0 {
+                backdropTouch = nil
+                copiedReplyID = nil
+            }
             updateReplyMotion(isBusy: $0)
         }
         .onChange(of: reduceMotion) { reduced in
@@ -128,7 +133,12 @@ struct NativeChatView: View {
                 backdropTouch = nil
             }
         }
-        .onChange(of: scenePhase) { if $0 != .active { backdropTouch = nil } }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                backdropTouch = nil
+                copiedReplyID = nil
+            }
+        }
         .onAppear {
             if model.busy { updateReplyMotion(isBusy: true) }
         }
@@ -305,6 +315,7 @@ struct NativeChatView: View {
         finishComposerEditing()
         activeReplyID = nil
         completedReplyID = nil
+        copiedReplyID = nil
         clearSettling()
         model.newChat()
         composerInput.synchronize(to: model.draft)
@@ -590,6 +601,9 @@ struct NativeChatView: View {
                     .foregroundStyle(NativeChatPalette.muted)
                     .accessibilityIdentifier("native-chat-reply-complete")
             }
+            if NativeReplyClipboard.canCopy(entry) {
+                copyReplyButton(entry)
+            }
         }
         .padding(15)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -604,6 +618,29 @@ struct NativeChatView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+    }
+
+    private func copyReplyButton(_ entry: NativeChatMessage) -> some View {
+        let copied = copiedReplyID == entry.id
+        return Button {
+            guard NativeReplyClipboard.copy(entry) else { return }
+            copiedReplyID = entry.id
+            if UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .announcement, argument: "Reply copied")
+            }
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.footnote.weight(.medium))
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(copied ? NativeChatPalette.accent : NativeChatPalette.muted)
+        .accessibilityLabel("Copy reply")
+        .accessibilityValue(copied ? "Copied" : "")
+        .accessibilityHint("Copies the complete reply text to the clipboard.")
+        .accessibilityIdentifier("native-chat-copy-reply-" + entry.id.uuidString)
     }
 
     private var thinking: some View {
@@ -905,5 +942,25 @@ private struct NativeChatEmptyContentFrame: PreferenceKey {
     static var defaultValue: CGRect? { nil }
     static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
         value = nextValue() ?? value
+    }
+}
+
+/// Copies only the explicit, complete assistant message. No transcript history,
+/// attachment bytes, provider configuration, or credentials enter the clipboard.
+@MainActor
+enum NativeReplyClipboard {
+    static func canCopy(_ entry: NativeChatMessage) -> Bool {
+        entry.role == .assistant && !entry.incomplete
+            && !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @discardableResult
+    static func copy(_ entry: NativeChatMessage, into pasteboard: UIPasteboard? = nil) -> Bool {
+        guard canCopy(entry) else { return false }
+        // Preserve exact Markdown/code and Unicode; do not sync the clipboard
+        // to another device through Handoff. No clipboard reads occur here.
+        (pasteboard ?? .general).setItems([[UTType.utf8PlainText.identifier: entry.text]],
+                                          options: [.localOnly: true])
+        return true
     }
 }

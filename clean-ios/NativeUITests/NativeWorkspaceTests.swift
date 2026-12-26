@@ -227,6 +227,7 @@ final class NativeWorkspaceTests: XCTestCase {
         let mode = reduced ? "reduced" : "full"
         let path = "/__native/motion/" + mode
         let composer = app.textViews["native-chat-composer"]
+        let replyCopies = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "native-chat-copy-reply-"))
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         XCTAssertFalse(app.webViews.firstMatch.exists)
         XCTAssertFalse(app.alerts["Save Password?"].exists, "The token editor must not leave a Passwords sheet over chat")
@@ -244,12 +245,14 @@ final class NativeWorkspaceTests: XCTestCase {
         try await signalFixture(path + "-complete/waiting")
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-thinking"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["ORBIT"].exists)
+        XCTAssertEqual(replyCopies.count, 0, "No copy action for an empty assistant placeholder or user message")
         try await NativeOrbEvidence.check(app, id: "native-orb-waiting", name: mode + "-thinking", reduced: reduced, in: self)
         photo(mode + "-thinking")
         try await signalFixture(path + "-complete/first")
         XCTAssertTrue(app.staticTexts["ORBIT"].waitForExistence(timeout: 10), "First token must be visible before completion")
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-streaming"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["ORBIT landed."].exists)
+        XCTAssertEqual(replyCopies.count, 0, "The active reply must not be offered as a complete copy")
         try await NativeOrbEvidence.check(app, id: "native-orb-response", name: mode + "-streaming", reduced: reduced, in: self)
         photo(mode + "-partial-reply")
         try await signalFixture(path + "-complete/finish")
@@ -258,6 +261,30 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.buttons["native-chat-stop"].exists)
         try await NativeOrbEvidence.check(app, id: "native-orb-response", name: mode + "-completed", reduced: reduced, in: self)
         photo(mode + "-completed-reply")
+
+        let copy = replyCopies.firstMatch
+        guard copy.waitForExistence(timeout: 8), replyCopies.count == 1 else {
+            photo(mode + "-copy-reply-missing")
+            XCTFail("Exactly the completed assistant reply must expose Copy")
+            throw ActionFailure.unexpectedRuntimeState
+        }
+        XCTAssertEqual(copy.label, "Copy reply")
+        XCTAssertGreaterThanOrEqual(copy.frame.width, 44 - 0.000001)
+        XCTAssertGreaterThanOrEqual(copy.frame.height, 44 - 0.000001)
+        try press(copy)
+        let confirmation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Copied"),
+                                                      object: copy)
+        guard await XCTWaiter.fulfillment(of: [confirmation], timeout: 4) == .completed else {
+            photo(mode + "-copy-reply-feedback-failure")
+            XCTFail("Copy must show its accessible confirmation")
+            throw ActionFailure.unexpectedRuntimeState
+        }
+        XCTAssertEqual(copy.value as? String, "Copied")
+        XCTAssertTrue(app.staticTexts["ORBIT landed."].exists, "Copy must leave the original response intact")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "Copy must not focus the composer")
+        XCTAssertTrue(composer.value == nil || (composer.value as? String) == "", "Copy must not alter the draft")
+        XCTAssertFalse(app.buttons["native-chat-stop"].exists, "Copy must not start another model request")
+        photo(mode + "-copied-reply")
 
         try discardChat(app)
         try sendFixturePrompt("Stop proof " + mode, in: app, composer: composer)
@@ -280,6 +307,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-incomplete"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-reply-complete"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-thinking"].exists)
+        XCTAssertEqual(replyCopies.count, 0, "An interrupted reply is not a completed response")
         photo(mode + "-cancelled")
         try discardChat(app)
     }
