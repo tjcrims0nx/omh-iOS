@@ -100,12 +100,12 @@ jobs:
           gh api --hostname github.com "$root/runs/$SIM_RUN" > "$d/run.json"
           gh api --hostname github.com "$root/runs/$SIM_RUN/jobs?filter=latest&per_page=100" > "$d/jobs.json"
           gh api --hostname github.com "$root/runs/$SIM_RUN/artifacts?per_page=100" > "$d/artifacts.json"
-          gh api --hostname github.com "$root/jobs/160762627709/logs" > "$d/iPhone.log"
-          gh api --hostname github.com "$root/jobs/160762627475/logs" > "$d/iPad.log"
           python3 - "$d" "$RUNNER_TEMP/standalone-receipt/SIMULATOR-EVIDENCE.json" <<'PY'
-          import hashlib, json, os, re, sys
+          import hashlib, http.client, json, os, re, signal, ssl, sys, unicodedata
           from collections import Counter
+          from contextlib import closing
           from pathlib import Path
+          from urllib.parse import urlsplit
 
           def need(value, why):
               if not value:
@@ -143,14 +143,93 @@ jobs:
               good = {s["name"] for s in j["steps"] if s["status"] == "completed" and s["conclusion"] == "success"}
               need(required_steps <= good, "missing successful required step")
 
+          LOG_LIMIT = 8 * 1024 * 1024
+
+          def timeout(_signum, _frame):
+              raise TimeoutError("historical log download deadline")
+
+          def fetch_job_log(job):
+              # Official REST endpoint returns one time-limited 302 to a plain-text log.
+              # Never render these bytes or pass the API credential to the signed URL.
+              need(job in (160762627709, 160762627475), "unexpected historical log job")
+              try:
+                  signal.signal(signal.SIGALRM, timeout)
+                  signal.alarm(50)
+                  context = ssl.create_default_context()
+                  headers = {
+                      "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "omh-standalone-evidence",
+                      "Accept-Encoding": "identity",
+                  }
+                  with closing(http.client.HTTPSConnection("api.github.com", timeout=15, context=context)) as api:
+                      api.request("GET", f"/repos/tjcrims0nx/omh-iOS/actions/jobs/{job}/logs", headers=headers)
+                      with api.getresponse() as response:
+                          need(response.status == 302, "historical log API did not redirect")
+                          locations = response.headers.get_all("Location") or []
+                          need(len(locations) == 1, "wrong historical log redirect count")
+                  location = locations[0]
+                  need(location.isascii() and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in location),
+                       "malformed historical log redirect")
+                  url = urlsplit(location)
+                  host = url.hostname or ""
+                  # GitHub-hosted runner documentation lists these Actions log domains.
+                  allowed = host == "results-receiver.actions.githubusercontent.com" or re.fullmatch(r"[a-z0-9]+\.blob\.core\.windows\.net", host) is not None
+                  need(url.scheme == "https" and allowed and url.netloc in (host, host + ":443")
+                       and url.path.startswith("/") and not url.fragment and "\\" not in location,
+                       "unexpected historical log redirect origin")
+                  target = url.path + (("?" + url.query) if url.query else "")
+                  with closing(http.client.HTTPSConnection(host, timeout=15, context=context)) as storage:
+                      storage.request("GET", target, headers={"User-Agent": "omh-standalone-evidence", "Accept-Encoding": "identity"})
+                      with storage.getresponse() as response:
+                          need(response.status == 200, "historical log download was not successful")
+                          encodings = response.headers.get_all("Content-Encoding") or []
+                          need(encodings in ([], ["identity"]), "unexpected historical log encoding")
+                          lengths = response.headers.get_all("Content-Length") or []
+                          need(len(lengths) <= 1, "ambiguous historical log length")
+                          if lengths:
+                              need(lengths[0].isdigit() and 0 < int(lengths[0]) <= LOG_LIMIT, "unexpected historical log size")
+                          raw = response.read(LOG_LIMIT + 1)
+                          need(0 < len(raw) <= LOG_LIMIT and (not lengths or len(raw) == int(lengths[0])),
+                               "unexpected historical log size")
+                  return raw
+              except Exception:
+                  # Exceptions can include signed URLs or untrusted bytes. Do not print them.
+                  raise SystemExit("historical log transport failed") from None
+              finally:
+                  signal.alarm(0)
+
           NODE = ["full: only a real armed stream disconnect is acknowledged","reduced: only a real armed stream disconnect is acknowledged","unarmed premature socket close after first token is never cancellation","unarmed watchdog expiry is never cancellation","armed watchdog is capped below app/provider deadlines; it fails closed","server teardown while armed is never a user cancellation","an overdue first phase cannot arm even before its timer callback runs","a late armed peer close is expiry even if its timer has not fired","waiting acknowledges only a real accepted and flushed SSE stream","complete peer close before first payload cannot be a ready or completed receipt","complete case monotonic expiry is terminal even if timer callback is delayed","an arm acknowledgement cannot outlive its durable journal deadline","arm waits for the actual first payload, not its pending journal append"]
           NATIVE = ["NativeChatTests.NativeChatProtocolTests testHistoryDropsInterruptedRepliesBoundsContextAndKeepsExactPrompt","NativeChatTests.NativeChatProtocolTests testMatchesPinnedCompanionWireAndKeepsKeysOutsideJSON","NativeChatTests.NativeChatProtocolTests testNDJSONBuffersUTF8AcrossIndividualBytesAndRequiresCompletion","NativeChatTests.NativeChatProtocolTests testProtocolRejectsSpoofedAttachmentsAndUnsafeOrigins","NativeChatTests.NativeComposerInputTests testRealMarkedTextCommitsBeforeDraftSnapshotAndDoesNotReappear","NativeChatTests.NativeComposerInputTests testUnfocusedEditorDoesNotOverwriteAnUpdatedModelBeforeLayout","NativeChatTests.NativeOpenUICardTests testCanonicalNDJSONPreviewUsesOnlyReceivedComponentsAndThenSettles","NativeChatTests.NativeOpenUICardTests testExactPinnedHarnessCanonicalPromptExampleIsNativeData","NativeChatTests.NativeOpenUICardTests testInvalidOrUnsupportedStreamingTailImmediatelyFallsBackToLiteral","NativeChatTests.NativeOpenUICardTests testProgressStopsAtFirstMissingNodeAndTablesAreAtomic","NativeChatTests.NativeOpenUICardTests testReadsDocumentedStackTextAndCardHeaderAsData","NativeChatTests.NativeOpenUICardTests testTaggedPreviewDoesNotTreatClosedTruncatedOrPlainCodeFencesAsValid","NativeChatTests.NativeOpenUICardTests testUnsupportedActionsAndBrokenProgramsFallBackToLiteralText","NativeChatTests.NativeReplyClipboardTests testCopyWritesOnlyExactCompletedAssistantText","NativeChatTests.RuntimeTokenFieldTests testKeyboardStoresOnlyAMaskAndEditingRemainsCorrect","NativeChatUITests.NativeWorkspaceTests testNativeConnectionChatAndReadOnlyBridge"]
           SUMMARY = {"tests": 13, "pass": 13, "fail": 0, "cancelled": 0, "skipped": 0, "todo": 0}
 
           def check_log(raw, family, captures):
-              need(0 < len(raw) <= 8 * 1024 * 1024, "unexpected historical log size")
-              log = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw.decode("utf-8", "strict"))
-              lines = [re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ", "", x) for x in log.splitlines()]
+              need(0 < len(raw) <= LOG_LIMIT, "unexpected historical log size")
+              try:
+                  log = raw.decode("utf-8-sig", "strict")
+              except UnicodeDecodeError:
+                  raise SystemExit("invalid UTF-8 in historical log") from None
+              # Only strip SGR color/reset sequences observed in these exact two jobs.
+              log = re.sub(r"\x1b\[(?:36;1|0|32|1|39|34)m", "", log)
+              need(not any(unicodedata.category(c) in ("Cf", "Zl", "Zp")
+                           or (unicodedata.category(c) == "Cc" and c not in "\t\n\x7f") for c in log),
+                   "unexpected control characters in historical log")
+              lines = []
+              keyboard_trace_count = 0
+              for line in log.split("\n"):
+                  if not line:
+                      continue
+                  m = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z (.*)", line)
+                  need(m is not None, "missing historical log timestamp")
+                  line = m.group(1)
+                  if "\x7f" in line:
+                      need(re.fullmatch(r"    t = +[0-9]+\.[0-9]+s Type '\x7f{16}' into \"https://runtime\.example\" TextField", line)
+                           is not None, "unexpected historical log keyboard control")
+                      keyboard_trace_count += 1
+                      continue
+                  lines.append(line)
+              need(keyboard_trace_count == 1, "wrong historical log keyboard trace count")
               for k, v in SUMMARY.items():
                   need([x for x in lines if x.startswith("ℹ " + k + " ")] == [f"ℹ {k} {v}"], "wrong Node summary")
               node = [m.group(1) for x in lines if (m := re.fullmatch(r"✔ (.*) \([0-9.]+ms\)", x))]
@@ -162,7 +241,7 @@ jobs:
 
           report = {"run": runid, "source": sha, "evidence_class": "historical standalone simulator test logs", "retained_screenshot_artifacts": 0, "families": {}}
           for family, (job, captures) in expected.items():
-              raw = (directory / f"{family}.log").read_bytes()
+              raw = fetch_job_log(job)
               check_log(raw, family, captures)
               report["families"][family] = {
                   "job": job, "node_fixture_passed": 13, "native_unit_passed": 15, "native_ui_passed": 1,
