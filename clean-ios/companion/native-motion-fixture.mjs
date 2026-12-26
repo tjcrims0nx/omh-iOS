@@ -3,7 +3,16 @@
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 
-export async function startNativeMotionFixture(record) {
+// Only the harness arms this acknowledgement, after observing the first token.
+const STAGE_MS = 90_000;
+const STOP_CAP_MS = 165_000; // strictly below the pinned Ollama 180s request budget
+const realClock = {
+  now: () => performance.now(),
+  after(ms, fn) { const id = setTimeout(fn, ms); id.unref(); return () => clearTimeout(id); }
+};
+
+export async function startNativeMotionFixture(record, stopClock = realClock) {
+  let closing = false;
   const active = new Map(), seen = new Set(), cancelled = new Set();
   const cases = new Map(['full','reduced'].flatMap(mode => [
     ['Motion proof ' + mode, mode + '-complete'], ['Stop proof ' + mode, mode + '-stop']
@@ -48,15 +57,37 @@ export async function startNativeMotionFixture(record) {
       seen.add(key);
       const entry = {res, phase:'waiting'};
       active.set(key, entry);
-      const timer = setTimeout(() => res.destroy(), 90_000);
-      timer.unref();
+      const isStop = key.endsWith('-stop');
+      const began = stopClock.now();
+      let disarm = () => {};
+      const expire = () => {
+        entry.phase = 'expired'; // Set the cause *before* destroying the socket.
+        res.destroy();
+      };
+      // Timer callbacks can be delayed behind a socket event on a busy runner.
+      // The monotonic deadline, not callback ordering, determines expiry.
+      entry.leaseExpired = () => isStop && stopClock.now() >= entry.deadline;
+      entry.renew = () => {
+        disarm();
+        const now = stopClock.now();
+        entry.deadline = Math.min(now + STAGE_MS, began + STOP_CAP_MS);
+        const remaining = entry.deadline - now;
+        if (remaining <= 0) { expire(); return false; }
+        disarm = stopClock.after(remaining, expire);
+        return true;
+      };
+      if (isStop) entry.renew();
+      else { const id = setTimeout(expire, STAGE_MS); id.unref(); disarm = () => clearTimeout(id); }
       res.once('close', () => {
-        clearTimeout(timer);
+        disarm();
         active.delete(key);
-        if (!res.writableEnded && entry.phase === 'first' && key.endsWith('-stop')) {
-          cancelled.add(key);
-          void record({kind:'motion', key, step:'cancelled'});
-        }
+        if (!isStop || res.writableEnded) return;
+        const step = closing ? 'shutdown' : (entry.phase === 'expired' || entry.leaseExpired()) ? 'expired'
+          : entry.phase === 'armed' ? 'cancelled' : 'unarmed-close';
+        // A "cancelled" receipt becomes observable only *after* journal persistence.
+        void Promise.resolve(record({kind:'motion', key, step})).then(() => {
+          if (step === 'cancelled') cancelled.add(key);
+        });
       });
       await record({kind:'motion', key, step:'accepted'});
       res.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-store'});
@@ -75,7 +106,7 @@ export async function startNativeMotionFixture(record) {
     async control(key, operation) {
       if (operation === 'cancelled') return cancelled.has(key) ? 204 : 409;
       const entry = active.get(key);
-      if (!entry || entry.res.destroyed) return 409;
+      if (!entry || entry.res.destroyed || entry.leaseExpired?.()) return 409;
       if (key === 'card') {
         if (entry.phase !== 'first' || operation !== 'finish') return 409;
         entry.phase = 'complete';
@@ -91,6 +122,12 @@ export async function startNativeMotionFixture(record) {
         entry.res.write(delta('ORBIT'));
         return 204;
       }
+      if (operation === 'arm' && entry.phase === 'first' && key.endsWith('-stop')) {
+        if (!entry.renew()) return 409;
+        entry.phase = 'armed';
+        await record({kind:'motion', key, step:'armed'});
+        return 204;
+      }
       if (operation === 'finish' && entry.phase === 'first' && key.endsWith('-complete')) {
         entry.phase = 'complete';
         await record({kind:'motion', key, step:'finish'});
@@ -100,6 +137,7 @@ export async function startNativeMotionFixture(record) {
       return 409;
     },
     async close() {
+      closing = true;
       const pending = once(server, 'close');
       server.close(); server.closeAllConnections();
       await pending;

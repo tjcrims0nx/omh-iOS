@@ -20,11 +20,14 @@ def verify(root):
     assert by("native-card") == [{"kind": "native-card", "format": "pinned-harness-table"}], "Missing native table program response"
     assert by("native-card-progress") == [{"kind": "native-card-progress", "phase": phase} for phase in ("prefix", "released")], "Native OpenUI prefix was not held and explicitly released"
     motion = by("motion")
-    assert len(motion) == 12, "Unexpected number of real upstream lifecycle events"
+    if len(motion) != 14:
+        raise ValueError("Unexpected number of real upstream lifecycle events")
     for mode in ["full", "reduced"]:
         for request, final in [("complete", "finish"), ("stop", "cancelled")]:
             steps = [e["step"] for e in motion if e["key"] == mode + "-" + request]
-            assert steps == ["accepted", "first", final], "SSE request did not finish/cancel as expected"
+            expected = ["accepted", "first"] + (["armed"] if request == "stop" else []) + [final]
+            if steps != expected:
+                raise ValueError("SSE request missing explicit finish or armed disconnect")
     assert sha256((root / "evidence.sqlite").read_bytes()).hexdigest() == (root / "evidence.sha256").read_text(), "SQLite changed"
 
 

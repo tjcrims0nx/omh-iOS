@@ -215,8 +215,14 @@ final class NativeWorkspaceTests: XCTestCase {
         try await signalFixture(path + "-stop/waiting")
         try await signalFixture(path + "-stop/first")
         XCTAssertTrue(app.staticTexts["ORBIT"].waitForExistence(timeout: 8))
+        try await signalFixture(path + "-stop/arm")
         try press(app.buttons["native-chat-stop"])
         try await signalFixture(path + "-stop/cancelled")
+        // A transport error can also leave a partial reply. Require the user
+        // cancellation outcome as well as an independently observed disconnect.
+        let stopped = app.descendants(matching: .any)["native-chat-status"]
+        XCTAssertTrue(stopped.waitForExistence(timeout: 8))
+        XCTAssertEqual(stopped.label, "Reply stopped.")
         XCTAssertTrue(app.descendants(matching: .any)["native-chat-incomplete"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-reply-complete"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["native-chat-thinking"].exists)

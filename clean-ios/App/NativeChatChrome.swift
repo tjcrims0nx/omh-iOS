@@ -167,6 +167,31 @@ struct NativeChatContactProbe: UIViewRepresentable {
     }
 }
 
+/// A decoration samples an absolute phase; it never interpolates between ticks.
+/// The clock is local to the visible decoration, not the application's input
+/// transaction. This preserves real motion without a perpetual animation
+/// schedule competing with touch/accessibility event synchronization.
+private struct NativeDecorationFrames<Content: View>: View {
+    @State private var start = Date()
+    let interval: TimeInterval
+    private let content: (Date) -> Content
+
+    init(interval: TimeInterval, @ViewBuilder content: @escaping (Date) -> Content) {
+        self.interval = interval
+        self.content = content
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: start, by: interval)) { tick in
+            content(tick.date)
+        }
+        .transaction { transaction in
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+        }
+    }
+}
+
 struct NativeChatBackdrop: View {
     var touchLight: NativeChatTouchLight? = nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -177,9 +202,9 @@ struct NativeChatBackdrop: View {
         Group {
             if scenePhase == .active && !systemReduceMotion && !NativeChatMotionEvidence.forceReducedMotion {
                 // This clock belongs to the decoration, not to the transcript.
-                TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { tick in
-                    let currents = NativeChatCurrents.moving(at: tick.date.timeIntervalSince(origin))
-                    let strength = touchLight?.strength(at: tick.date) ?? 0
+                NativeDecorationFrames(interval: 1.0 / 15.0) { date in
+                    let currents = NativeChatCurrents.moving(at: date.timeIntervalSince(origin))
+                    let strength = touchLight?.strength(at: date) ?? 0
                     NativeChatBackdropField(currents: currents, touchPoint: touchLight?.point,
                                             touchSize: touchLight?.fieldSize, strength: strength)
                 }
@@ -329,9 +354,9 @@ struct NativeChatChromeOrb: View {
         let reduceMotion = systemReduceMotion || NativeChatMotionEvidence.forceReducedMotion
         return Group {
             if animates && !reduceMotion && scenePhase == .active {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { tick in
+                NativeDecorationFrames(interval: 1.0 / 24.0) { date in
                     let period = style.period * tempo
-                    let fraction = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+                    let fraction = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
                     face(phase: fraction * 360)
                 }
             } else {
@@ -388,8 +413,8 @@ struct NativeChatSignalDots: View {
             if systemReduceMotion || NativeChatMotionEvidence.forceReducedMotion || scenePhase != .active {
                 row(phase: nil)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { tick in
-                    let time = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
+                NativeDecorationFrames(interval: 1.0 / 24.0) { date in
+                    let time = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
                     row(phase: time * 2 * .pi / period)
                 }
             }

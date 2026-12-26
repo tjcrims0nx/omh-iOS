@@ -203,7 +203,7 @@ const models = createServer(tls, async (req, res) => {
     await recordBackdrop(req, res, recording[1], recording[2]);
     return;
   }
-  const control = /^\/__native\/motion\/(full|reduced)-(complete|stop)\/(waiting|first|finish|cancelled)$/.exec(req.url ?? '');
+  const control = /^\/__native\/motion\/(full|reduced)-(complete|stop)\/(waiting|first|arm|finish|cancelled)$/.exec(req.url ?? '');
   if (motion && control && req.method === 'POST') {
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
     res.writeHead(await motion.control(control[1]+'-'+control[2], control[3])).end(); return;
