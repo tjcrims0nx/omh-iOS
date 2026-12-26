@@ -13,7 +13,7 @@ final class NativeWorkspaceTests: XCTestCase {
         add(attachment)
     }
 
-    private enum ActionFailure: Error { case notTappable, fixtureFailed, incorrectDraft, unexpectedRuntimeState }
+    private enum ActionFailure: Error { case notTappable, fixtureFailed, incorrectDraft, unexpectedRuntimeState, unstableLayout }
 
     private func press(_ el: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
         guard el.waitForExistence(timeout: 15), el.isHittable || el.wait(for: \.isHittable, toEqual: true, timeout: 4) else {
@@ -292,26 +292,77 @@ final class NativeWorkspaceTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .pad {
             try await NativeBackdropEvidence.checkLargePortraitCorner(app, reduced: false, in: self)
             XCUIDevice.shared.orientation = .landscapeLeft
+            let landscapeBy = Date().addingTimeInterval(6)
+            while app.frame.width <= app.frame.height && Date() < landscapeBy {
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            XCTAssertGreaterThan(app.frame.width, app.frame.height)
             let providerSettings = app.buttons["native-chat-provider-settings"]
             let sidebarToggle = app.buttons["native-chat-sidebar-toggle"]
             XCTAssertTrue(providerSettings.waitForExistence(timeout: 10))
             XCTAssertTrue(sidebarToggle.waitForExistence(timeout: 10))
             photo("04-landscape-sidebar")
 
+            // Wait for the requested sidebar state and three consecutive stable
+            // layout readings. Do not gate stabilization on the expected width
+            // gain: a stable but undersized composer must still fail below.
+            func settledFrames(expanded: Bool, toggleMoved: (CGFloat) -> Bool) async throws
+                -> (toggle: CGRect, editor: CGRect) {
+                let deadline = Date().addingTimeInterval(6)
+                var previous: (toggle: CGRect, editor: CGRect)?
+                var consecutive = 0
+                while Date() < deadline {
+                    if sidebarToggle.exists, composer.exists,
+                       providerSettings.exists == expanded,
+                       sidebarToggle.label == (expanded ? "Hide sidebar" : "Show sidebar") {
+                        let sample = (toggle: sidebarToggle.frame, editor: composer.frame)
+                        if !sample.toggle.isEmpty, !sample.editor.isEmpty, toggleMoved(sample.toggle.minX) {
+                            if let previous, previous.toggle == sample.toggle, previous.editor == sample.editor {
+                                consecutive += 1
+                            } else {
+                                consecutive = 1
+                            }
+                            previous = sample
+                            if consecutive == 3 { return sample }
+                        } else {
+                            previous = nil
+                            consecutive = 0
+                        }
+                    } else {
+                        previous = nil
+                        consecutive = 0
+                    }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                photo("Sidebar-layout-timeout")
+                XCTFail("Sidebar and editor layout did not stabilize within 6 seconds")
+                throw ActionFailure.unstableLayout
+            }
+
             try press(app.buttons["native-chat-suggestion-plan"])
-            let expandedX = sidebarToggle.frame.minX
+            let expanded = try await settledFrames(expanded: true, toggleMoved: { _ in true })
+            let expandedX = expanded.toggle.minX
+            let expandedEditor = expanded.editor
+            XCTAssertGreaterThan(expandedEditor.width, 0)
             XCTAssertEqual(sidebarToggle.label, "Hide sidebar")
             try press(sidebarToggle)
+            let collapsed = try await settledFrames(expanded: false, toggleMoved: { $0 < expandedX - 150 })
             XCTAssertFalse(providerSettings.exists)
             XCTAssertEqual(sidebarToggle.label, "Show sidebar")
-            XCTAssertLessThan(sidebarToggle.frame.minX, expandedX - 150)
+            XCTAssertLessThan(collapsed.toggle.minX, expandedX - 150)
+            let reclaimedWidth = expandedX - collapsed.toggle.minX
+            XCTAssertGreaterThanOrEqual(collapsed.editor.width - expandedEditor.width, reclaimedWidth - 2,
+                                        "The input field must gain the sidebar space, not just move sideways")
+            XCTAssertTrue(app.frame.contains(collapsed.editor))
             XCTAssertEqual(composer.value as? String, "Plan a project")
             photo("14-sidebar-collapsed")
 
             try press(sidebarToggle)
+            let reopened = try await settledFrames(expanded: true, toggleMoved: { abs($0 - expandedX) <= 1 })
             XCTAssertTrue(providerSettings.waitForExistence(timeout: 10))
             XCTAssertEqual(sidebarToggle.label, "Hide sidebar")
-            XCTAssertEqual(sidebarToggle.frame.minX, expandedX, accuracy: 1)
+            XCTAssertEqual(reopened.toggle.minX, expandedX, accuracy: 1)
+            XCTAssertEqual(reopened.editor.width, expandedEditor.width, accuracy: 2)
             XCTAssertEqual(composer.value as? String, "Plan a project")
             try discardChat(app)
         }

@@ -88,7 +88,7 @@ struct NativeChatView: View {
                         .layoutPriority(2)
                     transcript(in: geometry)
                         .frame(minHeight: 0)
-                    composer
+                    composer(expandsToChatWidth: wide && sidebarCollapsed)
                         .layoutPriority(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -620,7 +620,7 @@ struct NativeChatView: View {
         .accessibilityIdentifier("native-chat-thinking")
     }
 
-    private var composer: some View {
+    private func composer(expandsToChatWidth: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let notice = model.status, !notice.isEmpty {
                 Label(notice, systemImage: "info.circle")
@@ -668,7 +668,7 @@ struct NativeChatView: View {
         .padding(7)
         .background(NativeChatPalette.composer, in: RoundedRectangle(cornerRadius: 18))
         .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(NativeChatPalette.divider, lineWidth: 1) }
-        .frame(maxWidth: 820)
+        .frame(maxWidth: expandsToChatWidth ? .infinity : 820)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, horizontalSize == .regular ? 24 : 12)
         .padding(.top, 5)
