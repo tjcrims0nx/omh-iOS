@@ -51,7 +51,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithRed:0.018 green:0.031 blue:0.071 alpha:1.0];
+    self.view.backgroundColor = [UIColor colorWithRed:0.063 green:0.047 blue:0.090 alpha:1];
     self.downloadDestinations = [NSMutableDictionary dictionary];
 
     [self buildWebView];
@@ -68,6 +68,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     [OMHTurnPresence.shared start];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(turnWasInterrupted:)
                                                name:OMHTurnWasInterruptedNotification object:nil];
+    [self.overlay setLogText:[OMHHarness.shared.log tail:24]];
     [self applyHarnessState];
 }
 
@@ -107,9 +108,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     UIView *bar = [UIView new];
     bar.translatesAutoresizingMaskIntoConstraints = NO;
     bar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    bar.backgroundColor = [UIColor colorWithRed:0.025 green:0.055 blue:0.11 alpha:1.0];
-    bar.layer.borderColor = [UIColor colorWithRed:0.0 green:0.75 blue:0.95 alpha:0.45].CGColor;
-    bar.layer.borderWidth = 0.5;
+    bar.backgroundColor = [UIColor colorWithRed:0.063 green:0.047 blue:0.090 alpha:1];
     bar.accessibilityIdentifier = @"omh.controlbar";
     self.controlBar = bar;
     [self.view addSubview:bar];
@@ -127,7 +126,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     title.translatesAutoresizingMaskIntoConstraints = NO;
     title.text = @"OpenMind Harness";
     title.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightSemibold];
-    title.textColor = [UIColor colorWithRed:0.0 green:0.89 blue:1.0 alpha:1.0];
+    title.textColor = [UIColor colorWithRed:0.83 green:0.74 blue:0.93 alpha:1];
     title.accessibilityIdentifier = @"omh.title";
     self.titleLabel = title;
 
@@ -144,6 +143,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     UIButton *terminal = [self barButtonWithSymbol:@"terminal" action:@selector(presentTerminal) identifier:@"omh.terminal"];
     terminal.accessibilityLabel = @"Terminal";
     self.terminalButton = terminal;
+    terminal.enabled = NO; // Until the first real guest phase is observed.
 
     UIButton *menu = [self barButtonWithSymbol:@"ellipsis.circle" action:nil identifier:@"omh.menu"];
     menu.accessibilityLabel = @"More";
@@ -275,16 +275,19 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     // Size-class changes alter navigation geometry, not the color scheme.
     if (self.overrideUserInterfaceStyle != UIUserInterfaceStyleDark)
         self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.sidebarWidth.constant = desktop ? 180 : 0;
-    self.sidebar.hidden = !desktop;
+    // The local launch dashboard owns the whole display until the web
+    // interface really loads. Do not shift its center beside an empty rail.
+    BOOL showWorkspaceRail = desktop && self.overlay.hidden;
+    self.sidebarWidth.constant = showWorkspaceRail ? 180 : 0;
+    self.sidebar.hidden = !showWorkspaceRail;
     self.controlBarHeight.constant = 52; // 44-pt controls plus native spacing
     // Keep the live web session mounted through rotation, split view and inspector changes.
-    BOOL besideWorkspace = desktop && width >= 1040;
+    BOOL besideWorkspace = showWorkspaceRail && width >= 1040;
     CGFloat inspector = self.inspectorController ? (besideWorkspace ? 332 : MAX(0, width - self.sidebarWidth.constant)) : 0;
     self.inspectorWidth.constant = inspector;
     self.workspaceInset.constant = besideWorkspace ? -inspector : 0;
     BOOL covered = self.inspectorController && !besideWorkspace;
-    self.webView.accessibilityElementsHidden = covered;
+    self.webView.accessibilityElementsHidden = covered || !self.overlay.hidden;
     self.overlay.accessibilityElementsHidden = covered;
 }
 
@@ -344,12 +347,14 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     __weak typeof(self) weakSelf = self;
     UIAction *reload = [UIAction actionWithTitle:@"Reload" image:[UIImage systemImageNamed:@"arrow.clockwise"] identifier:@"omh.reload" handler:^(UIAction *a) { [weakSelf reloadWebView]; }];
     UIAction *terminal = [UIAction actionWithTitle:@"Terminal" image:[UIImage systemImageNamed:@"terminal"] identifier:@"omh.terminal.menu" handler:^(UIAction *a) { [weakSelf presentTerminal]; }];
+    terminal.attributes = self.terminalButton.enabled ? 0 : UIMenuElementAttributesDisabled;
     UIAction *connectors = [UIAction actionWithTitle:@"Provider Connections" image:[UIImage systemImageNamed:@"key.horizontal"] identifier:@"omh.connectors" handler:^(UIAction *a) { [weakSelf showProviderConnections]; }];
     UIAction *capabilities = [UIAction actionWithTitle:@"Capabilities" image:[UIImage systemImageNamed:@"switch.2"] identifier:@"omh.capabilities" handler:^(UIAction *a) { [weakSelf presentCapabilities]; }];
     UIAction *activity = [UIAction actionWithTitle:@"Activity" image:[UIImage systemImageNamed:@"list.bullet.rectangle"] identifier:@"omh.activity" handler:^(UIAction *a) { [weakSelf presentActivity]; }];
     UIAction *log = [UIAction actionWithTitle:@"Server Log" image:[UIImage systemImageNamed:@"doc.text.magnifyingglass"] identifier:@"omh.log" handler:^(UIAction *a) { [weakSelf presentLog]; }];
     UIAction *restart = [UIAction actionWithTitle:@"Restart Harness" image:[UIImage systemImageNamed:@"arrow.triangle.2.circlepath"] identifier:@"omh.restart" handler:^(UIAction *a) { [weakSelf confirmRestart]; }];
-    restart.attributes = UIMenuElementAttributesDestructive;
+    restart.attributes = UIMenuElementAttributesDestructive |
+        (self.terminalButton.enabled ? 0 : UIMenuElementAttributesDisabled);
     UIAction *repair = [UIAction actionWithTitle:@"Repair Linux Environment" image:[UIImage systemImageNamed:@"wrench.and.screwdriver"] identifier:@"omh.repair" handler:^(UIAction *a) { [weakSelf confirmRepair]; }];
     UIAction *safari = [UIAction actionWithTitle:@"Open in Safari" image:[UIImage systemImageNamed:@"safari"] identifier:@"omh.safari" handler:^(UIAction *a) {
         NSURL *url = OMHHarness.shared.baseURL;
@@ -472,7 +477,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
 }
 
 - (void)logChanged:(NSNotification *)note {
-    [self.overlay setLogText:[OMHHarness.shared.log tail:12]];
+    [self.overlay setLogText:[OMHHarness.shared.log tail:24]];
 }
 
 - (void)applyHarnessState {
@@ -490,11 +495,16 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
 
     // Before the guest is up, the boot coordinator owns the overlay.
     OMHBootCoordinator *boot = OMHBootCoordinator.shared;
+    BOOL previousAvailability = self.terminalButton.enabled;
     self.terminalButton.enabled = boot.phase == OMHBootPhaseReady;
     self.sidebarTerminal.enabled = self.terminalButton.enabled;
+    [self.overlay setTerminalAvailable:self.terminalButton.enabled];
+    [self.overlay setServiceRetryAvailable:self.terminalButton.enabled];
+    if (previousAvailability != self.terminalButton.enabled)
+        self.menuButton.menu = [self buildMenu];
     if (boot.phase != OMHBootPhaseReady) {
         if (boot.phase == OMHBootPhaseFailed) {
-            [self.overlay showFailure:boot.statusMessage];
+            [self.overlay showFailure:[NSString stringWithFormat:@"%@\n\nThe service cannot restart until the guest is ready. Open Full log for details.", boot.statusMessage ?: @"The local guest could not start."]];
         } else {
             [self.overlay showStarting:boot.statusMessage];
             [self.overlay setDeterminateProgress:boot.progress
@@ -594,6 +604,9 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
 }
 
 - (void)presentTerminal {
+    // The dashboard, top bar and menu all share the guest-ready gate.
+    if (OMHBootCoordinator.shared.phase != OMHBootPhaseReady)
+        return;
     // iSH's terminal offers to "install the built-in APK" on first use; our
     // guest ships with apk already, so skip that startup message.
     [NSUserDefaults.standardUserDefaults setInteger:1 forKey:@"Skip Startup Message"];

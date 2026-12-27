@@ -25,7 +25,8 @@
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     UITextView *tv = [UITextView new];
     tv.editable = NO;
-    tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    tv.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledFontForFont:[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular]];
+    tv.adjustsFontForContentSizeCategory = YES;
     tv.textColor = UIColor.labelColor;
     tv.backgroundColor = UIColor.systemBackgroundColor;
     tv.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);

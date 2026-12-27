@@ -15,6 +15,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) dispatch_block_t terminalHandler;
 @property (nonatomic, copy, nullable) dispatch_block_t logHandler;
 
+/// Terminal is a guest control, independent of harness service readiness.
+- (void)setTerminalAvailable:(BOOL)available;
+/// Service Retry is not a guest boot recovery operation.
+- (void)setServiceRetryAvailable:(BOOL)available;
 - (void)showStarting:(NSString *)message;
 /// Drives the progress bar: elapsed vs. expected seconds since `startedAt`.
 /// Pass nil startedAt to hide the estimate (e.g. "Loading the interface…").
