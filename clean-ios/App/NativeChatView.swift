@@ -800,16 +800,20 @@ struct NativeChatView: View {
         Menu {
             if !model.providers.isEmpty {
                 ForEach(model.providers, id: \.id) { provider in
-                    Button {
-                        chooseProvider(provider.id)
-                    } label: {
-                        if selectedProvider?.id == provider.id {
-                            Label(provider.label, systemImage: "checkmark")
-                        } else {
-                            Text(provider.label)
+                    Section(provider.label) {
+                        Button {
+                            chooseProvider(provider.id)
+                        } label: {
+                            let name = provider.model.isEmpty ? "Runtime default (ID not reported)" : provider.model
+                            if selectedProvider?.id == provider.id {
+                                Label(name, systemImage: "checkmark")
+                            } else {
+                                Text(name)
+                            }
                         }
+                        .accessibilityIdentifier(provider.label)
+                        .disabled(!provider.available || model.busy)
                     }
-                    .disabled(!provider.available || model.busy)
                 }
                 Divider()
             }
@@ -820,7 +824,7 @@ struct NativeChatView: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Text(selectedProvider?.label ?? "Select a model")
+                Text(selectedProvider.map { $0.label + " · " + ($0.model.isEmpty ? "Runtime default" : $0.model) } ?? "Select a model")
                     .font(.footnote.weight(.medium))
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
@@ -832,7 +836,7 @@ struct NativeChatView: View {
         }
         .disabled(model.busy || model.readingAttachments)
         .accessibilityLabel("Model")
-        .accessibilityValue(selectedProvider?.label ?? "None selected")
+        .accessibilityValue(selectedProvider.map { $0.label + ", " + ($0.model.isEmpty ? "Runtime default" : $0.model) } ?? "None selected")
         .accessibilityIdentifier("native-chat-model")
     }
 

@@ -185,6 +185,20 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
         }
     }
 
+    /// Explicitly initiated by the personal-provider form, never at launch or Send.
+    static func discoverModels(_ service: ProviderModelListing, key: String) async throws -> ProviderModelListing.Result {
+        let request = try service.request(key: key)
+        let lookup = session(request: 10, resource: 15)
+        defer { lookup.invalidateAndCancel() }
+        let (bytes, response) = try await lookup.bytes(for: request)
+        try ProviderModelListing.requireResponse(response, for: request)
+        let data: Data
+        do { data = try await collect(bytes, limit: ProviderModelListing.byteLimit) }
+        catch NativeChatFailure.oversized { throw ProviderModelListing.ListingFailure.oversized }
+        try Task.checkCancellation()
+        return try service.parse(data, redacting: key)
+    }
+
     private static func validReply(_ text: String) -> Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.utf16.count <= NativeChatWire.maxReplyLength
     }

@@ -541,6 +541,7 @@ final class NativeWorkspaceTests: XCTestCase {
         try navigate(app, "native-chat-provider-settings")
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 8))
         try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
+        XCTAssertFalse(app.buttons["personal-model-discover"].exists, "A custom or loopback endpoint must never be probed")
         try type(app.textFields["Model ID"], "fixture/model")
         try type(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
         let save = app.buttons["Save provider"]
@@ -548,7 +549,10 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(save)
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])
-        try press(app.buttons["Custom API"])
+        let exactModel = app.buttons["Custom API"]
+        XCTAssertTrue(exactModel.label.contains("fixture/model"), "Menu rows must name the actual model")
+        try press(exactModel)
+        XCTAssertTrue((app.buttons["native-chat-model"].value as? String)?.contains("fixture/model") == true)
         try sendFixturePrompt("Verify the custom API", in: app, composer: composer,
                               dismissKeyboardBeforeSend: true)
         XCTAssertTrue(app.buttons["native-chat-stop"].waitForExistence(timeout: 8))
