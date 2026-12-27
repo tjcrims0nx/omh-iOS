@@ -26,8 +26,8 @@ SUPPORTED_PLATFORMS = iphoneos iphonesimulator
 SUPPORTS_MACCATALYST = NO
 
 // Signing: automatic; pass OMH_DEVELOPMENT_TEAM=XXXXXXXXXX to xcodebuild or
-// set it here for local builds. The wildcard team profile is enough — the app
-// declares no special entitlements.
+// set it here for local builds. The app uses HealthKit; device provisioning
+// must authorize that capability for the selected app identifier.
 CODE_SIGN_STYLE = Automatic
 DEVELOPMENT_TEAM = $(OMH_DEVELOPMENT_TEAM)
 
