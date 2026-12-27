@@ -4,6 +4,7 @@
 //
 
 #import "OMHRootViewController.h"
+#import "OMHStartupReadiness.h"
 #import "OMHHarness.h"
 #import "OMHBootCoordinator.h"
 #import "OMHLogViewController.h"
@@ -44,6 +45,10 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
 @property (nonatomic) uint16_t loadedPort;
 @property (nonatomic) BOOL pageLoaded;
 @property (nonatomic) NSUInteger pageLoadGeneration;
+@property (nonatomic, strong, nullable) WKNavigation *startupNavigation;
+@property (nonatomic) BOOL startupDocumentCommitted;
+@property (nonatomic, strong, nullable) WKNavigation *postStartupNavigation;
+@property (nonatomic) BOOL requiresManualReload;
 @property (nonatomic) NSMutableDictionary<NSValue *, NSURL *> *downloadDestinations;
 @end
 
@@ -454,7 +459,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     self.overlay = [[OMHStatusOverlayView alloc] initWithFrame:CGRectZero];
     self.overlay.translatesAutoresizingMaskIntoConstraints = NO;
     __weak typeof(self) weakSelf = self;
-    self.overlay.retryHandler = ^{ [OMHHarness.shared restart]; };
+    self.overlay.retryHandler = ^{ [weakSelf retryOverlayFailure]; };
     self.overlay.terminalHandler = ^{ [weakSelf presentTerminal]; };
     self.overlay.logHandler = ^{ [weakSelf presentLog]; };
     [self.view addSubview:self.overlay];
@@ -490,6 +495,7 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
         default: dotColor = UIColor.systemOrangeColor; break;
     }
     self.statusDot.backgroundColor = dotColor;
+    self.statusDot.accessibilityLabel = @"Local service status";
     self.statusDot.accessibilityValue = OMHHarnessStateName(h.state);
     self.titleLabel.text = h.port ? [NSString stringWithFormat:@"OpenMind Harness · :%u", h.port] : @"OpenMind Harness";
 
@@ -499,9 +505,18 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     self.terminalButton.enabled = boot.phase == OMHBootPhaseReady;
     self.sidebarTerminal.enabled = self.terminalButton.enabled;
     [self.overlay setTerminalAvailable:self.terminalButton.enabled];
-    [self.overlay setServiceRetryAvailable:self.terminalButton.enabled];
     if (previousAvailability != self.terminalButton.enabled)
         self.menuButton.menu = [self buildMenu];
+    if ((boot.phase != OMHBootPhaseReady || h.state != OMHHarnessStateReady)
+        && (self.loadedPort || self.startupNavigation || self.pageLoaded || self.requiresManualReload)) {
+        [self retirePageAttempt];
+        self.loadedPort = 0;
+        self.requiresManualReload = NO;
+    }
+    if (self.requiresManualReload && self.loadedPort != 0 && self.loadedPort == h.port)
+        [self.overlay setDocumentRetryAvailable:YES];
+    else
+        [self.overlay setServiceRetryAvailable:self.terminalButton.enabled];
     if (boot.phase != OMHBootPhaseReady) {
         if (boot.phase == OMHBootPhaseFailed) {
             [self.overlay showFailure:[NSString stringWithFormat:@"%@\n\nThe service cannot restart until the guest is ready. Open Full log for details.", boot.statusMessage ?: @"The local guest could not start."]];
@@ -527,9 +542,12 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
             self.pageLoaded = NO;
             break;
         case OMHHarnessStateReady:
-            if (!self.pageLoaded || self.loadedPort != h.port)
+            // Repeated Ready notifications must not erase an actionable document failure.
+            if (self.requiresManualReload && self.loadedPort == h.port)
+                break;
+            if (self.loadedPort != h.port || (!self.pageLoaded && !self.startupNavigation))
                 [self loadHarness];
-            else
+            else if (self.pageLoaded)
                 [self.overlay hide];
             break;
         case OMHHarnessStateFailed:
@@ -543,16 +561,42 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
 
 - (void)loadHarness {
     NSURL *url = OMHHarness.shared.baseURL;
-    if (url == nil)
+    if (!OMHCanLoadLocalDocument(url != nil, OMHBootCoordinator.shared.phase == OMHBootPhaseReady,
+        OMHHarness.shared.state == OMHHarnessStateReady))
         return;
     [self.overlay showStarting:@"Loading the interface…"];
     [self.overlay setProgressStartedAt:nil expected:0];
+    [self retirePageAttempt];
+    self.requiresManualReload = NO;
     self.loadedPort = OMHHarness.shared.port;
-    self.pageLoaded = NO;
-    self.pageLoadGeneration++;
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    [self.webView loadRequest:req];
+    self.startupDocumentCommitted = NO;
+    self.startupNavigation = [self.webView loadRequest:req];
+    if (!self.startupNavigation)
+        [self requireManualPageReload:@"The local workspace document could not be opened."];
+}
+
+- (void)retirePageAttempt {
+    self.pageLoadGeneration++;
+    self.startupNavigation = nil;
+    self.startupDocumentCommitted = NO;
+    self.postStartupNavigation = nil;
+    self.pageLoaded = NO;
+}
+
+- (void)requireManualPageReload:(NSString *)message {
+    [self retirePageAttempt];
+    // If the guest/service failed, preserve its more specific state instead.
+    if (OMHBootCoordinator.shared.phase != OMHBootPhaseReady
+        || OMHHarness.shared.state != OMHHarnessStateReady) {
+        [self applyHarnessState];
+        return;
+    }
+    self.requiresManualReload = YES;
+    self.loadedPort = OMHHarness.shared.port;
+    [self.overlay setDocumentRetryAvailable:YES];
+    [self.overlay showFailure:[message stringByAppendingString:@" Check Full log and choose Retry or Reload to reload the document without restarting the service."]];
 }
 
 - (void)sceneDidBecomeActive {
@@ -560,13 +604,28 @@ static NSString *const kOMHUserAgentSuffix = @" OpenMind-Harness-iOS/1.0";
     // reconnects on its own, but a dead server needs a restart + reload.
     if (OMHHarness.shared.state == OMHHarnessStateReady && self.pageLoaded) {
         __weak typeof(self) weakSelf = self;
+        NSUInteger generation = self.pageLoadGeneration;
         [OMHHarness.shared verifyAliveWithCompletion:^(BOOL alive) {
-            if (!alive) weakSelf.pageLoaded = NO;
+            if (!alive && weakSelf.pageLoadGeneration == generation) weakSelf.pageLoaded = NO;
         }];
     }
 }
 
 #pragma mark - Actions
+
+- (void)retryOverlayFailure {
+    OMHHarness *h = OMHHarness.shared;
+    OMHStartupRetry action = OMHStartupRetryReceipt(self.requiresManualReload,
+        self.overlay.showingFailure, OMHBootCoordinator.shared.phase == OMHBootPhaseReady,
+        h.state == OMHHarnessStateReady, self.loadedPort != 0 && self.loadedPort == h.port,
+        h.state == OMHHarnessStateFailed || h.state == OMHHarnessStateStopped);
+    // A document-only retry must never enter menu Reload's service-start fallback.
+    // loadHarness rechecks guest/service readiness before loading the local document.
+    if (action == OMHStartupRetryDocument)
+        [self loadHarness];
+    else if (action == OMHStartupRetryService)
+        [h restart];
+}
 
 - (void)reloadWebView {
     if (OMHHarness.shared.state == OMHHarnessStateReady)
@@ -734,6 +793,18 @@ static const NSTimeInterval kActivityIndicatorVisible = 6;
     return base != nil && [url.host isEqualToString:base.host] && [url.port isEqual:base.port ?: @80];
 }
 
+- (BOOL)isCurrentLocalWorkspaceURL:(NSURL *)url {
+    NSURL *base = OMHHarness.shared.baseURL;
+    return self.loadedPort != 0 && self.loadedPort == OMHHarness.shared.port
+        && base != nil && [url.scheme isEqualToString:base.scheme] && [self isHarnessURL:url];
+}
+
+- (BOOL)isCurrentEntryDocumentURL:(NSURL *)url {
+    return [self isCurrentLocalWorkspaceURL:url]
+        && [url.path isEqualToString:OMHHarness.shared.baseURL.path]
+        && url.query == nil && url.user == nil && url.password == nil;
+}
+
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     NSURL *url = action.request.URL;
     if (url == nil || [self isHarnessURL:url] || [url.scheme isEqualToString:@"about"] || [url.scheme isEqualToString:@"blob"] || [url.scheme isEqualToString:@"data"]) {
@@ -750,6 +821,22 @@ static const NSTimeInterval kActivityIndicatorVisible = 6;
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)response decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    // WKNavigationResponse has no navigation identifier. Reject invalid main documents
+    // rather than sharing a "last good response" flag across overlapping loads.
+    if (webView == self.webView && self.startupNavigation && response.isForMainFrame) {
+        NSHTTPURLResponse *http = [response.response isKindOfClass:NSHTTPURLResponse.class]
+            ? (NSHTTPURLResponse *)response.response : nil;
+        NSString *type = http.MIMEType.lowercaseString;
+        NSString *disposition = [http valueForHTTPHeaderField:@"Content-Disposition"].lowercaseString;
+        // The existing bundle's entry document is the loopback base URL, not a health API.
+        BOOL entryDocument = [self isCurrentEntryDocumentURL:http.URL];
+        if (!OMHStartupDocumentOK(http.statusCode, entryDocument,
+            [type isEqualToString:@"text/html"] || [type isEqualToString:@"application/xhtml+xml"],
+            response.canShowMIMEType, [disposition hasPrefix:@"attachment"])) {
+            decisionHandler(WKNavigationResponsePolicyCancel);
+            return;
+        }
+    }
     if (!response.canShowMIMEType) {
         decisionHandler(WKNavigationResponsePolicyDownload);
         return;
@@ -764,44 +851,80 @@ static const NSTimeInterval kActivityIndicatorVisible = 6;
     decisionHandler(WKNavigationResponsePolicyAllow);
 }
 
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    if (navigation && webView == self.webView && self.pageLoaded && !self.startupNavigation
+        && !self.requiresManualReload && OMHBootCoordinator.shared.phase == OMHBootPhaseReady
+        && OMHHarness.shared.state == OMHHarnessStateReady
+        && self.loadedPort == OMHHarness.shared.port)
+        self.postStartupNavigation = navigation;
+}
+
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    if (navigation && navigation == self.startupNavigation && webView == self.webView)
+        self.startupDocumentCommitted = YES;
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    if (!navigation || webView != self.webView)
+        return;
+    BOOL current = navigation == self.startupNavigation;
+    OMHStartupFinish outcome = OMHStartupFinishReceipt(current, self.startupDocumentCommitted,
+        OMHBootCoordinator.shared.phase == OMHBootPhaseReady,
+        OMHHarness.shared.state == OMHHarnessStateReady, [self isCurrentEntryDocumentURL:webView.URL]);
+    if (outcome == OMHStartupFinishIgnore) {
+        if (navigation == self.postStartupNavigation)
+            self.postStartupNavigation = nil;
+        return;
+    }
+    if (outcome == OMHStartupFinishInvalid) {
+        [OMHHarness.shared.log append:@"[openmind-harness] startup document finished without matching local receipt"];
+        [self requireManualPageReload:@"Unable to verify the local workspace document."];
+        return;
+    }
+    self.startupNavigation = nil;
+    self.startupDocumentCommitted = NO;
     self.pageLoaded = YES;
-    [OMHHarness.shared.log append:[NSString stringWithFormat:@"[perf] web interface loaded (harness %.3fs)", OMHHarness.shared.lastStartupDuration]];
-    [OMHStartupMetrics.shared mark:@"web_ready"];
+    // A document is not proof that the interactive application or provider works.
+    [OMHHarness.shared.log append:[NSString stringWithFormat:@"[perf] web document loaded (harness %.3fs); interactive workspace not yet verified", OMHHarness.shared.lastStartupDuration]];
+    [OMHStartupMetrics.shared mark:@"web_document_loaded"];
     [self.overlay hide];
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self handleLoadError:error];
+    [self handlePageFailure:error navigation:navigation inView:webView];
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self handleLoadError:error];
+    [self handlePageFailure:error navigation:navigation inView:webView];
 }
 
-- (void)handleLoadError:(NSError *)error {
-    if (error.code == NSURLErrorCancelled)
+- (void)handlePageFailure:(NSError *)error navigation:(WKNavigation *)navigation inView:(WKWebView *)webView {
+    if (!navigation || webView != self.webView)
         return;
-    self.pageLoaded = NO;
-    NSUInteger generation = self.pageLoadGeneration;
-    [OMHHarness.shared.log append:[NSString stringWithFormat:@"[openmind-harness] page load failed: %@", error.localizedDescription]];
-    [self.overlay showStarting:@"Waiting for the harness…"];
-    // The server was answering a moment ago; give it a beat and retry, and
-    // let the harness restart it if it is really gone.
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        typeof(self) self = weakSelf;
-        if (self == nil || self.pageLoaded || generation != self.pageLoadGeneration)
-            return;
-        [OMHHarness.shared verifyAliveWithCompletion:^(BOOL alive) {
-            if (alive) [self loadHarness];
-        }];
-    });
+    BOOL current = navigation == self.startupNavigation;
+    BOOL visible = self.pageLoaded && !self.startupNavigation && navigation == self.postStartupNavigation;
+    BOOL cancelled = ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled)
+        || ([error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102);
+    OMHPageFailure outcome = OMHPageFailureReceipt(current, visible, cancelled);
+    if (outcome == OMHPageFailureIgnore) {
+        if (visible)
+            self.postStartupNavigation = nil;
+        return;
+    }
+    // Keep failure evidence local; don't restart a guest in response to navigation callbacks.
+    [OMHHarness.shared.log append:[NSString stringWithFormat:@"[openmind-harness] document navigation failed (%@, %ld)", error.domain, (long)error.code]];
+    [self requireManualPageReload:current
+        ? @"The local workspace document could not be loaded."
+        : @"The displayed workspace navigation failed."];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    [OMHHarness.shared.log append:@"[openmind-harness] web content process terminated; reloading"];
-    self.pageLoaded = NO;
+    if (webView != self.webView)
+        return;
+    [OMHHarness.shared.log append:@"[openmind-harness] web content process terminated"];
+    [self retirePageAttempt];
+    if (self.requiresManualReload)
+        return;
     if (OMHHarness.shared.state == OMHHarnessStateReady)
         [self loadHarness];
 }

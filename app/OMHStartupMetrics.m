@@ -55,9 +55,9 @@ static NSString *const kStartupHistoryKey = @"OMHStartupHistory.1";
     for (NSDictionary *launch in self.recentLaunches) {
         if (index++ >= 5) break;
         NSDictionary *stages = launch[@"stages"];
-        [text appendFormat:@"\n%lu. image=%@ kernel=%@ bridge=%@ harness=%@ web=%@",
+        [text appendFormat:@"\n%lu. image=%@ kernel=%@ bridge=%@ harness=%@ web-document=%@ legacy-web=%@",
             (unsigned long)index, stages[@"image_ready"] ?: @"–", stages[@"kernel_ready"] ?: @"–",
-            stages[@"bridge_ready"] ?: @"–", stages[@"harness_ready"] ?: @"–", stages[@"web_ready"] ?: @"–"];
+            stages[@"bridge_ready"] ?: @"–", stages[@"harness_ready"] ?: @"–", stages[@"web_document_loaded"] ?: @"–", stages[@"web_ready"] ?: @"–"];
     }
     return text;
 }

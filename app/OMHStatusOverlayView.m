@@ -25,6 +25,7 @@ static UIFont *OMHScaled(UIFont *font, UIFontTextStyle style) {
 @property (nonatomic) UIActivityIndicatorView *spinner;
 @property (nonatomic) UIImageView *staticLoadingIcon;
 @property (nonatomic) BOOL loadingVisible;
+@property (nonatomic) NSUInteger presentationGeneration;
 @property (nonatomic) UITextView *logView;
 @property (nonatomic) UIButton *retryButton;
 @property (nonatomic) UIButton *terminalButton;
@@ -247,6 +248,11 @@ static UIFont *OMHScaled(UIFont *font, UIFontTextStyle style) {
     self.retryButton.accessibilityHint = available ? @"Restarts the harness service." : @"Unavailable until the local guest starts.";
 }
 
+- (void)setDocumentRetryAvailable:(BOOL)available {
+    self.retryButton.enabled = available;
+    self.retryButton.accessibilityHint = available ? @"Reloads the workspace document without restarting the service." : @"Document reload unavailable.";
+}
+
 - (UIButton *)buttonWithTitle:(NSString *)title symbol:(NSString *)symbol action:(SEL)action prominent:(BOOL)prominent {
     UIButtonConfiguration *conf = prominent ? [UIButtonConfiguration filledButtonConfiguration] : [UIButtonConfiguration grayButtonConfiguration];
     conf.title = title;
@@ -268,6 +274,7 @@ static UIFont *OMHScaled(UIFont *font, UIFontTextStyle style) {
 - (void)logTapped { if (self.logHandler) self.logHandler(); }
 
 - (void)showStarting:(NSString *)message {
+    self.presentationGeneration++;
     [self.layer removeAllAnimations];
     self.alpha = 1;
     self.hidden = NO;
@@ -313,6 +320,7 @@ static UIFont *OMHScaled(UIFont *font, UIFontTextStyle style) {
 }
 
 - (void)showFailure:(NSString *)message {
+    self.presentationGeneration++;
     [self.layer removeAllAnimations];
     self.alpha = 1;
     self.hidden = NO;
@@ -339,8 +347,9 @@ static UIFont *OMHScaled(UIFont *font, UIFontTextStyle style) {
     self.showingFailure = NO;
     self.loadingVisible = NO;
     [self updateLoadingIndicator];
+    NSUInteger generation = ++self.presentationGeneration;
     [UIView animateWithDuration:(UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.25) animations:^{ self.alpha = 0; } completion:^(BOOL finished) {
-        if (finished) {
+        if (finished && generation == self.presentationGeneration) {
             self.hidden = YES;
             self.alpha = 1;
             [self.superview setNeedsLayout];
