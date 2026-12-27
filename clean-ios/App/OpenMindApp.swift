@@ -58,12 +58,43 @@ private struct Runtime: Equatable {
     }
 }
 
+// Standalone launch diagnostics can only record closed-set events. There is no
+// guest, terminal renderer, or local process in this target. Never accept raw
+// URLs, credentials, provider responses, or arbitrary error strings here.
+struct StandaloneStartupJournal {
+    enum Event: String {
+        case previewOpened = "Native standalone preview opened."
+        case localRuntimeNotBundled = "Local runtime and terminal are not bundled."
+        case noSavedConnection = "No saved remote connection."
+        case savedConnectionFound = "Saved remote configuration found."
+        case remoteOpening = "Authenticating trusted remote runtime."
+        case remoteFailed = "Remote runtime connection failed."
+        case remoteAuthenticated = "Remote runtime authenticated."
+        case remoteDisconnected = "Remote runtime disconnected."
+    }
+
+    private(set) var events: [Event] = []
+    private let limit = 64
+
+    mutating func record(_ event: Event) {
+        events.append(event)
+        if events.count > limit { events.removeFirst(events.count - limit) }
+    }
+
+    private func format(_ events: ArraySlice<Event>) -> String {
+        events.map { "[workspace] " + $0.rawValue }.joined(separator: "\n")
+    }
+
+    var recentText: String { format(events.suffix(5)) }
+    var fullText: String { format(events[...]) }
+}
+
 @MainActor
 private struct Workspace: View {
     private enum RuntimeField: Hashable { case address }
     private enum LoadPhase: Equatable { case opening, ready, failed(String) }
     private enum Sheet: String, Identifiable {
-        case connection, provider, bridge
+        case connection, provider, bridge, startupLog
         var id: String { rawValue }
     }
     @FocusState private var runtimeField: RuntimeField?
@@ -72,7 +103,8 @@ private struct Workspace: View {
     @State private var pendingRuntime: Runtime?
     @State private var canUseSavedConnection = false
     @State private var sheet: Sheet?
-    @State private var setupInWorkspace = false
+    @State private var startupJournal = StandaloneStartupJournal()
+    @State private var connectionStartedAt: Date?
     @State private var didRestore = false
     @State private var entry = ""
     @State private var token = ""
@@ -83,22 +115,25 @@ private struct Workspace: View {
 
     var body: some View {
         ZStack {
-            if let model, loadPhase == .ready, !setupInWorkspace {
+            if let model, loadPhase == .ready {
                 NativeChatView(model: model, onSettings: configure,
                                onProviderSettings: { sheet = .provider },
                                onBridge: { sheet = .bridge })
             } else {
                 NavigationStack {
                     setupOrStartup
-                        .navigationTitle(setupInWorkspace ? "Runtime connection" : "OpenMind")
+                        .navigationTitle("")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
+                            ToolbarItem(placement: .navigationBarLeading) {
+                                Label("Standalone", systemImage: "circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(startupMuted)
+                                    .accessibilityLabel("Native standalone preview")
+                            }
                             ToolbarItemGroup(placement: .navigationBarTrailing) {
                                 Button("Model") { sheet = .provider }.accessibilityLabel("Custom model provider")
                                 Button("Bridge") { sheet = .bridge }
-                            }
-                            ToolbarItem(placement: .navigationBarLeading) {
-                                if setupInWorkspace { Button("Cancel") { closeSetup() } }
                             }
                         }
                 }
@@ -115,18 +150,32 @@ private struct Workspace: View {
             case .connection:
                 NavigationStack {
                     connectionForm.navigationTitle("Runtime connection")
+                        .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button("Cancel") { sheet = nil }
+                                Button("Cancel") { closeSetup() }
                             }
                         }
-                }.onDisappear { token = "" }
+                }.onDisappear {
+                    runtimeField = nil
+                    token = ""
+                    issue = nil
+                }
+            case .startupLog:
+                startupLogSheet
             }
         }
         .onAppear {
             guard !didRestore else { return }
             didRestore = true
-            if let saved = savedConnection() { begin(saved) }
+            startupJournal.record(.previewOpened)
+            startupJournal.record(.localRuntimeNotBundled)
+            if let saved = savedConnection() {
+                startupJournal.record(.savedConnectionFound)
+                begin(saved)
+            } else {
+                startupJournal.record(.noSavedConnection)
+            }
         }
         .task(id: revision) {
             let current = revision
@@ -152,15 +201,15 @@ private struct Workspace: View {
                 return
             }
             address = runtime.url.absoluteString
+            startupJournal.record(.remoteAuthenticated)
+            connectionStartedAt = nil
             loadPhase = .ready
         }
         .preferredColorScheme(.dark)
     }
 
     @ViewBuilder private var setupOrStartup: some View {
-        if setupInWorkspace {
-            connectionForm
-        } else if runtime == nil {
+        if runtime == nil {
             startupPanel(connecting: false)
         } else {
             switch loadPhase {
@@ -188,6 +237,8 @@ private struct Workspace: View {
         model = nil
         // Do not silently send anything to another runtime. Recovery is an explicit tap.
         canUseSavedConnection = savedConnection().map { $0 != attempted } ?? false
+        startupJournal.record(.remoteFailed)
+        connectionStartedAt = nil
         loadPhase = .failed(message)
     }
 
@@ -207,6 +258,13 @@ private struct Workspace: View {
         loadPhase = .opening
         runtime = connection
         revision = UUID()
+        if connection != nil {
+            connectionStartedAt = Date()
+            startupJournal.record(.remoteOpening)
+        } else {
+            connectionStartedAt = nil
+            startupJournal.record(.remoteDisconnected)
+        }
     }
 
     private func finishConnection() {
@@ -216,50 +274,183 @@ private struct Workspace: View {
     }
     private let openingStatus = "Connecting to the trusted HTTPS runtime…"
 
+    private let startupBase = Color(red: 16.0 / 255, green: 13.0 / 255, blue: 23.0 / 255)
+    private let startupSurface = Color(red: 35.0 / 255, green: 27.0 / 255, blue: 46.0 / 255)
+    private let startupAccent = Color(red: 213.0 / 255, green: 164.0 / 255, blue: 1)
+    private let startupMuted = Color(red: 187.0 / 255, green: 178.0 / 255, blue: 204.0 / 255)
+    private let journalAccent = Color(red: 110.0 / 255, green: 1, blue: 155.0 / 255)
+
     private func startupPanel(connecting: Bool, failure: String? = nil) -> some View {
-        let surface = Color(red: 25.0 / 255, green: 20.0 / 255, blue: 33.0 / 255)
-        let base = Color(red: 16.0 / 255, green: 13.0 / 255, blue: 23.0 / 255)
-        let accent = Color(red: 213.0 / 255, green: 164.0 / 255, blue: 1)
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Image(systemName: "terminal").foregroundStyle(accent).accessibilityHidden(true)
-                Text("OpenMind Harness").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if connecting { ProgressView().tint(accent).accessibilityHidden(true) }
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                Text("> workspace").foregroundStyle(accent).accessibilityHidden(true)
-                Text(failure != nil ? "Runtime unavailable" : connecting ? openingStatus : "Waiting for a trusted runtime connection.")
-                    .accessibilityIdentifier("workspace-startup-status")
-                if let failure { Text(failure).accessibilityIdentifier("workspace-startup-error") }
-            }
-            .font(.callout.monospaced())
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(base, in: RoundedRectangle(cornerRadius: 8))
-            if failure != nil {
-                HStack {
-                    Button("Retry") { begin(runtime) }
-                        .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(base)
-                    Button("Edit connection") { configure() }.tint(accent)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 22) {
+                    VStack(spacing: 7) {
+                        Text("OpenMind")
+                            .font(.largeTitle.weight(.bold))
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Harness · native standalone preview")
+                            .font(.subheadline)
+                            .foregroundStyle(startupMuted)
+                    }
+                    .multilineTextAlignment(.center)
+                    VStack(spacing: 12) {
+                        if connecting {
+                            ProgressView().tint(startupAccent).accessibilityHidden(true)
+                        } else {
+                            Image(systemName: failure != nil ? "exclamationmark.circle" : "terminal")
+                                .font(.title2)
+                                .foregroundStyle(startupAccent)
+                                .accessibilityHidden(true)
+                        }
+                        Text(failure != nil ? "Runtime unavailable" : connecting ? openingStatus : "Local runtime not included in this preview.")
+                            .font(.headline)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("workspace-startup-status")
+                        if let failure {
+                            Text(failure)
+                                .font(.subheadline)
+                                .foregroundStyle(startupMuted)
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("workspace-startup-error")
+                        } else if !connecting {
+                            Text("Connect to a trusted remote runtime to open the workspace.")
+                                .font(.subheadline)
+                                .foregroundStyle(startupMuted)
+                                .multilineTextAlignment(.center)
+                        }
+                        if connecting, let connectionStartedAt {
+                            Text(connectionStartedAt, style: .timer)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(startupMuted)
+                                .accessibilityLabel("Connection elapsed time")
+                        }
+                    }
+                    VStack(spacing: 10) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) { terminalAndLogActions }
+                                .fixedSize(horizontal: true, vertical: false)
+                            VStack(spacing: 10) { terminalAndLogActions }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(startupAccent)
+                        Text("Terminal requires a bundled on-device runtime.")
+                            .font(.caption)
+                            .foregroundStyle(startupMuted)
+                            .multilineTextAlignment(.center)
+                    }
+                    if failure != nil {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) { recoveryActions }
+                                .fixedSize(horizontal: true, vertical: false)
+                            VStack(spacing: 12) { recoveryActions }
+                        }
+                        if canUseSavedConnection {
+                            Button("Use saved connection") { useSavedConnection() }
+                                .buttonStyle(.bordered)
+                                .tint(startupAccent)
+                                .controlSize(.large)
+                                .accessibilityIdentifier("workspace-use-saved-runtime")
+                        }
+                    } else if !connecting {
+                        VStack(spacing: 4) {
+                            Text("Optional remote connection")
+                                .font(.caption).foregroundStyle(startupMuted)
+                            Button("Connect runtime") { configure() }
+                                .buttonStyle(.borderedProminent)
+                                .tint(startupAccent).foregroundStyle(startupBase)
+                                .controlSize(.large)
+                        }
+                    }
+                    recentStartupLog
                 }
-                if canUseSavedConnection {
-                    Button("Use saved connection") { useSavedConnection() }
-                        .tint(accent).accessibilityIdentifier("workspace-use-saved-runtime")
-                }
-            } else if !connecting {
-                Button("Connect runtime") { configure() }
-                    .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(base)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 24)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: geometry.size.height)
+            }
+            .background {
+                RadialGradient(colors: [startupSurface, startupBase],
+                               center: .center, startRadius: 20, endRadius: 460)
+                    .ignoresSafeArea()
             }
         }
-        .padding(18)
-        .frame(maxWidth: 420, alignment: .leading)
-        .background(surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.22), lineWidth: 1) }
-        .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(base.ignoresSafeArea())
     }
+
+    @ViewBuilder private var terminalAndLogActions: some View {
+        Button(action: {}) {
+            Label("Terminal", systemImage: "terminal").frame(minHeight: 44)
+        }
+        .disabled(true)
+        .accessibilityHint("Unavailable: local runtime is not bundled")
+        .accessibilityIdentifier("workspace-terminal-unavailable")
+        Button {
+            sheet = .startupLog
+        } label: {
+            Label("Full log", systemImage: "doc.text").frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("workspace-full-log")
+    }
+
+    @ViewBuilder private var recoveryActions: some View {
+        Button("Retry") { begin(runtime) }
+            .buttonStyle(.borderedProminent)
+            .tint(startupAccent).foregroundStyle(startupBase)
+            .controlSize(.large)
+        Button("Edit connection") { configure() }
+            .buttonStyle(.bordered)
+            .tint(startupAccent)
+            .controlSize(.large)
+    }
+
+    private var recentStartupLog: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Startup log")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(startupMuted)
+            Text(verbatim: startupJournal.recentText)
+                .font(.callout.monospaced())
+                .foregroundStyle(startupMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("workspace-startup-log-preview")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
+        .background(startupSurface.opacity(0.76), in: RoundedRectangle(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(journalAccent.opacity(0.75), lineWidth: 1)
+        }
+    }
+
+    private var startupLogSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Startup events only. URLs, credentials and response content are not recorded.")
+                        .font(.subheadline).foregroundStyle(startupMuted)
+                    Text(verbatim: startupJournal.fullText)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("workspace-startup-log-full")
+                }
+                .padding(20)
+                .foregroundStyle(.white)
+            }
+            .background(startupBase.ignoresSafeArea())
+            .navigationTitle("Startup log")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { sheet = nil }
+                }
+            }
+        }
+    }
+
     private var connectionForm: some View {
         Form {
             TextField("https://runtime.example", text: $entry)
@@ -279,14 +470,14 @@ private struct Workspace: View {
     }
     private func configure() {
         entry = runtime?.url.absoluteString ?? address; token = ""; issue = nil
-        if runtime == nil { setupInWorkspace = true }
-        else { sheet = .connection }
+        sheet = .connection
     }
     private func closeSetup() {
         runtimeField = nil
         token = ""
         issue = nil
-        setupInWorkspace = false
+        pendingRuntime = nil
+        sheet = nil
     }
     private func connect() {
         guard let url = Runtime.endpoint(entry.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -296,12 +487,7 @@ private struct Workspace: View {
         runtimeField = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         pendingRuntime = Runtime(url: url, token: token)
-        if setupInWorkspace {
-            closeSetup()
-            finishConnection()
-        } else {
-            sheet = nil
-        }
+        sheet = nil
     }
 }
 
