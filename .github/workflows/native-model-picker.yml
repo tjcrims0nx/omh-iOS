@@ -7,21 +7,15 @@ on:
       - .github/workflows/native-model-picker.yml
 permissions:
   contents: read
-  actions: read
 env:
-  PICKER_SOURCE_TREE: 2a72f77a7f798e363e029955d15fe160f90e9b14
+  PICKER_SOURCE_TREE: 252713218af56bd8e7c86a1450851c8c8640fb4a
 jobs:
   native-chat:
     if: github.event.repository.private == false
     runs-on: macos-26
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        family: [iPhone]
-    name: Native chat / ${{ matrix.family }}
+    timeout-minutes: 100
+    name: Native iPhone and iPad acceptance followed by unsigned archive
     env:
-      DEVICE_FAMILY: ${{ matrix.family }}
       OMH_NATIVE_UI_LANE: '1'
       NODE_USE_ENV_PROXY: '0'
       PYTHONOPTIMIZE: '0'
@@ -59,15 +53,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = f95e4d4b7f253b59f02fdca555a9fd8c923ce9bf
+          test "$(git rev-parse HEAD^)" = 1ec7e0656f2f195776b61489bbd7a290860f5203
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
-          test "$(git rev-parse HEAD^:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
           test "$(git -C bridge rev-parse HEAD)" = 95f87992ee80aa3db716625878950ebc96f84fa6
       - name: Verify native motion cancellation fixture
         run: node --test clean-ios/companion/native-motion-cancel.test.mjs
-      - name: Prepare dependencies and fresh simulator
+      - name: Select a fresh iPhone simulator
+        run: echo "DEVICE_FAMILY=iPhone" >> "$GITHUB_ENV"
+      - name: iPhone / Prepare dependencies and fresh simulator
         shell: bash
         run: |
           set -euo pipefail
@@ -98,21 +93,21 @@ jobs:
           echo "IOS_SIM_ID=$sim" >> "$GITHUB_ENV"
           xcrun simctl boot "$sim"
           xcrun simctl bootstatus "$sim" -b
-      - name: Exercise native app via real interactions
+      - name: iPhone / Exercise native app via real interactions
         env:
-          OMH_SIM_RESULT_PATH: ${{ runner.temp }}/OpenMindNative.xcresult
-          OMH_SIM_EVIDENCE_PATH: ${{ runner.temp }}/native-evidence
+          OMH_SIM_RESULT_PATH: ${{ runner.temp }}/iPhone-OpenMindNative.xcresult
+          OMH_SIM_EVIDENCE_PATH: ${{ runner.temp }}/iPhone-native-evidence
         run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"
-      - name: Export named screenshots and individual chrome frames
+      - name: iPhone / Export named screenshots and individual chrome frames
         shell: bash
         run: |
           set -euo pipefail
-          src="$RUNNER_TEMP/OpenMindNative.xcresult"
+          src="$RUNNER_TEMP/iPhone-OpenMindNative.xcresult"
           test -d "$src"
-          dest="$RUNNER_TEMP/native-evidence"
+          dest="$RUNNER_TEMP/iPhone-native-evidence"
           mkdir -p "$dest"
-          xcrun xcresulttool export attachments --path "$src" --output-path "$RUNNER_TEMP/native-attachments"
-          python3 - "$RUNNER_TEMP/native-attachments" "$dest" <<'PY'
+          xcrun xcresulttool export attachments --path "$src" --output-path "$RUNNER_TEMP/iPhone-native-attachments"
+          python3 - "$RUNNER_TEMP/iPhone-native-attachments" "$dest" <<'PY'
           import json,re,shutil,sys
           from pathlib import Path
           root,out=map(Path,sys.argv[1:])
@@ -123,50 +118,98 @@ jobs:
                   if file.suffix.lower() in {'.jpg','.png','.jpeg'} and (name.startswith('Native-') or '-orb-frame-' in name):
                       shutil.copyfile(file,out/(re.sub(r'[^A-Za-z0-9-]','-',name)[:150]+file.suffix))
           PY
-      - name: Require all requested screenshot evidence
-        run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/native-evidence" "$DEVICE_FAMILY"
-      - name: Retain only the synthetic picker image
+      - name: iPhone / Require all requested screenshot evidence
+        run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/iPhone-native-evidence" "$DEVICE_FAMILY"
+      - name: iPhone / Retain only the synthetic picker image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: picker-${{ matrix.family }}
+          name: picker-iPhone
           path: |
-            ${{ runner.temp }}/native-evidence/Native-15-provider-model-picker*
+            ${{ runner.temp }}/iPhone-native-evidence/Native-15-provider-model-picker*
           if-no-files-found: error
           retention-days: 5
-      - name: Dispose this job's simulator
-        if: always() && env.IOS_SIM_ID != ''
+      - name: iPhone / Dispose this job's simulator
+        if: always() && env.DEVICE_FAMILY == 'iPhone' && env.IOS_SIM_ID != ''
         run: |
           xcrun simctl shutdown "$IOS_SIM_ID" || true
           xcrun simctl delete "$IOS_SIM_ID"
+          echo "IOS_SIM_ID=" >> "$GITHUB_ENV"
 
-      - name: Require successful iPad UI and screenshot checks on this same source tree
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Select a fresh iPad simulator
+        run: echo "DEVICE_FAMILY=iPad" >> "$GITHUB_ENV"
+      - name: iPad / Prepare dependencies and fresh simulator
         shell: bash
         run: |
           set -euo pipefail
-          test "$DEVICE_FAMILY" = iPhone
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
-          test "$(git rev-parse HEAD^:clean-ios)" = "$PICKER_SOURCE_TREE"
-          test "$(git rev-parse HEAD^)" = f95e4d4b7f253b59f02fdca555a9fd8c923ce9bf
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161789579337" > "$RUNNER_TEMP/pad.json"
-          python3 - "$RUNNER_TEMP/pad.json" <<'PY'
-          import json,sys
-          with open(sys.argv[1]) as f:
-              job=json.load(f)
-          assert job['run_id']==52313455925 and job['run_attempt']==1 and job['id']==161789579337
-          assert job['head_sha']=='f95e4d4b7f253b59f02fdca555a9fd8c923ce9bf'
-          assert job['name']=='Native chat / iPad' and job['status']=='completed'
-          assert job['conclusion']=='success'
-          passed={x['name'] for x in job['steps'] if x['conclusion']=='success'}
-          assert {'Verify exact source and pinned fixture dependencies',
-                  'Verify native motion cancellation fixture',
-                  'Exercise native app via real interactions',
-                  'Export named screenshots and individual chrome frames',
-                  'Require all requested screenshot evidence', 'Retain only the synthetic picker image'} <= passed
-          print('Confirmed successful iPad job on identical clean-ios tree')
+          npm ci --prefix bridge --ignore-scripts --no-audit --no-fund
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/device-options.json"
+          choice=$(python3 - "$RUNNER_TEMP/device-options.json" "$DEVICE_FAMILY" <<'PY'
+          import json, sys
+          devices=json.load(open(sys.argv[1]))['devices']
+          prefix='com.apple.CoreSimulator.SimRuntime.iOS-'
+          for runtime in sorted((k for k in devices if k.startswith(prefix)),
+                                key=lambda k: tuple(map(int,k[len(prefix):].split('-'))), reverse=True):
+              options=[d for d in devices[runtime] if d['isAvailable'] and d['name'].startswith(sys.argv[2]+' ')]
+              if sys.argv[2] == 'iPad':
+                  # This lane has a required large-portrait probe; a mini
+                  # must not make the full iPad gate appear green.
+                  options=[d for d in options if '13-inch' in d['name'] or '12.9-inch' in d['name']]
+                  options.sort(key=lambda d: ('13-inch' not in d['name'], 'iPad Pro' not in d['name']))
+              if options:
+                  print(options[0]['deviceTypeIdentifier'], runtime)
+                  break
+          else: sys.exit('No eligible 13-/12.9-inch iPad simulator' if sys.argv[2] == 'iPad'
+                         else 'No available simulator of the required family')
           PY
+          )
+          read -r type runtime <<< "$choice"
+          sim=$(xcrun simctl create "OMH Native $DEVICE_FAMILY" "$type" "$runtime")
+          echo "IOS_SIM_ID=$sim" >> "$GITHUB_ENV"
+          xcrun simctl boot "$sim"
+          xcrun simctl bootstatus "$sim" -b
+      - name: iPad / Exercise native app via real interactions
+        env:
+          OMH_SIM_RESULT_PATH: ${{ runner.temp }}/iPad-OpenMindNative.xcresult
+          OMH_SIM_EVIDENCE_PATH: ${{ runner.temp }}/iPad-native-evidence
+        run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"
+      - name: iPad / Export named screenshots and individual chrome frames
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/iPad-OpenMindNative.xcresult"
+          test -d "$src"
+          dest="$RUNNER_TEMP/iPad-native-evidence"
+          mkdir -p "$dest"
+          xcrun xcresulttool export attachments --path "$src" --output-path "$RUNNER_TEMP/iPad-native-attachments"
+          python3 - "$RUNNER_TEMP/iPad-native-attachments" "$dest" <<'PY'
+          import json,re,shutil,sys
+          from pathlib import Path
+          root,out=map(Path,sys.argv[1:])
+          for test in json.loads((root/'manifest.json').read_text()):
+              for entry in test.get('attachments',[]):
+                  file=root/Path(entry['exportedFileName']).name
+                  name=Path(entry.get('suggestedHumanReadableName') or '').stem
+                  if file.suffix.lower() in {'.jpg','.png','.jpeg'} and (name.startswith('Native-') or '-orb-frame-' in name):
+                      shutil.copyfile(file,out/(re.sub(r'[^A-Za-z0-9-]','-',name)[:150]+file.suffix))
+          PY
+      - name: iPad / Require all requested screenshot evidence
+        run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/iPad-native-evidence" "$DEVICE_FAMILY"
+      - name: iPad / Retain only the synthetic picker image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: picker-iPad
+          path: |
+            ${{ runner.temp }}/iPad-native-evidence/Native-15-provider-model-picker*
+          if-no-files-found: error
+          retention-days: 5
+      - name: iPad / Dispose this job's simulator
+        if: always() && env.DEVICE_FAMILY == 'iPad' && env.IOS_SIM_ID != ''
+        run: |
+          xcrun simctl shutdown "$IOS_SIM_ID" || true
+          xcrun simctl delete "$IOS_SIM_ID"
+          echo "IOS_SIM_ID=" >> "$GITHUB_ENV"
+
       - name: Check out pristine app source for the universal archive
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -182,10 +225,13 @@ jobs:
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           git diff --quiet --exit-code
           git diff --cached --quiet --exit-code
+          for family in iPhone iPad; do
+            test -s "$RUNNER_TEMP/$family-native-evidence/native-xc-tests.json"
+            test -s "$RUNNER_TEMP/$family-native-evidence/observed.jsonl"
+          done
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/verified-ios-source.txt"
           echo "$PICKER_SOURCE_TREE" > "$RUNNER_TEMP/SOURCE-TREE.txt"
-          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/52313455925/job/161789579337" > "$RUNNER_TEMP/SIMULATOR-RUN.txt"
-          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$RUNNER_TEMP/SIMULATOR-RUN.txt"
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/SIMULATOR-RUN.txt"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/PACKAGING-WORKFLOW-COMMIT.txt"
       - name: Archive for physical iOS devices without signing
         shell: bash

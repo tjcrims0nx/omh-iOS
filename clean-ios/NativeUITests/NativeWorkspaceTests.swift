@@ -604,7 +604,11 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 30), "A saved runtime must authenticate again, not open a web interface")
         XCTAssertFalse(app.webViews.firstMatch.exists)
         try navigate(app, "native-chat-provider-settings")
-        try press(app.buttons["Remove provider"])
+        let remove = app.buttons["Remove provider"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 10))
+        XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.frame.contains(remove.frame), "Remove provider must stay fully onscreen after relaunch")
+        try press(remove)
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])
         XCTAssertFalse(app.buttons["Custom API"].exists)

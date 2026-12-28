@@ -99,6 +99,10 @@ struct PersonalProviderSettings: View {
                 }
                 if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("personal-provider-error") }
                 Button("Save provider") { save() }
+            }
+            // A catalog refresh inserts rows above the model field. Keep removal
+            // stationary and inside the presented sheet after a Keychain restore.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if PersonalProvider.stored() != nil {
                     Button("Remove provider", role: .destructive) {
                         guard Keys.remove(PersonalProvider.account) else { issue = "Could not remove the key from Keychain."; return }
@@ -106,6 +110,10 @@ struct PersonalProviderSettings: View {
                         changed()
                         dismiss()
                     }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .padding(.vertical, 6)
+                    .background(.bar)
                 }
             }
             .onAppear {
