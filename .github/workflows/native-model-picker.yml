@@ -12,7 +12,7 @@ env:
 jobs:
   native-chat:
     if: github.event.repository.private == false
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 100
     name: Native iPhone and iPad acceptance followed by unsigned archive
     env:
@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = a4e33f83bf6db2289b6d583be72de69fdc5fb038
+          test "$(git rev-parse HEAD^)" = 0dec8b129c2de6a4a956a7b49efbc9f0d2126899
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
