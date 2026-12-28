@@ -541,9 +541,14 @@ final class NativeWorkspaceTests: XCTestCase {
         try navigate(app, "native-chat-provider-settings")
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 8))
         try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
-        XCTAssertFalse(app.buttons["personal-model-discover"].exists, "A custom or loopback endpoint must never be probed")
-        try type(app.textFields["Model ID"], "fixture/model")
+        XCTAssertFalse(app.buttons["personal-model-choices"].exists, "No results before a key is supplied")
         try type(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
+        let choices = app.buttons["personal-model-choices"]
+        XCTAssertTrue(choices.waitForExistence(timeout: 15))
+        if !choices.isHittable { app.swipeUp() }
+        try press(choices)
+        try press(app.buttons["fixture/model"])
+        XCTAssertEqual(app.textFields["Model ID"].value as? String, "fixture/model")
         let save = app.buttons["Save provider"]
         if !save.isHittable { app.swipeUp() }
         try press(save)

@@ -1,12 +1,59 @@
 import Foundation
 
-/// Discovery is an optional read-only capability, not permission to probe a
-/// user-entered server. Match the complete configured chat URL to constants.
-enum ProviderModelListing: CaseIterable {
-    case openAI, groq, gemini, deepSeek, together, openRouter, moonshot
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+enum ProviderModelListing: CaseIterable, Hashable {
+    case openAI, groq, gemini, deepSeek, together, openRouter, moonshot, glm, qwen, anthropic
+    case custom(String), customMessages(String)
+    static let allCases: [Self] = [.openAI,.anthropic,.gemini,.deepSeek,.groq,.together,.openRouter,.glm,.moonshot,.qwen]
+
+    var label: String {
+        switch self {
+        case .openAI: return "OpenAI"
+        case .anthropic: return "Anthropic"
+        case .gemini: return "Gemini"
+        case .groq: return "Groq"
+        case .deepSeek: return "DeepSeek"
+        case .together: return "Together"
+        case .openRouter: return "OpenRouter"
+        case .moonshot: return "Kimi / Moonshot"
+        case .glm: return "GLM / Z.AI"
+        case .qwen: return "Qwen"
+        case .custom, .customMessages: return URL(string: chat)?.host ?? "Custom API"
+        }
+    }
+    var messagesAPI: Bool {
+        switch self { case .anthropic, .customMessages: return true; default: return false }
+    }
+
+    static func resolve(_ input: String) -> Self? {
+        guard let u = URLComponents(string: input), u.scheme == "https",
+              let host = u.host, !host.isEmpty, u.user == nil, u.password == nil,
+              u.query == nil, u.fragment == nil, (1...65535).contains(u.port ?? 443),
+              !input.contains("\\"), !input.contains("%"), !u.path.contains("//"),
+              !u.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+              !input.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
+              u.url?.absoluteString == input else { return nil }
+        let base = input.hasSuffix("/") ? String(input.dropLast()) : input
+        guard !base.hasSuffix("/models") else { return nil }
+        if let preset = allCases.first(where: {
+            let suffix = $0.messagesAPI ? "/messages" : "/chat/completions"
+            return $0.chat == base || $0.chat == base + suffix
+        }) { return preset }
+        if base.hasSuffix("/messages") { return .customMessages(String(base.dropLast("/messages".count))) }
+        let root = base.hasSuffix("/chat/completions") ? String(base.dropLast("/chat/completions".count)) : base
+        return .custom(root)
+    }
 
     var chat: String {
         switch self {
+        case .custom(let base): return base + "/chat/completions"
+        case .customMessages(let base): return base + "/messages"
+        case .anthropic: return "https://api.anthropic.com/v1/messages"
+        case .glm: return "https://api.z.ai/api/paas/v4/chat/completions"
+        case .qwen: return "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
         case .openAI: return "https://api.openai.com/v1/chat/completions"
         case .groq: return "https://api.groq.com/openai/v1/chat/completions"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
@@ -18,6 +65,9 @@ enum ProviderModelListing: CaseIterable {
     }
     var list: String {
         switch self {
+        case .custom(let base), .customMessages(let base): return base + "/models"
+        case .anthropic: return "https://api.anthropic.com/v1/models"
+        case .glm, .qwen: return String(chat.dropLast("/chat/completions".count)) + "/models"
         case .openAI: return "https://api.openai.com/v1/models"
         case .groq: return "https://api.groq.com/openai/v1/models"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
@@ -39,6 +89,10 @@ enum ProviderModelListing: CaseIterable {
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         r.httpMethod = "GET"
         if self == .gemini { r.setValue(key, forHTTPHeaderField: "x-goog-api-key") }
+        else if messagesAPI {
+            r.setValue(key, forHTTPHeaderField: "x-api-key")
+            r.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        }
         else { r.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
         r.setValue("application/json", forHTTPHeaderField: "Accept")
         return r
@@ -50,8 +104,9 @@ enum ProviderModelListing: CaseIterable {
         id.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_.:/@+-]*\z"#, options: .regularExpression) != nil
     }
     private struct CompatibleList: Decodable {
-        struct Entry: Decodable { let id: String }
+        struct Entry: Decodable { let id: String; let active: Bool?; let lifecycle: String? }
         let data: [Entry]
+        let has_more: Bool?
     }
     private struct GoogleList: Decodable {
         struct Entry: Decodable { let name: String; let supportedGenerationMethods: [String]? }
@@ -62,7 +117,7 @@ enum ProviderModelListing: CaseIterable {
         let ids: [String]
         let partial: Bool
     }
-    static let byteLimit = 262_144
+    static let byteLimit = 2_097_152
     static func requireResponse(_ response: URLResponse, for request: URLRequest) throws {
         guard let http = response as? HTTPURLResponse, http.url == request.url else {
             throw ListingFailure.redirected
@@ -92,7 +147,8 @@ enum ProviderModelListing: CaseIterable {
             candidates = entries.filter { $0.type == "chat" }.map(\.id)
         default:
             let page = try JSONDecoder().decode(CompatibleList.self, from: data)
-            candidates = page.data.map(\.id)
+            partial = page.has_more == true
+            candidates = page.data.filter { $0.active != false && $0.lifecycle != "retired" }.map(\.id)
         }
         let valid = Set(candidates.filter { Self.safeID($0) && (key.isEmpty || !$0.contains(key)) }).sorted()
         return Result(ids: Array(valid.prefix(256)), partial: partial || valid.count > 256)

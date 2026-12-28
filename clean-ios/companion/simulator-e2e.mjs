@@ -221,6 +221,13 @@ const models = createServer(tls, async (req, res) => {
     if (!releaseNativeModel) { res.writeHead(409).end(); return; }
     releaseNativeModel(); res.writeHead(204).end(); return;
   }
+  if (nativeLane && req.url === '/v1/models' && req.method === 'GET') {
+    if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
+    await record({kind:'personal-catalog', bearer:true});
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({data:[{id:'fixture/other'},{id:'fixture/model'}]}));
+    return;
+  }
   if (req.url !== '/v1/chat/completions' || req.method !== 'POST') { res.writeHead(404).end(); return; }
   if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
   const chunks = [];

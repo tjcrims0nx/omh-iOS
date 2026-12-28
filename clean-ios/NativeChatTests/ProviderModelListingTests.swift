@@ -12,8 +12,10 @@ final class ProviderModelListingTests: XCTestCase {
             XCTAssertEqual(request.url?.absoluteString, service.list)
             XCTAssertEqual(request.url?.host, URL(string: service.chat)?.host)
             XCTAssertFalse(request.url!.absoluteString.contains("fixture-only"))
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), service == .gemini ? nil : "Bearer fixture-only")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), service == .gemini || service.messagesAPI ? nil : "Bearer fixture-only")
             XCTAssertEqual(request.value(forHTTPHeaderField: "x-goog-api-key"), service == .gemini ? "fixture-only" : nil)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), service.messagesAPI ? "fixture-only" : nil)
+            XCTAssertEqual(ProviderModelListing.resolve(service.chat), service)
             for changed in [service.chat + "?x", service.chat + "#", service.chat + "/",
                             service.chat.replacingOccurrences(of: "https://", with: "http://"),
                             service.chat.replacingOccurrences(of: "https://", with: "https://name@")] {
@@ -24,6 +26,21 @@ final class ProviderModelListingTests: XCTestCase {
         XCTAssertNil(ProviderModelListing.route("https://example.org/v1/chat/completions"))
         for key in ["", "line\nbreak", "key value", String(repeating: "a", count: 8193)] {
             XCTAssertThrowsError(try ProviderModelListing.openAI.request(key: key))
+        }
+    }
+
+    func testCustomURIAndKeyStayOnTheirOwnProvider() throws {
+        let base = "https://models.example:9443/team/v1"
+        for suffix in ["", "/", "/chat/completions", "/messages"] {
+            let site = try XCTUnwrap(ProviderModelListing.resolve(base + suffix))
+            let request = try site.request(key: "per-provider")
+            XCTAssertEqual(request.url?.absoluteString, base + "/models")
+            XCTAssertEqual(site.chat, base + (suffix == "/messages" ? "/messages" : "/chat/completions"))
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), suffix == "/messages" ? nil : "Bearer per-provider")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), suffix == "/messages" ? "per-provider" : nil)
+        }
+        for bad in ["http://example.org", "https://user@example.org", base + "?x", base + "#", base + "/../v1", base + "/%2e", base + "//a", base + "/models"] {
+            XCTAssertNil(ProviderModelListing.resolve(bad), bad)
         }
     }
 

@@ -51,4 +51,8 @@ This checkpoint exposes chat, state and analysis through the authenticated compa
 
 ### Bring your own model provider
 
-In the iOS app, open **Model**, enter your provider's complete HTTPS URL ending in `/chat/completions`, its model ID, and its Bearer key. Save, then choose **Custom API** in the same OpenUI chat composer. The phone sends the selected chat directly to that URL. The key is stored in the device Keychain and is not sent to the Harness companion, the MCP Bridge, or the embedded webpage. The custom connection currently supports text chat only and does not send credentials on redirects. Removing the provider deletes its Keychain record.
+In the native workspace, open provider settings. Choose a preset or **Custom endpoint**, enter an HTTPS API base or full operation URL, then enter its key. Use a URL ending in `/messages` for a custom Anthropic Messages service. A custom OpenAI-compatible server accepts the base or `/chat/completions` URL.
+
+The app requests a catalog after you pause typing the key or reopen the form with a matching Keychain record. **Discover models** refreshes the list. Tap **Choose model**, select an ID and save, then choose **Custom API** in chat. If the service cannot list models, enter an ID directly. A listing cannot confirm access or billing.
+
+The app sends the key directly to the selected service. Catalog requests contain no chat text. Changing the address clears the draft key, model and results. Saving stores the connection in Keychain. Removing the provider deletes its record. Custom chat supports text and rejects redirects.

@@ -14,7 +14,7 @@ struct PersonalProvider {
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil, !address.contains("\\"),
               !address.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
-              parts.path.hasSuffix("/chat/completions"),
+              (parts.path.hasSuffix("/chat/completions") || parts.path.hasSuffix("/messages")),
               let endpoint = parts.url,
               !model.isEmpty, model.utf8.count <= 256,
               !model.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
@@ -47,25 +47,32 @@ struct PersonalProviderSettings: View {
     @State private var key = ""
     @State private var issue: String?
     @State private var modelChoices: [String] = []
+    @State private var pickedModel: String?
     @State private var lookupNotice: String?
     @State private var lookupEpoch = ModelLookupEpoch()
     @State private var lookupTask: Task<Void, Never>?
     private var address: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var service: ProviderModelListing? { ProviderModelListing.route(address) }
+    private var service: ProviderModelListing? { ProviderModelListing.resolve(address) }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("OpenAI-compatible API") {
+                Section("Provider") {
+                    Menu(service?.label ?? "Choose provider") {
+                        ForEach(ProviderModelListing.allCases, id: \.self) { preset in
+                            Button(preset.label) { addressInput.wrappedValue = preset.chat }
+                        }
+                        Button("Custom endpoint") { addressInput.wrappedValue = "" }
+                    }
                     TextField("HTTPS chat completions URL", text: addressInput)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Bearer key", text: keyInput)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Text("Use the full HTTPS URL ending in /chat/completions. Your saved key is stored in Keychain. Your key is sent to this provider only when you Discover or Send.")
+                    Text("Enter an HTTPS base URI, /chat/completions or /messages URL. Models load automatically using the key for this address only. Save stores it in Keychain.")
                 }
                 Section("Model") {
                     if let service {
-                        Text("Discover lists model IDs at \(URL(string: service.list)?.host ?? "the provider") using this endpoint’s key. It sends no chat text. Listing does not guarantee chat support or usage entitlement, and does not select a model for you.")
+                        Text("Models are listed by \(URL(string: service.list)?.host ?? "the provider"). Listing a model does not guarantee access.")
                             .font(.footnote)
                         Button(lookupEpoch.current == nil ? "Discover models" : "Looking up models…") {
                             discover(service)
@@ -77,9 +84,9 @@ struct PersonalProviderSettings: View {
                             .font(.footnote)
                     }
                     if !modelChoices.isEmpty {
-                        Menu("Choose a provider-reported model") {
+                        Menu("Choose model · " + (service?.label ?? "Custom API")) {
                             ForEach(modelChoices, id: \.self) { id in
-                                Button { model = id } label: {
+                                Button { model = id; pickedModel = id } label: {
                                     if model == id { Label(id, systemImage: "checkmark") }
                                     else { Text(verbatim: id) }
                                 }
@@ -102,6 +109,9 @@ struct PersonalProviderSettings: View {
                     }
                 }
             }
+            .onAppear {
+                if let service, !tokenForExactAddress(service.chat).isEmpty { discover(service) }
+            }
             .onDisappear { clearLookup() }
             .navigationTitle("Custom model provider")
             .toolbar {
@@ -116,6 +126,7 @@ struct PersonalProviderSettings: View {
             clearLookup()
             key = ""
             model = ""
+            pickedModel = nil
             url = value
         })
     }
@@ -124,7 +135,10 @@ struct PersonalProviderSettings: View {
         Binding(get: { key }, set: { value in
             guard value != key else { return }
             clearLookup()
+            if pickedModel == model { model = "" }
+            pickedModel = nil
             key = value
+            if let service, !value.isEmpty { discover(service, delayed: true) }
         })
     }
 
@@ -143,16 +157,18 @@ struct PersonalProviderSettings: View {
         return saved.bearer
     }
 
-    private func discover(_ service: ProviderModelListing) {
+    private func discover(_ service: ProviderModelListing, delayed: Bool = false) {
         clearLookup()
-        let current = address, token = tokenForExactAddress(current)
-        guard ProviderModelListing.route(current) == service, !token.isEmpty else {
+        let current = address, token = tokenForExactAddress(service.chat)
+        guard ProviderModelListing.resolve(current) == service, !token.isEmpty else {
             lookupNotice = "Enter this endpoint’s key to list its models."; return
         }
         let ticket = lookupEpoch.begin()
         lookupTask = Task { @MainActor in
             defer { if lookupEpoch.accepts(ticket) { lookupEpoch.finish(ticket); lookupTask = nil } }
             do {
+                if delayed { try await Task.sleep(nanoseconds: 850_000_000) }
+                guard lookupEpoch.accepts(ticket), !Task.isCancelled else { return }
                 let result = try await NativeRuntimeChatClient.discoverModels(service, key: token)
                 guard !Task.isCancelled, lookupEpoch.accepts(ticket), address == current else { return }
                 modelChoices = result.ids
@@ -171,11 +187,11 @@ struct PersonalProviderSettings: View {
     }
 
     private func save() {
-        let address = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let address = service?.chat else { issue = "Enter a valid HTTPS provider URI."; return }
         let modelID = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = tokenForExactAddress(address)
         guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token) else {
-            issue = "Enter a full HTTPS chat completions URL, model ID, and Bearer key."
+            issue = "Enter a valid HTTPS address, model ID and API key."
             return
         }
         guard provider.save() else {

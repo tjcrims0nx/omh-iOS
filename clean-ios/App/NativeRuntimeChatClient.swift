@@ -207,8 +207,19 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
         // The two sessions never share header credentials or a destination.
         var request = URLRequest(url: provider.endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "POST"
-        request.httpBody = body
-        request.setValue("Bearer " + provider.bearer, forHTTPHeaderField: "Authorization")
+        let messagesAPI = provider.endpoint.path.hasSuffix("/messages")
+        if messagesAPI {
+            guard var payload = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                throw NativeChatFailure.badRequest
+            }
+            payload["max_tokens"] = 1024
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            request.setValue(provider.bearer, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        } else {
+            request.httpBody = body
+            request.setValue("Bearer " + provider.bearer, forHTTPHeaderField: "Authorization")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (bytes, response) = try await customSession.bytes(for: request)
@@ -218,6 +229,16 @@ final class NativeRuntimeChatClient: @unchecked Sendable {
         guard (200...299).contains(response.statusCode) else { throw NativeChatFailure.providerHTTP(response.statusCode) }
         guard response.mimeType?.lowercased() == "application/json" else { throw NativeChatFailure.malformed }
         let data = try await Self.collect(bytes, limit: 524_288)
+        if messagesAPI {
+            struct Reply: Decodable {
+                struct Part: Decodable { let type: String; let text: String? }
+                let content: [Part]
+            }
+            guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { throw NativeChatFailure.malformed }
+            let text = reply.content.filter { $0.type == "text" }.compactMap(\.text).joined(separator: "\n")
+            guard Self.validReply(text) else { throw NativeChatFailure.malformed }
+            return text
+        }
         guard let reply = try? JSONDecoder().decode(PersonalReply.self, from: data),
               let text = reply.choices.first?.message.content, Self.validReply(text) else { throw NativeChatFailure.malformed }
         return text
