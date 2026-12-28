@@ -70,6 +70,8 @@ struct PersonalProviderSettings: View {
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Bearer key", text: keyInput)
                         .focused($editingKey)
+                        .submitLabel(.done)
+                        .onSubmit { editingKey = false }
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Text("Enter an HTTPS base URI, /chat/completions or /messages URL. Models load automatically using the key for this address only. Save stores it in Keychain.")
                 }
@@ -134,6 +136,13 @@ struct PersonalProviderSettings: View {
             .navigationTitle("Custom model provider")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clearLookup(); dismiss() } }
+                if editingKey {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { editingKey = false }
+                            .accessibilityHint("Dismiss the keyboard without saving the provider")
+                            .accessibilityIdentifier("personal-key-done")
+                    }
+                }
             }
         }
     }

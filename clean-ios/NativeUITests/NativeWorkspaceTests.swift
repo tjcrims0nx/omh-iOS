@@ -545,6 +545,15 @@ final class NativeWorkspaceTests: XCTestCase {
         try type(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
         let choices = app.buttons["personal-model-choices"]
         XCTAssertTrue(choices.waitForExistence(timeout: 15))
+        // In landscape, the iPad keyboard covers the sheet’s lower rows.
+        // Keep the key and detected results while dismissing just the keyboard.
+        let providerKeyboard = app.keyboards.firstMatch
+        if providerKeyboard.exists {
+            try press(app.buttons["personal-key-done"])
+            XCTAssertTrue(providerKeyboard.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(app.navigationBars["Custom model provider"].exists)
+            XCTAssertTrue(choices.exists, "Dismissing the keyboard must preserve the catalog")
+        }
         if !choices.isHittable { app.swipeUp() }
         try press(choices)
         let picker = app.navigationBars["Choose model"]
