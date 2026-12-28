@@ -796,31 +796,43 @@ struct NativeChatView: View {
         .accessibilityIdentifier("native-chat-attach")
     }
 
+    private func modelChoice(_ provider: NativeChatProvider) -> some View {
+        let name = provider.model.isEmpty ? "Runtime default (ID not reported)" : provider.model
+        return Button {
+            chooseProvider(provider.id)
+        } label: {
+            if selectedProvider?.id == provider.id {
+                Label(name, systemImage: "checkmark")
+            } else {
+                Text(verbatim: name)
+            }
+        }
+        .accessibilityIdentifier(provider.label)
+        .disabled(!provider.available || model.busy)
+    }
+
     private var providerMenu: some View {
-        Menu {
-            if !model.providers.isEmpty {
-                ForEach(model.providers, id: \.id) { provider in
-                    Section(provider.label) {
-                        Button {
-                            chooseProvider(provider.id)
-                        } label: {
-                            let name = provider.model.isEmpty ? "Runtime default (ID not reported)" : provider.model
-                            if selectedProvider?.id == provider.id {
-                                Label(name, systemImage: "checkmark")
-                            } else {
-                                Text(name)
-                            }
-                        }
-                        .accessibilityIdentifier(provider.label)
-                        .disabled(!provider.available || model.busy)
-                    }
-                }
-                Divider()
+        // Keep personal and usable runtime models within reach on compact screens.
+        let available = model.providers.filter { $0.available && $0.id != NativeChatProvider.personalID }
+        let unavailable = model.providers.filter { !$0.available }
+        return Menu {
+            if let personal = model.providers.first(where: { $0.id == NativeChatProvider.personalID && $0.available }) {
+                Section(personal.label) { modelChoice(personal) }
             }
             Button {
                 navigate(onProviderSettings)
             } label: {
                 Label("Configure model provider", systemImage: "slider.horizontal.3")
+            }
+            ForEach(available, id: \.id) { provider in
+                Section(provider.label) { modelChoice(provider) }
+            }
+            if !unavailable.isEmpty {
+                Menu("Unavailable providers") {
+                    ForEach(unavailable, id: \.id) { provider in
+                        Section(provider.label) { modelChoice(provider) }
+                    }
+                }
             }
         } label: {
             HStack(spacing: 5) {
@@ -835,6 +847,7 @@ struct NativeChatView: View {
             .foregroundStyle(NativeChatPalette.primary)
         }
         .disabled(model.busy || model.readingAttachments)
+        .menuOrder(.fixed)
         .accessibilityLabel("Model")
         .accessibilityValue(selectedProvider.map { $0.label + ", " + ($0.model.isEmpty ? "Runtime default" : $0.model) } ?? "None selected")
         .accessibilityIdentifier("native-chat-model")

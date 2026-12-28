@@ -564,6 +564,8 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(app.buttons["native-chat-model"])
         let exactModel = app.buttons["Custom API"]
         XCTAssertTrue(exactModel.label.contains("fixture/model"), "Menu rows must name the actual model")
+        XCTAssertTrue(exactModel.isHittable, "The saved personal model must be accessible without scrolling")
+        XCTAssertTrue(app.frame.contains(exactModel.frame), "The full model choice must fit onscreen")
         try press(exactModel)
         XCTAssertTrue((app.buttons["native-chat-model"].value as? String)?.contains("fixture/model") == true)
         try sendFixturePrompt("Verify the custom API", in: app, composer: composer,
