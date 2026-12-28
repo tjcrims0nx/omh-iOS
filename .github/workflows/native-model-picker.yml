@@ -7,6 +7,7 @@ on:
       - .github/workflows/native-model-picker.yml
 permissions:
   contents: read
+  actions: read
 env:
   PICKER_SOURCE_TREE: 2a72f77a7f798e363e029955d15fe160f90e9b14
 jobs:
@@ -17,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: [iPhone, iPad]
+        family: [iPhone]
     name: Native chat / ${{ matrix.family }}
     env:
       DEVICE_FAMILY: ${{ matrix.family }}
@@ -58,9 +59,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = a82afa856181aece1e753cead5b45d2f49d8499a
+          test "$(git rev-parse HEAD^)" = f95e4d4b7f253b59f02fdca555a9fd8c923ce9bf
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
+          test "$(git rev-parse HEAD^:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
           test "$(git -C bridge rev-parse HEAD)" = 95f87992ee80aa3db716625878950ebc96f84fa6
       - name: Verify native motion cancellation fixture
@@ -137,40 +139,60 @@ jobs:
           xcrun simctl shutdown "$IOS_SIM_ID" || true
           xcrun simctl delete "$IOS_SIM_ID"
 
-  archive-native:
-    needs: native-chat
-    if: >-
-      success() && needs.native-chat.result == 'success' &&
-      github.event_name == 'push' && github.event.repository.private == false &&
-      github.repository == 'tjcrims0nx/omh-iOS' &&
-      github.ref == 'refs/heads/build/picker-ios-20261228'
-    runs-on: macos-26
-    timeout-minutes: 20
-    name: Archive tested iPhone and iPad source without signing
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-      - name: Require the exact tree tested by both simulator jobs in this run
+      - name: Require successful iPad UI and screenshot checks on this same source tree
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          test "$DEVICE_FAMILY" = iPhone
           test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
+          test "$(git rev-parse HEAD^:clean-ios)" = "$PICKER_SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = f95e4d4b7f253b59f02fdca555a9fd8c923ce9bf
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161789579337" > "$RUNNER_TEMP/pad.json"
+          python3 - "$RUNNER_TEMP/pad.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1]) as f:
+              job=json.load(f)
+          assert job['run_id']==52313455925 and job['run_attempt']==1 and job['id']==161789579337
+          assert job['head_sha']=='f95e4d4b7f253b59f02fdca555a9fd8c923ce9bf'
+          assert job['name']=='Native chat / iPad' and job['status']=='completed'
+          assert job['conclusion']=='success'
+          passed={x['name'] for x in job['steps'] if x['conclusion']=='success'}
+          assert {'Verify exact source and pinned fixture dependencies',
+                  'Verify native motion cancellation fixture',
+                  'Exercise native app via real interactions',
+                  'Export named screenshots and individual chrome frames',
+                  'Require all requested screenshot evidence', 'Retain only the synthetic picker image'} <= passed
+          print('Confirmed successful iPad job on identical clean-ios tree')
+          PY
+      - name: Check out pristine app source for the universal archive
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: archive-source
+      - name: Record both simulator checks and the exact archive source
+        working-directory: archive-source
+        shell: bash
+        run: |
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           git diff --quiet --exit-code
           git diff --cached --quiet --exit-code
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/verified-ios-source.txt"
           echo "$PICKER_SOURCE_TREE" > "$RUNNER_TEMP/SOURCE-TREE.txt"
-          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/SIMULATOR-RUN.txt"
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/52313455925/job/161789579337" > "$RUNNER_TEMP/SIMULATOR-RUN.txt"
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$RUNNER_TEMP/SIMULATOR-RUN.txt"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/PACKAGING-WORKFLOW-COMMIT.txt"
       - name: Archive for physical iOS devices without signing
         shell: bash
         run: |
           set -euo pipefail
           command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          cd clean-ios
+          cd archive-source/clean-ios
           xcodegen generate
           xcodebuild -project OpenMind.xcodeproj -scheme OpenMindNative \
             -configuration Release -destination 'generic/platform=iOS' \
