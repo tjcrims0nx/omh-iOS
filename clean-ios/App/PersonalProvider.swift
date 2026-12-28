@@ -47,6 +47,8 @@ struct PersonalProviderSettings: View {
     @State private var key = ""
     @State private var issue: String?
     @State private var modelChoices: [String] = []
+    @FocusState private var editingKey: Bool
+    @State private var choosingModel = false
     @State private var pickedModel: String?
     @State private var lookupNotice: String?
     @State private var lookupEpoch = ModelLookupEpoch()
@@ -67,6 +69,7 @@ struct PersonalProviderSettings: View {
                     TextField("HTTPS chat completions URL", text: addressInput)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Bearer key", text: keyInput)
+                        .focused($editingKey)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Text("Enter an HTTPS base URI, /chat/completions or /messages URL. Models load automatically using the key for this address only. Save stores it in Keychain.")
                 }
@@ -84,13 +87,9 @@ struct PersonalProviderSettings: View {
                             .font(.footnote)
                     }
                     if !modelChoices.isEmpty {
-                        Menu("Choose model · " + (service?.label ?? "Custom API")) {
-                            ForEach(modelChoices, id: \.self) { id in
-                                Button { model = id; pickedModel = id } label: {
-                                    if model == id { Label(id, systemImage: "checkmark") }
-                                    else { Text(verbatim: id) }
-                                }
-                            }
+                        Button("Choose model · " + (service?.label ?? "Custom API")) {
+                            editingKey = false
+                            choosingModel = true
                         }
                         .accessibilityIdentifier("personal-model-choices")
                     }
@@ -112,7 +111,18 @@ struct PersonalProviderSettings: View {
             .onAppear {
                 if let service, !tokenForExactAddress(service.chat).isEmpty { discover(service) }
             }
-            .onDisappear { clearLookup() }
+            .onDisappear { if !choosingModel { clearLookup() } }
+            .sheet(isPresented: $choosingModel) {
+                PersonalModelPicker(provider: service?.label ?? "Custom API",
+                                    choices: modelChoices, selected: model) { id in
+                    guard modelChoices.contains(id) else { return }
+                    model = id
+                    pickedModel = id
+                    choosingModel = false
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
             .navigationTitle("Custom model provider")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clearLookup(); dismiss() } }
@@ -143,6 +153,7 @@ struct PersonalProviderSettings: View {
     }
 
     private func clearLookup() {
+        choosingModel = false
         lookupEpoch.invalidate()
         lookupTask?.cancel()
         lookupTask = nil
@@ -201,5 +212,51 @@ struct PersonalProviderSettings: View {
         key = ""
         changed()
         dismiss()
+    }
+}
+
+private struct PersonalModelPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    let provider: String
+    let choices: [String]
+    let selected: String
+    let choose: (String) -> Void
+
+    private var matches: [String] {
+        let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return filter.isEmpty ? choices : choices.filter { $0.localizedCaseInsensitiveContains(filter) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(provider) {
+                    if matches.isEmpty { Text("No matching models").foregroundStyle(.secondary) }
+                    ForEach(matches, id: \.self) { id in
+                        Button {
+                            choose(id)
+                        } label: {
+                            HStack {
+                                Text(verbatim: id).multilineTextAlignment(.leading)
+                                Spacer()
+                                if selected == id { Image(systemName: "checkmark").accessibilityHidden(true) }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(Text(verbatim: id))
+                        .accessibilityIdentifier("personal-model-option-" + id)
+                        .accessibilityAddTraits(selected == id ? .isSelected : [])
+                    }
+                }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter models")
+            .navigationTitle("Choose model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
     }
 }

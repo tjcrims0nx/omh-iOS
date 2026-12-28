@@ -547,7 +547,15 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(choices.waitForExistence(timeout: 15))
         if !choices.isHittable { app.swipeUp() }
         try press(choices)
-        try press(app.buttons["fixture/model"])
+        let picker = app.navigationBars["Choose model"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        let option = app.buttons["personal-model-option-fixture/model"]
+        XCTAssertTrue(option.waitForExistence(timeout: 10))
+        XCTAssertEqual(option.label, "fixture/model")
+        XCTAssertTrue(app.buttons["personal-model-option-fixture/other"].exists)
+        photo("15-provider-model-picker")
+        try press(option)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
         XCTAssertEqual(app.textFields["Model ID"].value as? String, "fixture/model")
         let save = app.buttons["Save provider"]
         if !save.isHittable { app.swipeUp() }
