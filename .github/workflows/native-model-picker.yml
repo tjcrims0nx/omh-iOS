@@ -12,7 +12,7 @@ env:
 jobs:
   native-chat:
     if: github.event.repository.private == false
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 100
     name: Native iPhone and iPad acceptance followed by unsigned archive
     env:
@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 74eee4d9c56b26e88a9a244aa20edf4799d55250
+          test "$(git rev-parse HEAD^)" = 034fb036247b4f89d904484c395130d2969f3908
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -63,6 +63,7 @@ jobs:
       - name: Select a fresh iPhone simulator
         run: echo "DEVICE_FAMILY=iPhone" >> "$GITHUB_ENV"
       - name: iPhone / Prepare dependencies and fresh simulator
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -138,6 +139,7 @@ jobs:
       - name: Select a fresh iPad simulator
         run: echo "DEVICE_FAMILY=iPad" >> "$GITHUB_ENV"
       - name: iPad / Prepare dependencies and fresh simulator
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
