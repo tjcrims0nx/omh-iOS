@@ -51,8 +51,15 @@ This checkpoint exposes chat, state and analysis through the authenticated compa
 
 ### Bring your own model provider
 
-In the native workspace, open provider settings. Choose a preset or **Custom endpoint**, enter an HTTPS API base or full operation URL, then enter its key. Use a URL ending in `/messages` for a custom Anthropic Messages service. A custom OpenAI-compatible server accepts the base or `/chat/completions` URL.
+After connecting to the runtime, open **Settings → Models**. Choose a preset or **Custom endpoint**, enter an HTTPS API base or full operation URL, then enter its key. Use a URL ending in `/messages` for a custom Anthropic Messages service. A custom OpenAI-compatible server accepts the base or `/chat/completions` URL.
 
-The app requests a catalog after you pause typing the key or reopen the form with a matching Keychain record. **Discover models** refreshes the list. Tap **Choose model**, select an ID and save, then choose **Custom API** in chat. If the service cannot list models, enter an ID directly. A listing cannot confirm access or billing.
+The app requests a catalog after you pause typing the key or reopen the form with a matching Keychain record. **Discover models** refreshes the list. Tap **Save provider**, then use the model button beside **+** under the chat draft. Search by ID or star a result to move it up. The five most recently chosen models also move up within their group. Only results in the current listing are ranked. If the service cannot list models, enter an ID directly. A listing cannot confirm access or billing.
 
-The app sends the key directly to the selected service. Catalog requests contain no chat text. Changing the address clears the draft key, model and results. Saving stores the connection in Keychain. Removing the provider deletes its record. Custom chat supports text and rejects redirects.
+The app sends the key directly to the selected service. Catalog requests contain no chat text. Changing the address clears the draft key, model and results. Saving stores the connection in Keychain. Use **Profiles → Add profile** to keep another account. Open a saved profile and tap **Save provider** to activate it. Removing the active profile leaves no other account selected. Custom chat supports text and rejects redirects.
+
+
+### Chat and bridge activity
+
+Use **Chat history → Keep current chat** for a text chat you want to resume. Search saved messages, tap a pin to keep a chat at the top, or swipe to remove a saved copy. Start with an empty chat to resume a conversation. History holds up to 12 chats for the active provider in memory. Switching providers or disconnecting clears this history. **Edit as draft** copies your earlier message into an empty composer and leaves the original in place.
+
+The MCP Bridge lists the last 30 connection and tool events while its sheet is open. The log retains timestamps, outcomes and approved tool names only. Tool arguments and results stay out of the log. Each read-only call requires a separate approval. The bridge saves a replacement token in Keychain only after initialization and tool discovery succeed.

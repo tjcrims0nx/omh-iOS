@@ -9,6 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {makeCompanion} from './https.mjs';
+import {attachRuntimeDiagnostics} from './native-runtime-diagnostics.mjs';
 import {makeVisualFixture} from './visual-fixture.mjs';
 import {startNativeMotionFixture} from './native-motion-fixture.mjs';
 import {makeBackdropRecorder} from './native-backdrop-recorder.mjs';
@@ -53,6 +54,9 @@ companion.removeListener('request', companionRequest);
 companion.on('request', (req, res) => {
  if (!visualFixture.handle(req, res)) companionRequest(req, res);
 });
+// Diagnostics are stdout-only and native synthetic fixture-only. The existing
+// observed.jsonl acceptance journal and HTTP/TLS handling are unchanged.
+if (nativeLane) attachRuntimeDiagnostics(companion);
 let stateRequestSequence = 0;
 companion.on('request', (req, res) => {
  if (req.url === '/api/state') {

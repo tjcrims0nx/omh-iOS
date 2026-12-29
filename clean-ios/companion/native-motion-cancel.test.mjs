@@ -271,3 +271,95 @@ test('arm waits for the actual first payload, not its pending journal append', a
   assert.match(String((await data)[0]),/ORBIT/);
   assert.deepEqual(await receipt('arm'),{status:204,reason:'ok'});
 });
+
+test('repeated waiting observations do not release bytes or renew a complete lease', async t=>{
+  const x=await setupComplete(t,{holdAccepted:true});
+  const {response}=x.connect();
+  await x.reachedAcceptance;
+  for(let i=0;i<3;i++) assert.deepEqual(await x.receipt('waiting'),{status:409,reason:'accepting'});
+  assert.equal(x.ticks.next(),90_000);
+  x.releaseAcceptance();
+  const res=await response;
+  let bytes=0;
+  res.on('data',chunk=>bytes+=chunk.length);
+  for(let i=0;i<3;i++) assert.deepEqual(await x.receipt('waiting'),{status:204,reason:'ok'});
+  x.ticks.elapseWithoutCallbacks(89_999);
+  assert.deepEqual(await x.receipt('waiting'),{status:204,reason:'ok'});
+  assert.equal(x.ticks.next(),90_000);
+  assert.equal(bytes,0);
+  assert.deepEqual(x.steps(),['accepted']);
+  x.ticks.elapseWithoutCallbacks(1);
+  assert.deepEqual(await x.receipt('waiting'),{status:409,reason:'expired'});
+  res.destroy();
+  await x.waitFor('expired');
+  assert.deepEqual(x.steps(),['accepted','expired']);
+});
+
+test('repeated cancelled observations never replace an actual armed and durably recorded close', async t=>{
+  const ticks=clock(), events=[];
+  let release, reached;
+  const pending=new Promise(r=>release=r), writing=new Promise(r=>reached=r);
+  const fixture=await startNativeMotionFixture(async event=>{
+    if(event.kind==='motion' && event.step==='cancelled') { reached(); await pending; }
+    events.push(event);
+  },ticks);
+  t.after(async()=>{release();await fixture.close()});
+  const req=request(fixture.url,{method:'POST',agent:false});
+  req.on('error',()=>{});
+  const response=once(req,'response');
+  req.end(JSON.stringify({model:'native-motion-fixture',messages:[{content:'Stop proof full'}],stream:true}));
+  const [res]=await response;
+  res.on('error',()=>{});
+  res.resume();
+  t.after(()=>res.destroy());
+  const receipt=op=>fixture.controlReceipt('full-stop',op);
+  assert.deepEqual(await receipt('first'),{status:204,reason:'ok'});
+  assert.deepEqual(await receipt('arm'),{status:204,reason:'ok'});
+  for(let i=0;i<3;i++) assert.deepEqual(await receipt('cancelled'),{status:409,reason:'pending'});
+  res.destroy();
+  await writing;
+  for(let i=0;i<3;i++) assert.deepEqual(await receipt('cancelled'),{status:409,reason:'pending'});
+  release();
+  for(let i=0;i<1000 && !events.some(e=>e.kind==='motion'&&e.step==='cancelled');i++)
+    await new Promise(r=>setImmediate(r));
+  // Allow the callback following journal completion to set the durable receipt.
+  await new Promise(r=>setImmediate(r));
+  for(let i=0;i<3;i++) assert.deepEqual(await receipt('cancelled'),{status:204,reason:'ok'});
+  assert.deepEqual(events.filter(e=>e.kind==='motion').map(e=>e.step),['accepted','first','armed','cancelled']);
+});
+
+test('a lost waiting observation response can be repeated without another stage transition', async t=>{
+  const ticks=clock(), events=[];
+  let release, reached;
+  const pending=new Promise(r=>release=r), writing=new Promise(r=>reached=r);
+  const fixture=await startNativeMotionFixture(async event=>{
+    if(event.kind==='native-motion-trace' && event.operation==='waiting' && event.status===204) {
+      reached();
+      await pending;
+    }
+    events.push(event);
+  },ticks);
+  t.after(async()=>{release();await fixture.close()});
+  const req=request(fixture.url,{method:'POST',agent:false});
+  req.on('error',()=>{});
+  const response=once(req,'response');
+  req.end(JSON.stringify({model:'native-motion-fixture',messages:[{content:'Motion proof full'}],stream:true}));
+  const [res]=await response;
+  res.on('error',()=>{});
+  let bytes=0;
+  res.on('data',chunk=>bytes+=chunk.length);
+  t.after(()=>res.destroy());
+  const receipt=()=>fixture.controlReceipt('full-complete','waiting');
+  const delayed=receipt();
+  await writing;
+  // The first response is still waiting for its trace append. The second
+  // observation may see the same real, already-persisted accepted stage.
+  ticks.advance(5_001);
+  assert.deepEqual(await receipt(),{status:204,reason:'ok'});
+  assert.equal(ticks.next(),90_000);
+  assert.equal(bytes,0);
+  assert.deepEqual(events.filter(e=>e.kind==='motion').map(e=>e.step),['accepted']);
+  release();
+  assert.deepEqual(await delayed,{status:204,reason:'ok'});
+  assert.equal(events.filter(e=>e.kind==='native-motion-trace'&&e.operation==='waiting'&&e.status===204).length,1);
+});

@@ -26,6 +26,7 @@ struct NativeChatView: View {
     @State private var importOpen = false
     @State private var importTypes: [UTType] = [.plainText]
     @State private var importProblem = false
+    @State private var historyOpen = false
     @State private var pickingModel = false
     @State private var picked: ComposerChoice?
     @State private var proposedChoice: ComposerChoice?
@@ -109,8 +110,11 @@ struct NativeChatView: View {
                 .background { NativeChatBackdrop().ignoresSafeArea() }
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $historyOpen) {
+            WorkspaceHistory(model: model)
+        }
         .sheet(isPresented: $pickingModel, onDismiss: finishModelChoice) {
-            ComposerChoices(providers: model.providers, selected: selectedProvider) { choice in
+            ComposerChoices(providers: model.providers, selected: selectedProvider, order: $model.order) { choice in
                 picked = choice
                 pickingModel = false
             }
@@ -242,6 +246,9 @@ struct NativeChatView: View {
                 sidebarRow("Chat", icon: "bubble.left.and.bubble.right", id: "native-chat-sidebar-chat", selected: true) {
                     if inDrawer { drawerOpen = false }
                 }
+                sidebarRow("Chat history", icon: "clock", id: "native-chat-history") {
+                    navigate { historyOpen = true }
+                }
                 Text("Settings")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(NativeChatPalette.muted)
@@ -310,10 +317,17 @@ struct NativeChatView: View {
         // A confirmationDialog becomes a popover on iPad and removes the Cancel
         // button. Both choices must be explicit, including for VoiceOver users.
         .alert("Start a new chat?", isPresented: $confirmingNewChat) {
+            if !model.messages.isEmpty && model.draft.isEmpty && model.attachments.isEmpty
+                && model.messages.allSatisfy({ $0.attachments.isEmpty }) {
+                Button("Keep in history and start new") {
+                    if model.shelf.keep(model.messages) { beginNewChat() }
+                    else { historyOpen = true }
+                }
+            }
             Button("Discard chat and draft", role: .destructive) { beginNewChat() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This clears the current conversation, unsent text, and attachments.")
+            Text("Discard clears the current chat, draft and attachments. Kept chats last until you change provider or disconnect.")
         }
     }
 
@@ -611,6 +625,19 @@ struct NativeChatView: View {
                     .foregroundStyle(NativeChatPalette.muted)
                     .accessibilityIdentifier("native-chat-reply-complete")
             }
+            if entry.role == .user && !entry.text.isEmpty {
+                Button {
+                    finishComposerEditing()
+                    if let text = ChatShelf.editable(entry, draft: model.draft) {
+                        model.composerDraft.replace(with: text)
+                        composerInput.synchronize(to: model.composerDraft)
+                        composerFocused = true
+                    }
+                } label: { Label("Edit as draft", systemImage: "pencil") }
+                .font(.footnote)
+                .disabled(model.busy || model.readingAttachments || !model.draft.isEmpty || !model.attachments.isEmpty)
+                .accessibilityHint("Copies text into an empty draft without sending or changing history.")
+            }
             if NativeReplyClipboard.canCopy(entry) {
                 copyReplyButton(entry)
             }
@@ -854,8 +881,9 @@ struct NativeChatView: View {
         case .settings: return
         case .personal(let account, let id): model.selectPersonal(account, modelID: id)
         case .runtime(let id):
-            guard model.providers.contains(where: { $0.id == id && $0.available }) else { return }
+            guard let provider = model.providers.first(where: { $0.id == id && $0.available }) else { return }
             model.providerID = id
+            model.order.selected(.init(provider: id, model: provider.model))
         }
         if let initialDraft { model.composerDraft.replace(with: initialDraft) }
     }
@@ -979,6 +1007,7 @@ private struct ComposerChoices: View {
     @Environment(\.dismiss) private var dismiss
     let providers: [NativeChatProvider]
     let selected: NativeChatProvider?
+    @Binding var order: ModelOrder
     let choose: (ComposerChoice) -> Void
     @State private var query = ""
     @State private var account = PersonalProvider.stored()
@@ -996,12 +1025,10 @@ private struct ComposerChoices: View {
                 if let account {
                     Section(ProviderModelListing.resolve(account.endpoint.absoluteString)?.label ?? "Custom API") {
                         if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                        ForEach(ids.filter(matches), id: \.self) { id in
-                            Button { choose(.personal(account, id)) } label: {
-                                row(id, checked: selected?.id == NativeChatProvider.personalID && selected?.model == id)
-                            }
-                            .accessibilityLabel(Text(verbatim: id))
-                            .accessibilityIdentifier("personal-model-option-" + id)
+                        ForEach(orderedIDs, id: \.self) { id in
+                            modelRow(.init(provider: NativeChatProvider.personalID, model: id), title: id,
+                                     checked: selected?.id == NativeChatProvider.personalID && selected?.model == id,
+                                     identifier: "personal-model-option-" + id) { choose(.personal(account, id)) }
                         }
                         if notice == nil && !ids.contains(where: matches) { Text("No matching models") }
                     }
@@ -1013,21 +1040,26 @@ private struct ComposerChoices: View {
                         }
                     }
                 }
-                Button("Model settings") { choose(.settings) }.accessibilityIdentifier("composer-model-settings")
-                ForEach(providers.filter { $0.id != NativeChatProvider.personalID && matches($0.label + " " + $0.model) }) { item in
+                ForEach(runtimeChoices) { item in
                     Section(item.label) {
-                        Button { choose(.runtime(item.id)) } label: {
-                            row(item.model.isEmpty ? "Runtime default" : item.model, checked: selected?.id == item.id)
-                        }
-                        .disabled(!item.available)
-                        .accessibilityIdentifier(item.label)
+                        modelRow(.init(provider: item.id, model: item.model),
+                                 title: item.model.isEmpty ? "Runtime default" : item.model,
+                                 checked: selected?.id == item.id, identifier: item.label) { choose(.runtime(item.id)) }
+                            .disabled(!item.available)
                     }
                 }
             }
             .navigationTitle("Choose model")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter models")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { choose(.settings) } label: { Image(systemName: "slider.horizontal.3") }
+                        .accessibilityLabel("Model settings")
+                        .accessibilityIdentifier("composer-model-settings")
+                }
+            }
             .task {
                 guard let account, let service = ProviderModelListing.resolve(account.endpoint.absoluteString) else { return }
                 do {
@@ -1043,6 +1075,38 @@ private struct ComposerChoices: View {
                 manual = !account.model.isEmpty && !ids.contains(account.model) && notice != nil
             }
         }
+    }
+
+    private var orderedIDs: [String] {
+        order.ordered(ids.filter(matches)) { .init(provider: NativeChatProvider.personalID, model: $0) }
+    }
+
+    private var runtimeChoices: [NativeChatProvider] {
+        let options = providers.filter { $0.id != NativeChatProvider.personalID && matches($0.label + " " + $0.model) }
+        return order.ordered(options) { .init(provider: $0.id, model: $0.model) }
+    }
+
+    private func modelRow(_ item: ModelOrder.Item, title: String, checked: Bool,
+                          identifier: String, select: @escaping () -> Void) -> some View {
+        let favorite = order.favorites.contains(item)
+        return HStack {
+            Button(action: select) {
+                HStack {
+                    Text(verbatim: title).multilineTextAlignment(.leading)
+                    Spacer()
+                    if order.recent.contains(item) { Image(systemName: "clock").foregroundStyle(.secondary) }
+                    if checked { Image(systemName: "checkmark") }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier(identifier)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityValue(checked ? "Selected" : (order.recent.contains(item) ? "Recent" : ""))
+            Button { order.toggle(item) } label: {
+                Image(systemName: favorite ? "star.fill" : "star").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel((favorite ? "Unfavorite " : "Favorite ") + title)
+        }
+        .buttonStyle(.borderless)
     }
 
     private func row(_ title: String, checked: Bool) -> some View {

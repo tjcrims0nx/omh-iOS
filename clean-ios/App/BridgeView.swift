@@ -5,6 +5,8 @@ import OSLog
 struct BridgeView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("bridgeAddress") private var storedEndpoint = ""
+    @State private var activity = BridgeActivity()
+    @State private var runningTool: String?
     @State private var endpoint = ""
     @State private var token = ""
     @State private var client: MCPClient?
@@ -19,13 +21,15 @@ struct BridgeView: View {
     @State private var result = ""
     private struct Call { let name: String; let json: String }
     private let callLog = Logger(subsystem: "app.jackfruit686.openmind-harness.clean", category: "BridgeCall")
-    private let allowed: Set<String> = ["omjb_status","omjb_list_runs","omjb_run_summary","omjb_pending_reviews","omjb_compare_runs"]
+    private let allowed = BridgeActivity.allowed
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Trusted HTTPS Bridge") {
-                    TextField("https://bridge.example/mcp", text: $endpoint)
+                    TextField("https://bridge.example/mcp", text: Binding(get: { endpoint }, set: { address in
+                        if address != endpoint { token = ""; endpoint = address }
+                    }))
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                         .disabled(work != nil || client != nil)
                     SecureField("Bridge access token", text: $token)
@@ -51,14 +55,30 @@ struct BridgeView: View {
                 }
                 if work != nil { Button("Cancel request", role: .destructive, action: cancel) }
                 if !result.isEmpty { Section("Result") { Text(result).textSelection(.enabled) } }
+                if !activity.entries.isEmpty { activityList }
             }.navigationTitle("MCP Bridge")
              .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
              .alert("Allow this read-only call?", isPresented: $showingApproval, presenting: approved) { call in
                  Button("Allow once") { run(call); approved = nil }
-                 Button("Deny", role: .cancel) { approved = nil; result = "Denied. No call sent." }
+                 Button("Deny", role: .cancel) { activity.record(.denied, tool: call.name); approved = nil; result = "Denied. No call sent." }
              } message: { call in Text(call.name + "\n" + call.json) }
              .onAppear { endpoint = storedEndpoint }
              .onDisappear(perform: disconnect)
+        }
+    }
+
+    private var activityList: some View {
+        Section("Activity this session") {
+            ForEach(activity.entries) { entry in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(entry.event.rawValue)
+                        if let name = entry.tool { Text(verbatim: name).font(.caption) }
+                    }
+                    Spacer()
+                    Text(entry.time, style: .time).font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -76,10 +96,9 @@ struct BridgeView: View {
             result = "Enter a valid HTTPS endpoint and bearer token."; return
         }
         let account = "bridge:" + url.absoluteString
-        guard Keys.save(supplied, account: account) else {
-            Task { await session.close() }; result = "Could not save token in Keychain."; return
-        }
-        token = ""; storedEndpoint = url.absoluteString
+        // A rejected replacement must never overwrite a working Keychain entry.
+        token = ""
+        result = ""
         transport = session
         let candidate = MCPClient(transport: session)
         let generation = UUID(); active = generation
@@ -89,13 +108,26 @@ struct BridgeView: View {
                 let listed = try await candidate.listTools()
                 try Task.checkCancellation()
                 guard active == generation else { return }
+                guard Keys.save(supplied, account: account) else {
+                    activity.record(.failed)
+                    transport = nil
+                    work = nil
+                    result = "Could not save token in Keychain."
+                    await session.close()
+                    return
+                }
+                storedEndpoint = url.absoluteString
                 tools = Array(Set(listed.compactMap { $0["name"] as? String }.filter { allowed.contains($0) })).sorted()
                 selected = tools.first ?? ""
+                activity.record(.connected)
                 client = candidate
                 result = tools.isEmpty ? "Connected. No allowlisted tools advertised." : "Connected. Approve each call before sending it."
             } catch {
                 guard active == generation else { return }
-                await session.close(); transport = nil
+                activity.record(.failed)
+                transport = nil
+                await session.close()
+                guard active == generation else { return }
                 result = "Bridge connection failed. Check the endpoint, certificate, and token."
             }
             if active == generation { work = nil }
@@ -106,15 +138,20 @@ struct BridgeView: View {
         guard work == nil, let client, allowed.contains(call.name), tools.contains(call.name),
               let args = object(call.json) else { return }
         let generation = UUID(); active = generation
+        runningTool = call.name
+        activity.record(.approved, tool: call.name)
         work = Task { @MainActor in
+            defer { if active == generation { runningTool = nil } }
             do {
                 let output = try await client.callTool(name: call.name, arguments: args)
                 try Task.checkCancellation()
                 guard active == generation else { return }
                 let bytes = try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
+                activity.record(output["isError"] as? Bool == true ? .failed : .completed, tool: call.name)
                 result = String(String(decoding: bytes, as: UTF8.self).prefix(48_000))
             } catch {
                 guard active == generation else { return }
+                activity.record(.failed, tool: call.name)
                 callLog.error("Approved read-only request failed: \(failureCode(error), privacy: .public)")
                 result = "Bridge call failed."
             }
@@ -149,8 +186,11 @@ struct BridgeView: View {
         result = "Request canceled. Reconnect to continue."
     }
     private func disconnect() {
+        if work != nil { activity.record(.cancelled, tool: runningTool) }
+        runningTool = nil
         active = UUID(); work?.cancel(); work = nil
         if let previous = transport { Task { await previous.close() } }; transport = nil
         client = nil; tools = []; showingApproval = false; approved = nil; token = ""
+        arguments = "{}"; result = ""
     }
 }

@@ -16,7 +16,13 @@ final class NativeWorkspaceTests: XCTestCase {
     private enum ActionFailure: Error { case notTappable, fixtureFailed, incorrectDraft, unexpectedRuntimeState, unstableLayout }
 
     private func press(_ el: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
-        guard el.waitForExistence(timeout: 15), el.isHittable || el.wait(for: \.isHittable, toEqual: true, timeout: 4) else {
+        // XCTest's isHittable is true only for an existing, tappable element.
+        // In the common ready case, a separate existence wait forces another
+        // accessibility snapshot without adding a check. Keep the original
+        // transition bounds for the not-yet-hittable case.
+        guard el.isHittable ||
+              (el.waitForExistence(timeout: 15) &&
+               (el.isHittable || el.wait(for: \.isHittable, toEqual: true, timeout: 4))) else {
             // Capture the visible screen and numerical geometry, not accessible
             // field contents (which could contain user-entered text).
             photo("Failure-at-" + String(line))
@@ -32,8 +38,9 @@ final class NativeWorkspaceTests: XCTestCase {
         el.tap()
     }
 
-    private func type(_ el: XCUIElement, _ value: String, clear: Bool = false) throws {
-        try press(el)
+    private func type(_ el: XCUIElement, _ value: String, clear: Bool = false,
+                      file: StaticString = #filePath, line: UInt = #line) throws {
+        try press(el, file: file, line: line)
         if clear, let existing = el.value as? String, !existing.isEmpty, existing != el.placeholderValue {
             el.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
         }
@@ -115,7 +122,8 @@ final class NativeWorkspaceTests: XCTestCase {
         config.timeoutIntervalForResource = 5
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let deadline = ProcessInfo.processInfo.systemUptime + 18
+        var timeoutPolicy = FixtureObservationRetryPolicy(path: path, startedAt: ProcessInfo.processInfo.systemUptime)
+        let deadline = timeoutPolicy.deadline
         let strictReceipt = path.hasPrefix("/__native/motion/") || path == "/__native/card/finish"
         let knownReasons: Set<String> = ["ok", "missing", "accepting", "closed", "expired",
                                           "pending", "unexpected-phase", "shutdown", "unarmed-close"]
@@ -145,6 +153,7 @@ final class NativeWorkspaceTests: XCTestCase {
                 state = "other or no runtime status visible"
             }
             XCTFail("Required authenticated fixture stage was not observed: " + detail
+                    + "; observation timeout retries=\(timeoutPolicy.timeoutRetries)"
                     + "; 409 reasons=[" + conflictSummary() + "]; " + state, file: file, line: line)
             return .fixtureFailed
         }
@@ -158,7 +167,13 @@ final class NativeWorkspaceTests: XCTestCase {
                 let (_, received) = try await session.data(for: request)
                 response = received
             } catch {
-                // A timed-out POST may already have taken effect. Do not replay it.
+                // A mutating POST may already have taken effect. Never replay it.
+                // Only the exact waiting/cancelled observation paths are safe to
+                // poll again after a timeout, within the original 18s deadline.
+                if timeoutPolicy.shouldRetryTimeout(error, at: ProcessInfo.processInfo.systemUptime) {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    continue
+                }
                 let category = (error as? URLError)?.code == .timedOut ? "timeout" : "transport failure"
                 throw fail(category)
             }
@@ -167,7 +182,7 @@ final class NativeWorkspaceTests: XCTestCase {
             let reason = knownReasons.contains(header) ? header : "unknown"
             if http.statusCode == 204 {
                 guard !strictReceipt || reason == "ok" else { throw fail("invalid success receipt") }
-                guard ProcessInfo.processInfo.systemUptime <= deadline else { throw fail("poll deadline after response") }
+                guard timeoutPolicy.hasTime(at: ProcessInfo.processInfo.systemUptime) else { throw fail("poll deadline after response") }
                 return
             }
             guard http.statusCode == 409 else { throw fail("HTTP \(http.statusCode)") }
@@ -320,7 +335,8 @@ final class NativeWorkspaceTests: XCTestCase {
     // within that sheet rather than swiping the app or reading a missing AX element.
     private func providerControl(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool,
                                  file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
-        if element.exists && element.isHittable { return element }
+        // A hittable control is already present; avoid a second AX query.
+        if element.isHittable { return element }
         // Form is a collection view on modern iOS, and a table or scroll view on
         // older presentations. Never swipe a row whose identifier was inherited.
         let forms = [app.collectionViews["personal-provider-form"].firstMatch,
@@ -336,7 +352,7 @@ final class NativeWorkspaceTests: XCTestCase {
         for returnToTop in [towardTop, !towardTop] {
             for _ in 0..<3 {
                 if returnToTop { form.swipeDown() } else { form.swipeUp() }
-                if element.exists && element.isHittable { return element }
+                if element.isHittable { return element }
             }
         }
         photo("Provider-control-at-" + String(line))
@@ -431,7 +447,9 @@ final class NativeWorkspaceTests: XCTestCase {
             }
             XCTAssertTrue(app.navigationBars["Models"].waitForExistence(timeout: 12))
             if account == "first" {
-                try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/picker/v1")
+                try pickerStage("first-provider-url") {
+                    try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/picker/v1")
+                }
                 XCTAssertFalse(app.staticTexts["personal-catalog-ready"].exists)
             } else {
                 XCTAssertEqual(try modelID(app), "first/model")
@@ -449,8 +467,17 @@ final class NativeWorkspaceTests: XCTestCase {
             let row = app.buttons["personal-model-option-" + id]
             XCTAssertTrue(row.waitForExistence(timeout: 15))
             XCTAssertEqual(row.label, id)
+            XCTAssertTrue(app.buttons["composer-model-settings"].isHittable)
+            let favorite = app.buttons["Favorite " + id]
+            XCTAssertTrue(favorite.waitForExistence(timeout: 8))
+            if account == "first" {
+                try press(favorite)
+                XCTAssertTrue(app.buttons["Unfavorite " + id].waitForExistence(timeout: 8))
+                XCTAssertTrue(picker.exists, "Favoriting must not select or send")
+            }
             let other = account == "first" ? "second" : "first"
             XCTAssertFalse(app.buttons["personal-model-option-" + other + "/model"].exists)
+            XCTAssertFalse(app.buttons["Unfavorite " + other + "/model"].exists)
             try press(row)
             XCTAssertTrue(picker.waitForNonExistence(timeout: 12))
             XCTAssertTrue((choose.value as? String)?.contains(id) == true)
