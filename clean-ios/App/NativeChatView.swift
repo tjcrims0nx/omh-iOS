@@ -242,13 +242,13 @@ struct NativeChatView: View {
                 sidebarRow("Chat", icon: "bubble.left.and.bubble.right", id: "native-chat-sidebar-chat", selected: true) {
                     if inDrawer { drawerOpen = false }
                 }
-                Text("Workspace")
+                Text("Settings")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(NativeChatPalette.muted)
                     .padding(.top, 16)
                     .accessibilityAddTraits(.isHeader)
                 sidebarRow("Connection", icon: "network", id: "native-chat-connection") { navigate(onSettings) }
-                sidebarRow("Model provider", icon: "slider.horizontal.3", id: "native-chat-provider-settings") {
+                sidebarRow("Models", icon: "slider.horizontal.3", id: "native-chat-provider-settings") {
                     navigate(onProviderSettings)
                 }
                 sidebarRow("MCP Bridge", icon: "point.3.connected.trianglepath.dotted", id: "native-chat-bridge") {
@@ -984,6 +984,7 @@ private struct ComposerChoices: View {
     @State private var account = PersonalProvider.stored()
     @State private var ids: [String] = []
     @State private var notice: String? = "Loading models…"
+    @State private var manual = false
 
     private func matches(_ title: String) -> Bool {
         query.isEmpty || title.localizedCaseInsensitiveContains(query)
@@ -1005,7 +1006,14 @@ private struct ComposerChoices: View {
                         if notice == nil && !ids.contains(where: matches) { Text("No matching models") }
                     }
                 }
-                Button("Configure model provider") { choose(.settings) }
+                if manual, let account, matches(account.model) {
+                    Section("Saved ID · not verified by provider") {
+                        Button { choose(.personal(account, account.model)) } label: {
+                            row(account.model, checked: selected?.id == NativeChatProvider.personalID && selected?.model == account.model)
+                        }
+                    }
+                }
+                Button("Model settings") { choose(.settings) }.accessibilityIdentifier("composer-model-settings")
                 ForEach(providers.filter { $0.id != NativeChatProvider.personalID && matches($0.label + " " + $0.model) }) { item in
                     Section(item.label) {
                         Button { choose(.runtime(item.id)) } label: {
@@ -1031,10 +1039,8 @@ private struct ComposerChoices: View {
                     guard !Task.isCancelled, account == PersonalProvider.stored() else { return }
                     notice = "Could not load models. Check this provider’s key and address."
                 }
-                if !account.model.isEmpty && !ids.contains(account.model) {
-                    notice = (notice ?? "") + " Saved ID is unverified."
-                    ids.append(account.model)
-                }
+                // Saved manual IDs stay separate from provider-reported results.
+                manual = !account.model.isEmpty && !ids.contains(account.model) && notice != nil
             }
         }
     }

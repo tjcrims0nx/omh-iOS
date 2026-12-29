@@ -129,8 +129,7 @@ private struct Workspace: View {
                                     .foregroundStyle(startupMuted)
                                     .accessibilityLabel("Native standalone preview")
                             }
-                            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                                Button("Model") { sheet = .provider }.accessibilityLabel("Custom model provider")
+                            ToolbarItem(placement: .navigationBarTrailing) {
                                 Button("Bridge") { sheet = .bridge }
                             }
                         }

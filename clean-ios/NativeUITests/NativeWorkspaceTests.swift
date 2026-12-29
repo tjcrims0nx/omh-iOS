@@ -79,7 +79,11 @@ final class NativeWorkspaceTests: XCTestCase {
 
     private func navigate(_ app: XCUIApplication, _ id: String) throws {
         let target = app.buttons[id]
-        if !target.isHittable { try press(app.buttons["native-chat-navigation"]) }
+        if !target.isHittable && !target.wait(for: \.isHittable, toEqual: true, timeout: 2) {
+            let menu = app.buttons["native-chat-navigation"]
+            try press(menu)
+            XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 12))
+        }
         try press(target)
     }
 
@@ -324,14 +328,23 @@ final class NativeWorkspaceTests: XCTestCase {
         let save = app.buttons["Save provider"]
         if !save.isHittable { app.swipeUp() }
         try press(save)
-        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.navigationBars["Models"].waitForNonExistence(timeout: 12))
     }
 
     func testAccountPickerFromStandaloneLaunch() throws {
+        executionTimeAllowance = 18 * 60
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Bridge"].isHittable)
+        XCTAssertFalse(app.buttons["Custom model provider"].exists)
+        XCTAssertFalse(app.buttons["Model"].exists)
+        XCTAssertFalse(app.buttons["Models"].exists)
+        XCTAssertFalse(app.buttons["native-chat-model"].exists)
+        XCTAssertFalse(app.navigationBars["Choose model"].exists)
+        photo("Composer-startup")
         try press(app.buttons["Connect runtime"])
         try type(app.textFields["https://runtime.example"], "https://[::1]:4443")
         try type(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
@@ -341,8 +354,13 @@ final class NativeWorkspaceTests: XCTestCase {
         let composer = app.textViews["native-chat-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 35))
         for account in ["first", "second"] {
-            try press(choose)
-            try press(app.buttons["Configure model provider"])
+            if account == "first" {
+                try navigate(app, "native-chat-provider-settings")
+            } else {
+                try press(choose)
+                try press(app.buttons["composer-model-settings"])
+            }
+            XCTAssertTrue(app.navigationBars["Models"].waitForExistence(timeout: 12))
             if account == "first" {
                 try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/picker/v1")
                 XCTAssertFalse(app.staticTexts["personal-catalog-ready"].exists)
@@ -370,7 +388,7 @@ final class NativeWorkspaceTests: XCTestCase {
         }
         try navigate(app, "native-chat-provider-settings")
         try press(app.buttons["Remove provider"])
-        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.navigationBars["Models"].waitForNonExistence(timeout: 12))
         try navigate(app, "native-chat-connection")
         try press(app.buttons["Disconnect"])
         XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 20))
@@ -617,7 +635,7 @@ final class NativeWorkspaceTests: XCTestCase {
         photo("09-native-openui-table")
         try discardChat(app)
         try navigate(app, "native-chat-provider-settings")
-        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Models"].waitForExistence(timeout: 8))
         try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
         XCTAssertFalse(app.buttons["personal-model-choices"].exists, "No results before a key is supplied")
         try type(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
@@ -693,14 +711,16 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(replacement)
         XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
         XCTAssertTrue((app.buttons["native-chat-model"].value as? String)?.contains("second/only") == true)
-        try navigate(app, "native-chat-provider-settings")
+        try press(app.buttons["native-chat-model"])
+        try press(app.buttons["composer-model-settings"])
+        XCTAssertTrue(app.navigationBars["Models"].waitForExistence(timeout: 12))
         XCTAssertEqual(app.textFields["Model ID"].value as? String, "second/only")
         try press(remove)
-        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Models"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])
         XCTAssertFalse(replacement.exists)
         XCTAssertFalse(option.exists)
-        try press(app.buttons["Configure model provider"])
+        try press(app.buttons["composer-model-settings"])
         XCTAssertFalse(app.buttons["Remove provider"].exists)
         try press(app.buttons["Cancel"])
 

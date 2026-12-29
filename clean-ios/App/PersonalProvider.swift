@@ -73,7 +73,7 @@ struct PersonalProviderSettings: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Text("Enter an HTTPS base URI, /chat/completions or /messages URL. Models load automatically using the key for this address only. Save stores it in Keychain.")
                 }
-                Section("Model") {
+                Section("Model discovery") {
                     if let service {
                         Text("Models are listed by \(URL(string: service.list)?.host ?? "the provider"). Listing a model does not guarantee access.")
                             .font(.footnote)
@@ -89,6 +89,9 @@ struct PersonalProviderSettings: View {
                     if !modelChoices.isEmpty {
                         Text("Found \(modelChoices.count) models. Save, then choose one beside + in chat.")
                             .accessibilityIdentifier("personal-catalog-ready")
+                        DisclosureGroup("Detected models") {
+                            ForEach(modelChoices, id: \.self) { id in Text(verbatim: id).font(.footnote) }
+                        }
                     }
                     Text("Optional model ID for providers without a catalog").font(.footnote)
                     TextField("Model ID", text: $model.id)
@@ -118,7 +121,7 @@ struct PersonalProviderSettings: View {
                 if let service, !tokenForExactAddress(service.chat).isEmpty { discover(service) }
             }
             .onDisappear { clearLookup() }
-            .navigationTitle("Custom model provider")
+            .navigationTitle("Models")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clearLookup(); dismiss() } }
                 if editingKey {
