@@ -6,13 +6,16 @@ import Foundation
 struct FixtureObservationRetryPolicy {
     static let deadlineSeconds: TimeInterval = 18
     static let maximumTimeoutRetries = 2
-    private static let observationPaths: Set<String> = Set(["full", "reduced"].flatMap { mode in
-        [
-            "/__native/motion/" + mode + "-complete/waiting",
-            "/__native/motion/" + mode + "-stop/waiting",
-            "/__native/motion/" + mode + "-stop/cancelled",
-        ]
-    })
+    // Keep the exact read-only routes explicit. Swift 6.4.3 can exhaust
+    // its type-checking budget inferring a Set from nested flatMap and +.
+    private static let observationPaths: Set<String> = [
+        "/__native/motion/full-complete/waiting",
+        "/__native/motion/full-stop/waiting",
+        "/__native/motion/full-stop/cancelled",
+        "/__native/motion/reduced-complete/waiting",
+        "/__native/motion/reduced-stop/waiting",
+        "/__native/motion/reduced-stop/cancelled",
+    ]
 
     let path: String
     let deadline: TimeInterval

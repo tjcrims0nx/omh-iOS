@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  PICKER_SOURCE_TREE: b9432580c3bf3c7202ae12f4163709edf67c7cba
+  PICKER_SOURCE_TREE: 8bfc6a1b95c23d7ad356c9b5d8c863d75d34d708
 jobs:
   provider-catalog:
     if: github.event.repository.private == false
@@ -27,7 +27,7 @@ jobs:
           test "$GITHUB_REPOSITORY" = tjcrims0nx/omh-iOS
           test "$GITHUB_REF" = refs/heads/build/picker-ios-20261228
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 7ab669b384fa04101dafa0c40b78f0397403fe81
+          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           swift --version
           pkg=$(mktemp -d)
@@ -53,6 +53,7 @@ jobs:
             -o "$RUNNER_TEMP/native-fixture-observation-policy-tests"
           "$RUNNER_TEMP/native-fixture-observation-policy-tests"
   native-iphone:
+    needs: provider-catalog
     if: github.event.repository.private == false
     # Controlled Apple Silicon experiment on the same Xcode/runtime, not a relaxed test gate.
     runs-on: macos-26
@@ -100,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 7ab669b384fa04101dafa0c40b78f0397403fe81
+          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -280,6 +281,7 @@ jobs:
           echo "IOS_SIM_ID=" >> "$GITHUB_ENV"
 
   native-ipad:
+    needs: provider-catalog
     if: github.event.repository.private == false
     # Controlled Apple Silicon experiment on the same Xcode/runtime, not a relaxed test gate.
     runs-on: macos-26
@@ -327,7 +329,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 7ab669b384fa04101dafa0c40b78f0397403fe81
+          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -539,7 +541,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 7ab669b384fa04101dafa0c40b78f0397403fe81
+          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           git diff --quiet --exit-code
           git diff --cached --quiet --exit-code
