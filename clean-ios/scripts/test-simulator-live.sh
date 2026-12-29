@@ -90,20 +90,91 @@ PY
   read -r type runtime <<< "$device_pair"
   picker_sim=$(xcrun simctl create "OMH isolated picker" "$type" "$runtime")
   [[ "$picker_sim" =~ ^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$ && "$picker_sim" != "$sim" ]]
-  xcrun simctl boot "$picker_sim"
-  # Compile once while the new simulator boots; both phases use these same products.
-  xcodebuild "${build[@]}" -destination "platform=iOS Simulator,id=$sim" build-for-testing
-  xcrun simctl bootstatus "$picker_sim" -b
-  xcrun simctl keychain "$picker_sim" add-root-cert "$dir/ca.crt"
+  # One simulator at a time: a second booted iPad can contend with XCTest's
+  # accessibility service even though only one device is under test. Never
+  # stop unrelated simulators or erase either of our disposable identities.
+  # Check the actual states, allowing a short bounded shutdown transition.
+  require_native_sim_state() {
+    python3 - "$sim" "$picker_sim" "$1" <<'PY'
+import json, subprocess, sys, time
+workspace, picker, expected = sys.argv[1:]
+wanted = {
+    "workspace": {workspace: "Booted", picker: "Shutdown"},
+    "picker": {workspace: "Shutdown", picker: "Booted"},
+    "none": {workspace: "Shutdown", picker: "Shutdown"}
+}[expected]
+def match_snapshot(inventory, wanted):
+    devices = [d for ds in inventory["devices"].values() for d in ds]
+    states = {d["udid"]: d["state"] for d in devices}
+    if len(states) != len(devices) or not wanted.keys() <= states.keys():
+        raise ValueError("Expected disposable simulator identity is missing or ambiguous")
+    if any(state in {"Booted", "Booting", "Shutting Down"}
+           for udid, state in states.items() if udid not in wanted):
+        raise ValueError("Unexpected active simulator; refusing concurrent native tests")
+    return all(states[udid] == state for udid, state in wanted.items())
+
+deadline = time.monotonic() + 45
+while True:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        sys.exit("Disposable simulator state did not settle: " + expected)
+    raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "-j"], timeout=min(8, remaining))
+    try:
+        matched = match_snapshot(json.loads(raw), wanted)
+    except ValueError as error:
+        sys.exit(str(error))
+    if matched:
+        print(f"Verified exclusive simulator state: {expected}")
+        break
+    time.sleep(min(1, max(0, deadline - time.monotonic())))
+PY
+  }
+  native_stage() {
+    local name=$1 start=$SECONDS rc=0
+    shift
+    printf 'Native stage PRE %s\n' "$name"
+    "$@" || rc=$?
+    printf 'Native stage POST %s duration=%ss status=%s\n' "$name" "$((SECONDS - start))" "$rc"
+    return "$rc"
+  }
+
+  native_stage workspace-exclusive-before-build require_native_sim_state workspace
+  # Compile once using the original device, before booting the picker.
+  native_stage build-for-testing xcodebuild "${build[@]}" -destination "platform=iOS Simulator,id=$sim" build-for-testing
+  native_stage workspace-shutdown xcrun simctl shutdown "$sim"
+  native_stage both-shutdown-before-picker require_native_sim_state none
+  native_stage picker-boot xcrun simctl boot "$picker_sim"
+  native_stage picker-bootstatus xcrun simctl bootstatus "$picker_sim" -b
+  native_stage picker-exclusive-before-test require_native_sim_state picker
+  native_stage picker-trust-fixture xcrun simctl keychain "$picker_sim" add-root-cert "$dir/ca.crt"
   picker_rc=0
-  xcodebuild "${build[@]}" "${testing[@]}" -destination "platform=iOS Simulator,id=$picker_sim" \
+  native_stage picker-tests xcodebuild "${build[@]}" "${testing[@]}" -destination "platform=iOS Simulator,id=$picker_sim" \
     "-only-testing:$picker_case" -resultBundlePath "$dir/picker.xcresult" test-without-building || picker_rc=$?
+  picker_state_rc=0
+  native_stage picker-exclusive-after-test require_native_sim_state picker || picker_state_rc=$?
   stop_rc=0
-  xcrun simctl shutdown "$picker_sim" || stop_rc=$?
-  # Everything except the one case executed above, including future new tests.
+  native_stage picker-shutdown xcrun simctl shutdown "$picker_sim" || stop_rc=$?
+  if (( stop_rc == 0 )); then
+    native_stage both-shutdown-before-workspace require_native_sim_state none || stop_rc=$?
+  fi
+  # The original simulator retains its TLS fixture trust across shutdown.
+  # A boot/ownership failure cannot run a second suite, but we retain whatever
+  # result exists for diagnosis. Neither a failed nor skipped suite may pass.
   workspace_rc=0
-  xcodebuild "${build[@]}" "${testing[@]}" -destination "platform=iOS Simulator,id=$sim" \
-    "-skip-testing:$picker_case" -resultBundlePath "$dir/workspace.xcresult" test-without-building || workspace_rc=$?
+  if (( stop_rc != 0 )); then
+    workspace_rc=$stop_rc
+  elif native_stage workspace-boot xcrun simctl boot "$sim" &&
+       native_stage workspace-bootstatus xcrun simctl bootstatus "$sim" -b &&
+       native_stage workspace-exclusive-before-test require_native_sim_state workspace; then
+    # Everything except the one case executed above, including future new tests.
+    native_stage workspace-tests xcodebuild "${build[@]}" "${testing[@]}" -destination "platform=iOS Simulator,id=$sim" \
+      "-skip-testing:$picker_case" -resultBundlePath "$dir/workspace.xcresult" test-without-building || workspace_rc=$?
+    workspace_state_rc=0
+    native_stage workspace-exclusive-after-test require_native_sim_state workspace || workspace_state_rc=$?
+    if (( workspace_rc == 0 )); then workspace_rc=$workspace_state_rc; fi
+  else
+    workspace_rc=$?
+  fi
   if [[ ! -d "$dir/picker.xcresult" || ! -d "$dir/workspace.xcresult" ]]; then
     echo "Incomplete results; preserving whichever diagnostic bundle exists" >&2
     for part in picker workspace; do
@@ -112,8 +183,8 @@ PY
     exit 1
   fi
   xcrun xcresulttool merge "$dir/picker.xcresult" "$dir/workspace.xcresult" --output-path "$result"
-  printf 'Isolated native suites: picker=%s workspace=%s\n' "$picker_rc" "$workspace_rc"
-  (( picker_rc == 0 && workspace_rc == 0 && stop_rc == 0 ))
+  printf 'Isolated native suites: picker=%s workspace=%s picker-state=%s shutdown=%s\n' "$picker_rc" "$workspace_rc" "$picker_state_rc" "$stop_rc"
+  (( picker_rc == 0 && workspace_rc == 0 && picker_state_rc == 0 && stop_rc == 0 ))
   xcrun xcresulttool get test-results tests --path "$OMH_SIM_RESULT_PATH" > "$dir/native-xc-tests.json"
   python3 scripts/native-test-plan.py "$dir/native-xc-tests.json"
   python3 scripts/native-evidence.py "$dir"

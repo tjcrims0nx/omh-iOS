@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class NativeChatModel: ObservableObject {
-    @Published var draft = ""
+    @Published var composerDraft = NativeComposerDraft()
+    var draft: String { composerDraft.text }
     @Published var providerID = "" {
         didSet {
             guard providerID != oldValue else { return }
@@ -15,7 +16,7 @@ final class NativeChatModel: ObservableObject {
             cancelImport()
             messages = []
             attachments = []
-            draft = ""
+            composerDraft.replace(with: "")
         }
     }
     @Published private(set) var messages: [NativeChatMessage] = []
@@ -154,7 +155,7 @@ final class NativeChatModel: ObservableObject {
         providers = []
         messages = []
         attachments = []
-        draft = ""
+        composerDraft.replace(with: "")
         status = "Disconnected."
     }
 
@@ -192,7 +193,7 @@ final class NativeChatModel: ObservableObject {
         if messages.count > 64 { messages.removeFirst(messages.count - 64) }
         trimAttachmentHistory()
         attachments = []
-        draft = ""
+        composerDraft.replace(with: "")
         busy = true
         waiting = true
         status = nil
@@ -269,7 +270,7 @@ final class NativeChatModel: ObservableObject {
     func newChat() {
         cancelReply()
         cancelImport()
-        draft = ""
+        composerDraft.replace(with: "")
         messages = []
         attachments = []
         status = nil

@@ -328,7 +328,7 @@ struct NativeChatView: View {
         copiedReplyID = nil
         clearSettling()
         model.newChat()
-        composerInput.synchronize(to: model.draft)
+        composerInput.synchronize(to: model.composerDraft)
     }
 
     private func transcript(in workspace: GeometryProxy) -> some View {
@@ -505,7 +505,7 @@ struct NativeChatView: View {
             Button {
                 // Insert into the real draft without changing keyboard focus.
                 // The user can tap the editor to type or send the draft as is.
-                model.draft = suggestion.title
+                model.composerDraft.replace(with: suggestion.title)
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(suggestion.title)
@@ -736,7 +736,7 @@ struct NativeChatView: View {
                 .accessibilityHidden(true)
         }
         .overlay {
-                NativeComposerEditor(draft: $model.draft, focused: $composerFocused, input: composerInput)
+                NativeComposerEditor(draft: $model.composerDraft, focused: $composerFocused, input: composerInput)
                     .overlay(alignment: .topLeading) {
                         if model.draft.isEmpty {
                             Text("Message OpenMind Harness…")
@@ -857,12 +857,12 @@ struct NativeChatView: View {
             guard model.providers.contains(where: { $0.id == id && $0.available }) else { return }
             model.providerID = id
         }
-        if let initialDraft { model.draft = initialDraft }
+        if let initialDraft { model.composerDraft.replace(with: initialDraft) }
     }
 
     private func finishComposerEditing() {
-        let committed = composerInput.finishEditing(fallback: model.draft)
-        if model.draft != committed { model.draft = committed }
+        let committed = composerInput.finishEditing(fallback: model.composerDraft)
+        if !model.draft.utf8.elementsEqual(committed.utf8) { model.composerDraft.text = committed }
         composerFocused = false
     }
 
@@ -892,7 +892,7 @@ struct NativeChatView: View {
                 model.send()
                 // A successful send consumes the exact draft immediately;
                 // don't let stale UIKit content survive the user's action.
-                composerInput.synchronize(to: model.draft)
+                composerInput.synchronize(to: model.composerDraft)
             }
         } label: {
             Image(systemName: model.busy ? "stop.fill" : "arrow.up")

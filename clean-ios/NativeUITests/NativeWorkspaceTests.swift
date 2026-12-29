@@ -374,11 +374,25 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Models"].waitForNonExistence(timeout: 12))
     }
 
+    // Stage labels contain no field values. If XCTest hangs in a native
+    // action, the last PRE without a POST identifies that action by name.
+    private func pickerStage(_ name: String, _ operation: () throws -> Void) rethrows {
+        let started = ProcessInfo.processInfo.systemUptime
+        print("Native picker PRE \(name)")
+        var completed = false
+        defer {
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            print("Native picker POST \(name) elapsed=\(elapsed) completed=\(completed)")
+        }
+        try operation()
+        completed = true
+    }
+
     func testAccountPickerFromStandaloneLaunch() throws {
         executionTimeAllowance = 18 * 60
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
-        app.launch()
+        pickerStage("launch") { app.launch() }
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.buttons["Bridge"].isHittable)
@@ -388,7 +402,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.buttons["native-chat-model"].exists)
         XCTAssertFalse(app.navigationBars["Choose model"].exists)
         photo("Composer-startup")
-        try press(app.buttons["Connect runtime"])
+        try pickerStage("open-runtime-sheet") { try press(app.buttons["Connect runtime"]) }
         let runtimeSheet = app.navigationBars["Runtime connection"]
         XCTAssertTrue(runtimeSheet.waitForExistence(timeout: 12))
         XCTAssertTrue(app.textFields["https://runtime.example"].exists)
@@ -397,9 +411,13 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.buttons["Models"].exists)
         XCTAssertFalse(app.buttons["native-chat-model"].exists)
         XCTAssertFalse(app.navigationBars["Choose model"].exists)
-        try type(app.textFields["https://runtime.example"], "https://[::1]:4443")
-        try type(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
-        try submit(app, exactAddress: "https://[::1]:4443")
+        try pickerStage("runtime-url") {
+            try type(app.textFields["https://runtime.example"], "https://[::1]:4443")
+        }
+        try pickerStage("runtime-token") {
+            try type(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
+        }
+        try pickerStage("runtime-submit") { try submit(app, exactAddress: "https://[::1]:4443") }
         let choose = app.buttons["native-chat-model"]
         let picker = app.navigationBars["Choose model"]
         let composer = app.textViews["native-chat-composer"]
@@ -418,8 +436,10 @@ final class NativeWorkspaceTests: XCTestCase {
             } else {
                 XCTAssertEqual(try modelID(app), "first/model")
             }
-            try type(try providerControl(app.secureTextFields["Bearer key"], in: app, towardTop: true), account + "-fixture")
-            try saveAccount(app, requireClearedModel: true)
+            try pickerStage(account + "-provider-key") {
+                try type(try providerControl(app.secureTextFields["Bearer key"], in: app, towardTop: true), account + "-fixture")
+            }
+            try pickerStage(account + "-provider-save") { try saveAccount(app, requireClearedModel: true) }
             XCTAssertTrue(choose.waitForExistence(timeout: 15))
             XCTAssertGreaterThanOrEqual(choose.frame.midY, composer.frame.maxY)
             XCTAssertGreaterThan(choose.frame.midX, app.buttons["native-chat-attach"].frame.midX)
@@ -540,7 +560,12 @@ final class NativeWorkspaceTests: XCTestCase {
                                                  object: composer)
         guard await XCTWaiter.fulfillment(of: [appended], timeout: 8) == .completed else {
             photo("Composer-append-failed")
-            XCTFail("Appending to the suggestion must preserve the exact original and typed text")
+            // Only classify this fixed synthetic fixture. Never log composer contents.
+            let actual = composer.value as? String ?? ""
+            let mismatch = zip(actual.utf16, expectedDraft.utf16).prefix { $0.0 == $0.1 }.count
+            let kind = actual == "Plan a project" ? "unchanged"
+                : actual.utf16.count == expectedDraft.utf16.count ? "same-length mismatch" : "length mismatch"
+            XCTFail("Appending to the suggestion must preserve the exact original and typed text (\(kind); actual UTF-16 length \(actual.utf16.count); shared prefix \(mismatch))")
             throw ActionFailure.incorrectDraft
         }
         let typed = try XCTUnwrap(composer.value as? String)
