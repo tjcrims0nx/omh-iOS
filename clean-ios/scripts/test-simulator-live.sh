@@ -11,9 +11,15 @@ if command -v brew >/dev/null && [[ -x "$(brew --prefix openssl@3)/bin/openssl" 
 fi
 dir="$(mktemp -d)"
 server_pid=
+picker_sim=
 cleanup() {
   local status=$?
   trap - EXIT
+  # Only ever delete the disposable simulator created by this invocation.
+  if [[ ${picker_sim:-} =~ ^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$ && "$picker_sim" != "$sim" ]]; then
+    xcrun simctl shutdown "$picker_sim" >/dev/null 2>&1 || true
+    xcrun simctl delete "$picker_sim" || { (( status != 0 )) || status=1; }
+  fi
   if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
   if [[ ( -n "${OMH_IPAD_SHARD:-}" || "${OMH_NATIVE_UI_LANE:-0}" == 1 ) && -n "${OMH_SIM_EVIDENCE_PATH:-}" ]]; then
     # Preserve only synthetic evidence. Never upload keys or the runtime state.
@@ -61,11 +67,53 @@ if [[ "${OMH_NATIVE_UI_LANE:-0}" == 1 ]]; then
   [[ -z "${OMH_IPAD_SHARD:-}" ]] || { echo "Native and WebKit suites cannot be mixed" >&2; exit 2; }
   [[ $(git -C "$harness" rev-parse HEAD) == 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9 ]]
   xcodegen generate
-  xcodebuild -project OpenMind.xcodeproj -scheme OpenMindNative \
-    -destination "platform=iOS Simulator,id=$sim" -parallel-testing-enabled NO \
-    -test-timeouts-enabled YES -maximum-test-execution-time-allowance 1080 \
-    -resultBundlePath "${OMH_SIM_RESULT_PATH:?Supply a NEW xcresult path to retain screenshots}" test \
-    CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=-
+  result=${OMH_SIM_RESULT_PATH:?Supply a NEW xcresult path to retain screenshots}
+  [[ ! -e "$result" ]] || { echo "Refusing an existing result bundle" >&2; exit 2; }
+  picker_case=NativeChatUITests/NativeWorkspaceTests/testAccountPickerFromStandaloneLaunch
+  build=(-project OpenMind.xcodeproj -scheme OpenMindNative
+         CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=-)
+  testing=(-parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 1080)
+
+  # A failed picker journey may legitimately leave its own authenticated session
+  # behind. Never make a different test depend on cleanup inside that journey.
+  xcrun simctl list devices available -j > "$dir/devices.json"
+  device_pair=$(python3 - "$dir/devices.json" "$sim" <<'PY'
+import json, sys
+devices = json.load(open(sys.argv[1]))["devices"]
+matches = [(d["deviceTypeIdentifier"], runtime) for runtime, ds in devices.items()
+           for d in ds if d["udid"] == sys.argv[2] and d["isAvailable"]]
+if len(matches) != 1:
+    sys.exit("Cannot establish the original simulator's device type and runtime")
+print(*matches[0])
+PY
+)
+  read -r type runtime <<< "$device_pair"
+  picker_sim=$(xcrun simctl create "OMH isolated picker" "$type" "$runtime")
+  [[ "$picker_sim" =~ ^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$ && "$picker_sim" != "$sim" ]]
+  xcrun simctl boot "$picker_sim"
+  # Compile once while the new simulator boots; both phases use these same products.
+  xcodebuild "${build[@]}" -destination "platform=iOS Simulator,id=$sim" build-for-testing
+  xcrun simctl bootstatus "$picker_sim" -b
+  xcrun simctl keychain "$picker_sim" add-root-cert "$dir/ca.crt"
+  picker_rc=0
+  xcodebuild "${build[@]}" "${testing[@]}" -destination "platform=iOS Simulator,id=$picker_sim" \
+    "-only-testing:$picker_case" -resultBundlePath "$dir/picker.xcresult" test-without-building || picker_rc=$?
+  stop_rc=0
+  xcrun simctl shutdown "$picker_sim" || stop_rc=$?
+  # Everything except the one case executed above, including future new tests.
+  workspace_rc=0
+  xcodebuild "${build[@]}" "${testing[@]}" -destination "platform=iOS Simulator,id=$sim" \
+    "-skip-testing:$picker_case" -resultBundlePath "$dir/workspace.xcresult" test-without-building || workspace_rc=$?
+  if [[ ! -d "$dir/picker.xcresult" || ! -d "$dir/workspace.xcresult" ]]; then
+    echo "Incomplete results; preserving whichever diagnostic bundle exists" >&2
+    for part in picker workspace; do
+      [[ ! -d "$dir/$part.xcresult" ]] || mv "$dir/$part.xcresult" "$result"
+    done
+    exit 1
+  fi
+  xcrun xcresulttool merge "$dir/picker.xcresult" "$dir/workspace.xcresult" --output-path "$result"
+  printf 'Isolated native suites: picker=%s workspace=%s\n' "$picker_rc" "$workspace_rc"
+  (( picker_rc == 0 && workspace_rc == 0 && stop_rc == 0 ))
   xcrun xcresulttool get test-results tests --path "$OMH_SIM_RESULT_PATH" > "$dir/native-xc-tests.json"
   python3 scripts/native-test-plan.py "$dir/native-xc-tests.json"
   python3 scripts/native-evidence.py "$dir"

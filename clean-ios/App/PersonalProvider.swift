@@ -66,12 +66,17 @@ struct PersonalProviderSettings: View {
                     }
                     TextField("HTTPS chat completions URL", text: addressInput)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    // Keep the saved selection beside its account, ahead of asynchronous catalog rows.
+                    TextField("Model ID", text: $model.id)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("personal-model-id")
+                        .accessibilityHint("Optional. Enter an exact model ID or choose a detected model in chat.")
                     SecureField("Bearer key", text: keyInput)
                         .focused($editingKey)
                         .submitLabel(.done)
                         .onSubmit { editingKey = false }
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Text("Enter an HTTPS base URI, /chat/completions or /messages URL. Models load automatically using the key for this address only. Save stores it in Keychain.")
+                    Text("HTTPS base URI, /chat/completions or /messages. Models load using this address’s key only. Leave Model ID blank to choose in chat. Save stores the key in Keychain.")
                 }
                 Section("Model discovery") {
                     if let service {
@@ -83,7 +88,7 @@ struct PersonalProviderSettings: View {
                         .disabled(lookupEpoch.current != nil)
                         .accessibilityIdentifier("personal-model-discover")
                     } else {
-                        Text("Model discovery isn’t supported for this endpoint. Enter its exact model ID below.")
+                        Text("Model discovery isn’t supported for this endpoint. Enter its exact model ID above.")
                             .font(.footnote)
                     }
                     if !modelChoices.isEmpty {
@@ -93,16 +98,13 @@ struct PersonalProviderSettings: View {
                             ForEach(modelChoices, id: \.self) { id in Text(verbatim: id).font(.footnote) }
                         }
                     }
-                    Text("Optional model ID for providers without a catalog").font(.footnote)
-                    TextField("Model ID", text: $model.id)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
                     if let lookupNotice { Text(lookupNotice).font(.footnote) }
                 }
                 if let issue { Text(issue).foregroundStyle(.red).accessibilityIdentifier("personal-provider-error") }
                 Button("Save provider") { save() }
             }
-            // A catalog refresh inserts rows above the model field. Keep removal
-            // stationary and inside the presented sheet after a Keychain restore.
+            .accessibilityIdentifier("personal-provider-form")
+            // Keep removal stationary while discovery adds result rows.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if PersonalProvider.stored() != nil {
                     Button("Remove provider", role: .destructive) {

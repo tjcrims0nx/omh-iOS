@@ -316,18 +316,61 @@ final class NativeWorkspaceTests: XCTestCase {
         try discardChat(app)
     }
 
-    private func saveAccount(_ app: XCUIApplication) throws {
-        let ready = app.staticTexts["personal-catalog-ready"]
-        XCTAssertTrue(ready.waitForExistence(timeout: 20))
+    // SwiftUI Form virtualizes rows on the smaller iPad sheet. Exercise actual scrolling
+    // within that sheet rather than swiping the app or reading a missing AX element.
+    private func providerControl(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool,
+                                 file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
+        if element.exists && element.isHittable { return element }
+        // Form is a collection view on modern iOS, and a table or scroll view on
+        // older presentations. Never swipe a row whose identifier was inherited.
+        let forms = [app.collectionViews["personal-provider-form"].firstMatch,
+                     app.tables["personal-provider-form"].firstMatch,
+                     app.scrollViews["personal-provider-form"].firstMatch]
+        guard let form = forms.first(where: { $0.exists || $0.waitForExistence(timeout: 2) }),
+              form.isHittable else {
+            XCTFail("Models form is missing", file: file, line: line)
+            throw ActionFailure.unexpectedRuntimeState
+        }
+        // Start in the likely direction, then sweep back from the edge. This is
+        // bounded for both ends of the form, including a persisted scroll position.
+        for returnToTop in [towardTop, !towardTop] {
+            for _ in 0..<3 {
+                if returnToTop { form.swipeDown() } else { form.swipeUp() }
+                if element.exists && element.isHittable { return element }
+            }
+        }
+        photo("Provider-control-at-" + String(line))
+        XCTFail("Required Models control is not visible after scrolling", file: file, line: line)
+        throw ActionFailure.notTappable
+    }
+
+    private func dismissProviderKeyboard(_ app: XCUIApplication) throws {
         if app.keyboards.firstMatch.exists {
             try press(app.buttons["personal-key-done"])
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
         }
+    }
+
+    private func modelID(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws -> String {
+        let field = try providerControl(app.textFields["personal-model-id"], in: app, towardTop: true, file: file, line: line)
+        let text = try XCTUnwrap(field.value as? String, "Visible Model ID must expose its value", file: file, line: line)
+        // UIKit reports the placeholder as the value of an empty text field.
+        return text == field.placeholderValue ? "" : text
+    }
+
+    private func saveAccount(_ app: XCUIApplication, requireClearedModel: Bool = false) throws {
+        let ready = app.staticTexts["personal-catalog-ready"]
+        // Require actual discovery success before touching the keyboard: typing
+        // the key must automatically load a catalog while editing.
+        XCTAssertTrue(ready.waitForExistence(timeout: 20))
+        try dismissProviderKeyboard(app)
+        _ = try providerControl(ready, in: app, towardTop: false)
         XCTAssertTrue(ready.exists)
         XCTAssertFalse(app.buttons["personal-model-choices"].exists)
-        let save = app.buttons["Save provider"]
-        if !save.isHittable { app.swipeUp() }
-        try press(save)
+        if requireClearedModel {
+            XCTAssertEqual(try modelID(app), "", "Changing the key must clear the prior model")
+        }
+        try press(try providerControl(app.buttons["Save provider"], in: app, towardTop: false))
         XCTAssertTrue(app.navigationBars["Models"].waitForNonExistence(timeout: 12))
     }
 
@@ -346,6 +389,14 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Choose model"].exists)
         photo("Composer-startup")
         try press(app.buttons["Connect runtime"])
+        let runtimeSheet = app.navigationBars["Runtime connection"]
+        XCTAssertTrue(runtimeSheet.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.textFields["https://runtime.example"].exists)
+        XCTAssertFalse(app.buttons["Custom model provider"].exists)
+        XCTAssertFalse(app.buttons["Model"].exists)
+        XCTAssertFalse(app.buttons["Models"].exists)
+        XCTAssertFalse(app.buttons["native-chat-model"].exists)
+        XCTAssertFalse(app.navigationBars["Choose model"].exists)
         try type(app.textFields["https://runtime.example"], "https://[::1]:4443")
         try type(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
         try submit(app, exactAddress: "https://[::1]:4443")
@@ -365,11 +416,10 @@ final class NativeWorkspaceTests: XCTestCase {
                 try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/picker/v1")
                 XCTAssertFalse(app.staticTexts["personal-catalog-ready"].exists)
             } else {
-                XCTAssertEqual(app.textFields["Model ID"].value as? String, "first/model")
+                XCTAssertEqual(try modelID(app), "first/model")
             }
-            try type(app.secureTextFields["Bearer key"], account + "-fixture")
-            XCTAssertNotEqual(app.textFields["Model ID"].value as? String, "first/model")
-            try saveAccount(app)
+            try type(try providerControl(app.secureTextFields["Bearer key"], in: app, towardTop: true), account + "-fixture")
+            try saveAccount(app, requireClearedModel: true)
             XCTAssertTrue(choose.waitForExistence(timeout: 15))
             XCTAssertGreaterThanOrEqual(choose.frame.midY, composer.frame.maxY)
             XCTAssertGreaterThan(choose.frame.midX, app.buttons["native-chat-attach"].frame.midX)
@@ -697,11 +747,11 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(app.frame.contains(remove.frame), "Remove provider must stay fully onscreen after relaunch")
+        _ = try providerControl(app.buttons["personal-model-discover"], in: app, towardTop: false)
         XCTAssertTrue(app.staticTexts["personal-catalog-ready"].waitForExistence(timeout: 15))
-        XCTAssertEqual(app.textFields["Model ID"].value as? String, "fixture/model")
-        try type(app.secureTextFields["Bearer key"], "second-provider-fixture-key")
-        XCTAssertNotEqual(app.textFields["Model ID"].value as? String, "fixture/model")
-        try saveAccount(app)
+        XCTAssertEqual(try modelID(app), "fixture/model")
+        try type(try providerControl(app.secureTextFields["Bearer key"], in: app, towardTop: true), "second-provider-fixture-key")
+        try saveAccount(app, requireClearedModel: true)
         try press(app.buttons["native-chat-model"])
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         let replacement = app.buttons["personal-model-option-second/only"]
@@ -714,7 +764,7 @@ final class NativeWorkspaceTests: XCTestCase {
         try press(app.buttons["native-chat-model"])
         try press(app.buttons["composer-model-settings"])
         XCTAssertTrue(app.navigationBars["Models"].waitForExistence(timeout: 12))
-        XCTAssertEqual(app.textFields["Model ID"].value as? String, "second/only")
+        XCTAssertEqual(try modelID(app), "second/only")
         try press(remove)
         XCTAssertTrue(app.navigationBars["Models"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])
