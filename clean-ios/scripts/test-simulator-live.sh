@@ -93,41 +93,10 @@ PY
   # One simulator at a time: a second booted iPad can contend with XCTest's
   # accessibility service even though only one device is under test. Never
   # stop unrelated simulators or erase either of our disposable identities.
-  # Check the actual states, allowing a short bounded shutdown transition.
+  # A freshly booted device may temporarily delay the CoreSimulator inventory.
+  # Verify with a bounded read-only query; never retry an app action or test.
   require_native_sim_state() {
-    python3 - "$sim" "$picker_sim" "$1" <<'PY'
-import json, subprocess, sys, time
-workspace, picker, expected = sys.argv[1:]
-wanted = {
-    "workspace": {workspace: "Booted", picker: "Shutdown"},
-    "picker": {workspace: "Shutdown", picker: "Booted"},
-    "none": {workspace: "Shutdown", picker: "Shutdown"}
-}[expected]
-def match_snapshot(inventory, wanted):
-    devices = [d for ds in inventory["devices"].values() for d in ds]
-    states = {d["udid"]: d["state"] for d in devices}
-    if len(states) != len(devices) or not wanted.keys() <= states.keys():
-        raise ValueError("Expected disposable simulator identity is missing or ambiguous")
-    if any(state in {"Booted", "Booting", "Shutting Down"}
-           for udid, state in states.items() if udid not in wanted):
-        raise ValueError("Unexpected active simulator; refusing concurrent native tests")
-    return all(states[udid] == state for udid, state in wanted.items())
-
-deadline = time.monotonic() + 45
-while True:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        sys.exit("Disposable simulator state did not settle: " + expected)
-    raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "-j"], timeout=min(8, remaining))
-    try:
-        matched = match_snapshot(json.loads(raw), wanted)
-    except ValueError as error:
-        sys.exit(str(error))
-    if matched:
-        print(f"Verified exclusive simulator state: {expected}")
-        break
-    time.sleep(min(1, max(0, deadline - time.monotonic())))
-PY
+    python3 -B scripts/native_simulator_state.py "$sim" "$picker_sim" "$1"
   }
   native_stage() {
     local name=$1 start=$SECONDS rc=0
@@ -138,6 +107,8 @@ PY
     return "$rc"
   }
 
+  # Exercise timeout handling independently of any simulator or Xcode action.
+  native_stage inventory-guard-regression python3 -B scripts/test_native_simulator_state.py
   native_stage workspace-exclusive-before-build require_native_sim_state workspace
   # Compile once using the original device, before booting the picker.
   native_stage build-for-testing xcodebuild "${build[@]}" -destination "platform=iOS Simulator,id=$sim" build-for-testing

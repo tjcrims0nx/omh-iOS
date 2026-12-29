@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  PICKER_SOURCE_TREE: c0740956fce983f7ef773cfffe3e9125a44bd749
+  PICKER_SOURCE_TREE: 5cb3a14ac178ae73c2f1451630342490fc88b210
 jobs:
   provider-catalog:
     if: github.event.repository.private == false
@@ -27,7 +27,7 @@ jobs:
           test "$GITHUB_REPOSITORY" = tjcrims0nx/omh-iOS
           test "$GITHUB_REF" = refs/heads/build/picker-ios-20261228
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 85489d25ec364c0ba1222976117015a7addc8a87
+          test "$(git rev-parse HEAD^)" = 06c484f42178dae92b7fe9ef4a9d4a0ecb0e0e89
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           swift --version
           pkg=$(mktemp -d)
@@ -88,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 85489d25ec364c0ba1222976117015a7addc8a87
+          test "$(git rev-parse HEAD^)" = 06c484f42178dae92b7fe9ef4a9d4a0ecb0e0e89
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -151,11 +151,23 @@ jobs:
       - name: iPhone / Export named screenshots and individual chrome frames
         id: native_images
         if: "!cancelled() && (steps.native_ui.outcome == 'success' || steps.native_ui.outcome == 'failure')"
+        env:
+          NATIVE_UI_OUTCOME: ${{ steps.native_ui.outcome }}
         shell: bash
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/iPhone-OpenMindNative.xcresult"
-          test -d "$src"
+          if [[ ! -e "$src" && ! -L "$src" ]]; then
+            if [[ "$NATIVE_UI_OUTCOME" != failure ]]; then
+              echo "::error::Native exercise produced no xcresult despite not failing"
+              exit 1
+            fi
+            echo "::notice::Native exercise failed before producing an xcresult; screenshots are unavailable"
+            printf '%s\n' 'available=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A present but invalid result must never be treated as absent evidence.
+          test -d "$src" && test ! -L "$src" || { echo "::error::Invalid xcresult directory"; exit 1; }
           dest="$RUNNER_TEMP/iPhone-native-evidence"
           mkdir -p "$dest"
           xcrun xcresulttool export attachments --path "$src" --output-path "$RUNNER_TEMP/iPhone-native-attachments"
@@ -170,13 +182,14 @@ jobs:
                   if file.suffix.lower() in {'.jpg','.png','.jpeg'} and (name.startswith('Native-') or '-orb-frame-' in name):
                       shutil.copyfile(file,out/(re.sub(r'[^A-Za-z0-9-]','-',name)[:150]+file.suffix))
           PY
+          printf '%s\n' 'available=true' >> "$GITHUB_OUTPUT"
       - name: iPhone / Require all requested screenshot evidence
         id: native_required
-        if: "!cancelled() && (steps.native_images.outcome == 'success')"
+        if: "!cancelled() && steps.native_images.outcome == 'success' && steps.native_images.outputs.available == 'true'"
         run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/iPhone-native-evidence" "$DEVICE_FAMILY"
       - name: iPhone / Retain only the synthetic picker image
         id: native_record
-        if: "!cancelled() && (steps.native_images.outcome == 'success')"
+        if: "!cancelled() && steps.native_images.outcome == 'success' && steps.native_images.outputs.available == 'true'"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: picker-iPhone
@@ -191,7 +204,7 @@ jobs:
 
       - name: Record exact iPhone simulator gate receipt
         id: receipt
-        if: success() && steps.native_ui.outcome == 'success' && steps.native_images.outcome == 'success' && steps.native_required.outcome == 'success'
+        if: success() && steps.native_ui.outcome == 'success' && steps.native_images.outcome == 'success' && steps.native_required.outcome == 'success' && steps.native_images.outputs.available == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -294,7 +307,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 85489d25ec364c0ba1222976117015a7addc8a87
+          test "$(git rev-parse HEAD^)" = 06c484f42178dae92b7fe9ef4a9d4a0ecb0e0e89
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -357,11 +370,23 @@ jobs:
       - name: iPad / Export named screenshots and individual chrome frames
         id: native_images
         if: "!cancelled() && (steps.native_ui.outcome == 'success' || steps.native_ui.outcome == 'failure')"
+        env:
+          NATIVE_UI_OUTCOME: ${{ steps.native_ui.outcome }}
         shell: bash
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/iPad-OpenMindNative.xcresult"
-          test -d "$src"
+          if [[ ! -e "$src" && ! -L "$src" ]]; then
+            if [[ "$NATIVE_UI_OUTCOME" != failure ]]; then
+              echo "::error::Native exercise produced no xcresult despite not failing"
+              exit 1
+            fi
+            echo "::notice::Native exercise failed before producing an xcresult; screenshots are unavailable"
+            printf '%s\n' 'available=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A present but invalid result must never be treated as absent evidence.
+          test -d "$src" && test ! -L "$src" || { echo "::error::Invalid xcresult directory"; exit 1; }
           dest="$RUNNER_TEMP/iPad-native-evidence"
           mkdir -p "$dest"
           xcrun xcresulttool export attachments --path "$src" --output-path "$RUNNER_TEMP/iPad-native-attachments"
@@ -376,13 +401,14 @@ jobs:
                   if file.suffix.lower() in {'.jpg','.png','.jpeg'} and (name.startswith('Native-') or '-orb-frame-' in name):
                       shutil.copyfile(file,out/(re.sub(r'[^A-Za-z0-9-]','-',name)[:150]+file.suffix))
           PY
+          printf '%s\n' 'available=true' >> "$GITHUB_OUTPUT"
       - name: iPad / Require all requested screenshot evidence
         id: native_required
-        if: "!cancelled() && (steps.native_images.outcome == 'success')"
+        if: "!cancelled() && steps.native_images.outcome == 'success' && steps.native_images.outputs.available == 'true'"
         run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/iPad-native-evidence" "$DEVICE_FAMILY"
       - name: iPad / Retain only the synthetic picker image
         id: native_record
-        if: "!cancelled() && (steps.native_images.outcome == 'success')"
+        if: "!cancelled() && steps.native_images.outcome == 'success' && steps.native_images.outputs.available == 'true'"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: picker-iPad
@@ -397,7 +423,7 @@ jobs:
 
       - name: Record exact iPad simulator gate receipt
         id: receipt
-        if: success() && steps.native_ui.outcome == 'success' && steps.native_images.outcome == 'success' && steps.native_required.outcome == 'success'
+        if: success() && steps.native_ui.outcome == 'success' && steps.native_images.outcome == 'success' && steps.native_required.outcome == 'success' && steps.native_images.outputs.available == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -488,7 +514,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 85489d25ec364c0ba1222976117015a7addc8a87
+          test "$(git rev-parse HEAD^)" = 06c484f42178dae92b7fe9ef4a9d4a0ecb0e0e89
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           git diff --quiet --exit-code
           git diff --cached --quiet --exit-code
