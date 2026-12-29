@@ -617,6 +617,27 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(app.frame.contains(remove.frame), "Remove provider must stay fully onscreen after relaunch")
+        // Replace the restored credential without saving. Only this second
+        // account's catalog should remain available at the same URI.
+        XCTAssertTrue(choices.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.textFields["Model ID"].value as? String, "fixture/model")
+        try type(app.secureTextFields["Bearer key"], "second-provider-fixture-key")
+        if providerKeyboard.exists {
+            try press(app.buttons["personal-key-done"])
+            XCTAssertTrue(providerKeyboard.waitForNonExistence(timeout: 10))
+        }
+        XCTAssertTrue(choices.waitForExistence(timeout: 15))
+        if !choices.isHittable { app.swipeUp() }
+        XCTAssertNotEqual(app.textFields["Model ID"].value as? String, "fixture/model")
+        try press(choices)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        let replacement = app.buttons["personal-model-option-second/only"]
+        XCTAssertTrue(replacement.waitForExistence(timeout: 10))
+        XCTAssertFalse(option.exists)
+        XCTAssertFalse(app.buttons["personal-model-option-fixture/other"].exists)
+        try press(replacement)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.textFields["Model ID"].value as? String, "second/only")
         try press(remove)
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])

@@ -222,6 +222,12 @@ const models = createServer(tls, async (req, res) => {
     releaseNativeModel(); res.writeHead(204).end(); return;
   }
   if (nativeLane && req.url === '/v1/models' && req.method === 'GET') {
+    if (req.headers.authorization === 'Bearer second-provider-fixture-key') {
+      await record({kind:'replacement-catalog', bearer:true});
+      res.writeHead(200, {'Content-Type':'application/json'});
+      res.end(JSON.stringify({data:[{id:'second/only'}]}));
+      return;
+    }
     if (req.headers.authorization !== 'Bearer personal-provider-fixture-key') { res.writeHead(401).end(); return; }
     await record({kind:'personal-catalog', bearer:true});
     res.writeHead(200, {'Content-Type':'application/json'});

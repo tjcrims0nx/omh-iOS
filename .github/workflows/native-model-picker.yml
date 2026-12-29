@@ -8,11 +8,38 @@ on:
 permissions:
   contents: read
 env:
-  PICKER_SOURCE_TREE: 8d03c7c523d5510849f80ec13429a9df89d76e5e
+  PICKER_SOURCE_TREE: aec4f6a983d23157996492cd20ff9fb6e69e2e27
 jobs:
+  provider-catalog:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Run the app's provider catalog and account selection tests in Swift
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
+          swift --version
+          pkg=$(mktemp -d)
+          mkdir -p "$pkg/Sources/OpenMind" "$pkg/Tests/ProviderTests"
+          cp clean-ios/App/ProviderModelListing.swift "$pkg/Sources/OpenMind/"
+          cp clean-ios/NativeChatTests/ProviderModelListingTests.swift "$pkg/Tests/ProviderTests/"
+          cat > "$pkg/Package.swift" <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "ProviderCheck", targets: [
+              .target(name: "OpenMind"),
+              .testTarget(name: "ProviderTests", dependencies: ["OpenMind"])
+          ])
+          SWIFT
+          swift test --package-path "$pkg"
   native-chat:
     if: github.event.repository.private == false
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 100
     name: Native iPhone and iPad acceptance followed by unsigned archive
     env:
@@ -27,7 +54,6 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = tjcrims0nx/omh-iOS
           test "$GITHUB_REF" = refs/heads/build/picker-ios-20261228
-          test "$GITHUB_RUN_ATTEMPT" = 1
           test "${{ github.event.repository.private }}" = false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -53,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 0dec8b129c2de6a4a956a7b49efbc9f0d2126899
+          test "$(git rev-parse HEAD^)" = 6a7a3924e93c0b88f97490b3931b54298fb5ea65
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9

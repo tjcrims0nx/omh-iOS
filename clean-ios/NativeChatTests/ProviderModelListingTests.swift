@@ -1,8 +1,24 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import OpenMind
 
 final class ProviderModelListingTests: XCTestCase {
+    func testKeyReplacementInvalidatesRestoredAndPickedModels() {
+        var draft = ProviderModelDraft(saved: "first/stored")
+        XCTAssertEqual(draft.id, "first/stored")
+        draft.changeKey()
+        XCTAssertTrue(draft.id.isEmpty)
+        draft.select("second/picked")
+        draft.changeKey()
+        XCTAssertTrue(draft.id.isEmpty)
+        draft.id = "manual"
+        draft.changeKey()
+        XCTAssertEqual(draft.id, "manual")
+    }
+
     func testFixedURLPairs() throws {
         for service in ProviderModelListing.allCases {
             XCTAssertEqual(ProviderModelListing.route(service.chat), service)

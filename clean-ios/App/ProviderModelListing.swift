@@ -188,3 +188,25 @@ struct ModelLookupEpoch {
         if accepts(id) { current = nil }
     }
 }
+
+/// Restored and picker selections belong to one credential. A manually
+/// entered ID may also be entered before the first key on a new form.
+struct ProviderModelDraft {
+    var id: String
+    private var accountID: String?
+
+    init(saved: String? = nil) {
+        id = saved ?? ""
+        accountID = saved
+    }
+
+    mutating func select(_ value: String) {
+        id = value
+        accountID = value
+    }
+
+    mutating func changeKey() {
+        if id == accountID { id = "" }
+        accountID = nil
+    }
+}

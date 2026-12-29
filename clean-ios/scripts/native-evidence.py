@@ -15,6 +15,7 @@ def verify(root):
     assert not any(r["route"] == "/" and r["status"] == 200 for r in requests), "A web workspace document was opened"
     assert not any(r["route"] == "/assets" for r in by("openui")), "Web assets were loaded"
     assert by("personal-catalog") and all(e == {"kind":"personal-catalog","bearer":True} for e in by("personal-catalog")), "Authenticated model discovery missing"
+    assert by("replacement-catalog") and all(e == {"kind":"replacement-catalog","bearer":True} for e in by("replacement-catalog")), "Second account catalog was never requested"
     assert by("personal-provider") == [{"kind": "personal-provider", "model": "fixture/model", "bearer": True}], "Missing or duplicate model request"
     assert by("mcp-call") == [{"kind": "mcp-call", "tool": "omjb_status"}], "Wrong read-only approval call count"
     assert by("mcp-status") == [{"kind": "mcp-status", "configured": True, "runs": 2, "observations": 3, "read_only": True}], "Real read-only SQLite result mismatch"

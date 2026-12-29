@@ -43,13 +43,12 @@ struct PersonalProviderSettings: View {
     @Environment(\.dismiss) private var dismiss
     var changed: () -> Void
     @State private var url = PersonalProvider.stored()?.endpoint.absoluteString ?? ""
-    @State private var model = PersonalProvider.stored()?.model ?? ""
+    @State private var model = ProviderModelDraft(saved: PersonalProvider.stored()?.model)
     @State private var key = ""
     @State private var issue: String?
     @State private var modelChoices: [String] = []
     @FocusState private var editingKey: Bool
     @State private var choosingModel = false
-    @State private var pickedModel: String?
     @State private var lookupNotice: String?
     @State private var lookupEpoch = ModelLookupEpoch()
     @State private var lookupTask: Task<Void, Never>?
@@ -95,7 +94,7 @@ struct PersonalProviderSettings: View {
                         }
                         .accessibilityIdentifier("personal-model-choices")
                     }
-                    TextField("Model ID", text: $model)
+                    TextField("Model ID", text: $model.id)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     if let lookupNotice { Text(lookupNotice).font(.footnote) }
                 }
@@ -124,10 +123,9 @@ struct PersonalProviderSettings: View {
             .onDisappear { if !choosingModel { clearLookup() } }
             .sheet(isPresented: $choosingModel) {
                 PersonalModelPicker(provider: service?.label ?? "Custom API",
-                                    choices: modelChoices, selected: model) { id in
+                                    choices: modelChoices, selected: model.id) { id in
                     guard modelChoices.contains(id) else { return }
-                    model = id
-                    pickedModel = id
+                    model.select(id)
                     choosingModel = false
                 }
                 .presentationDetents([.medium, .large])
@@ -152,8 +150,8 @@ struct PersonalProviderSettings: View {
             guard value != url else { return }
             clearLookup()
             key = ""
-            model = ""
-            pickedModel = nil
+            model = ProviderModelDraft()
+            issue = nil
             url = value
         })
     }
@@ -162,8 +160,8 @@ struct PersonalProviderSettings: View {
         Binding(get: { key }, set: { value in
             guard value != key else { return }
             clearLookup()
-            if pickedModel == model { model = "" }
-            pickedModel = nil
+            model.changeKey()
+            issue = nil
             key = value
             if let service, !value.isEmpty { discover(service, delayed: true) }
         })
@@ -216,7 +214,7 @@ struct PersonalProviderSettings: View {
 
     private func save() {
         guard let address = service?.chat else { issue = "Enter a valid HTTPS provider URI."; return }
-        let modelID = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelID = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = tokenForExactAddress(address)
         guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token) else {
             issue = "Enter a valid HTTPS address, model ID and API key."
