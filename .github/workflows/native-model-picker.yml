@@ -39,7 +39,7 @@ jobs:
           swift test --package-path "$pkg"
   native-chat:
     if: github.event.repository.private == false
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 100
     name: Native iPhone and iPad acceptance followed by unsigned archive
     env:
@@ -79,13 +79,22 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 6a7a3924e93c0b88f97490b3931b54298fb5ea65
+          test "$(git rev-parse HEAD^)" = 2860641a228e1bf9f1322279d04397747f640995
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
           test "$(git -C bridge rev-parse HEAD)" = 95f87992ee80aa3db716625878950ebc96f84fa6
       - name: Verify native motion cancellation fixture
         run: node --test clean-ios/companion/native-motion-cancel.test.mjs
+      - name: Compile the universal iOS device build before simulator startup
+        working-directory: clean-ios
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate
+          xcodebuild -quiet -project OpenMind.xcodeproj -scheme OpenMindNative -configuration Release -destination 'generic/platform=iOS' -jobs 2 build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
       - name: Select a fresh iPad simulator
         run: echo "DEVICE_FAMILY=iPad" >> "$GITHUB_ENV"
       - name: iPad / Prepare dependencies and fresh simulator
