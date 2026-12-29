@@ -79,20 +79,33 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 19479e2ebd2d8008c0f4e3fd5ca0feae8047763f
+          test "$(git rev-parse HEAD^)" = 44be9f0f38e8859a032dbb86f497f64fb7ca2b8c
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
           test "$(git -C bridge rev-parse HEAD)" = 95f87992ee80aa3db716625878950ebc96f84fa6
       - name: Verify native motion cancellation fixture
         run: node --test clean-ios/companion/native-motion-cancel.test.mjs
+      - name: Verify pinned universal XcodeGen 2.49.1
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 --max-time 60 --proto '=https' --proto-redir '=https' \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          test -x xcodegen/bin/xcodegen
+          xcodegen/bin/xcodegen --version
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Compile the universal iOS device build before simulator startup
         working-directory: clean-ios
         timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
-          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          test "$(command -v xcodegen)" = "$RUNNER_TEMP/xcodegen/bin/xcodegen"
           xcodegen generate
           xcodebuild -quiet -project OpenMind.xcodeproj -scheme OpenMindNative -configuration Release -destination 'generic/platform=iOS' -jobs 2 build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
       - name: Select a fresh iPad simulator
@@ -104,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix bridge --ignore-scripts --no-audit --no-fund
-          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          test "$(command -v xcodegen)" = "$RUNNER_TEMP/xcodegen/bin/xcodegen"
           xcrun simctl list devices available -j > "$RUNNER_TEMP/device-options.json"
           choice=$(python3 - "$RUNNER_TEMP/device-options.json" "$DEVICE_FAMILY" <<'PY'
           import json, sys
@@ -194,7 +207,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix bridge --ignore-scripts --no-audit --no-fund
-          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          test "$(command -v xcodegen)" = "$RUNNER_TEMP/xcodegen/bin/xcodegen"
           xcrun simctl list devices available -j > "$RUNNER_TEMP/device-options.json"
           choice=$(python3 - "$RUNNER_TEMP/device-options.json" "$DEVICE_FAMILY" <<'PY'
           import json, sys
@@ -302,7 +315,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          test "$(command -v xcodegen)" = "$RUNNER_TEMP/xcodegen/bin/xcodegen"
           cd archive-source/clean-ios
           xcodegen generate
           xcodebuild -project OpenMind.xcodeproj -scheme OpenMindNative \
