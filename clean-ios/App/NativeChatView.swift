@@ -26,7 +26,9 @@ struct NativeChatView: View {
     @State private var importOpen = false
     @State private var importTypes: [UTType] = [.plainText]
     @State private var importProblem = false
-    @State private var proposedProviderID: String?
+    @State private var pickingModel = false
+    @State private var picked: ComposerChoice?
+    @State private var proposedChoice: ComposerChoice?
     @State private var confirmingProviderSwitch = false
     @State private var confirmingNewChat = false
     @State private var followsLatest = true
@@ -107,16 +109,24 @@ struct NativeChatView: View {
                 .background { NativeChatBackdrop().ignoresSafeArea() }
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $pickingModel, onDismiss: finishModelChoice) {
+            ComposerChoices(providers: model.providers, selected: selectedProvider) { choice in
+                picked = choice
+                pickingModel = false
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .fileImporter(isPresented: $importOpen, allowedContentTypes: importTypes,
                       allowsMultipleSelection: true, onCompletion: completeImport)
         .confirmationDialog("Switch model and start a new chat?", isPresented: $confirmingProviderSwitch,
                             titleVisibility: .visible) {
             Button("Switch model", role: .destructive) {
-                let next = proposedProviderID
-                proposedProviderID = nil
-                if let next { applyProvider(next) }
+                let next = proposedChoice
+                proposedChoice = nil
+                if let next { applyChoice(next) }
             }
-            Button("Cancel", role: .cancel) { proposedProviderID = nil }
+            Button("Cancel", role: .cancel) { proposedChoice = nil }
         } message: {
             Text("Switching clears this conversation, draft, and attachments. Nothing from this chat is sent to the new model.")
         }
@@ -781,8 +791,8 @@ struct NativeChatView: View {
             finishComposerEditing()
             importOpen = true
         } label: {
-            Image(systemName: "paperclip")
-                .font(.body.weight(.semibold))
+            Image(systemName: "plus")
+                .font(.title3.weight(.medium))
                 .frame(width: 44, height: 44)
                 .foregroundStyle(NativeChatPalette.accent)
                 .background(NativeChatPalette.elevated, in: RoundedRectangle(cornerRadius: 12))
@@ -796,79 +806,58 @@ struct NativeChatView: View {
         .accessibilityIdentifier("native-chat-attach")
     }
 
-    private func modelChoice(_ provider: NativeChatProvider) -> some View {
-        let name = provider.model.isEmpty ? "Runtime default (ID not reported)" : provider.model
-        return Button {
-            chooseProvider(provider.id)
-        } label: {
-            if selectedProvider?.id == provider.id {
-                Label(name, systemImage: "checkmark")
-            } else {
-                Text(verbatim: name)
-            }
-        }
-        .accessibilityIdentifier(provider.label)
-        .disabled(!provider.available || model.busy)
-    }
-
     private var providerMenu: some View {
-        // Keep personal and usable runtime models within reach on compact screens.
-        let available = model.providers.filter { $0.available && $0.id != NativeChatProvider.personalID }
-        let unavailable = model.providers.filter { !$0.available }
-        return Menu {
-            if let personal = model.providers.first(where: { $0.id == NativeChatProvider.personalID && $0.available }) {
-                Section(personal.label) { modelChoice(personal) }
-            }
-            Button {
-                navigate(onProviderSettings)
-            } label: {
-                Label("Configure model provider", systemImage: "slider.horizontal.3")
-            }
-            ForEach(available, id: \.id) { provider in
-                Section(provider.label) { modelChoice(provider) }
-            }
-            if !unavailable.isEmpty {
-                Menu("Unavailable providers") {
-                    ForEach(unavailable, id: \.id) { provider in
-                        Section(provider.label) { modelChoice(provider) }
-                    }
-                }
-            }
+        Button {
+            finishComposerEditing()
+            picked = nil
+            pickingModel = true
         } label: {
             HStack(spacing: 5) {
-                Text(selectedProvider.map { $0.label + " · " + ($0.model.isEmpty ? "Runtime default" : $0.model) } ?? "Select a model")
-                    .font(.footnote.weight(.medium))
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.medium))
-                    .accessibilityHidden(true)
+                Text(verbatim: selectedProvider.map { $0.model.isEmpty ? $0.label : $0.model } ?? "Model")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
-            .frame(minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .foregroundStyle(NativeChatPalette.primary)
         }
+        .buttonStyle(.plain)
         .disabled(model.busy || model.readingAttachments)
-        .menuOrder(.fixed)
         .accessibilityLabel("Model")
         .accessibilityValue(selectedProvider.map { $0.label + ", " + ($0.model.isEmpty ? "Runtime default" : $0.model) } ?? "None selected")
         .accessibilityIdentifier("native-chat-model")
     }
 
-    private func chooseProvider(_ id: String) {
-        guard model.providerID != id else { return }
-        finishComposerEditing()
-        let hasContent = !model.messages.isEmpty || !model.attachments.isEmpty || !model.draft.isEmpty
-        if hasContent {
-            proposedProviderID = id
+    private func finishModelChoice() {
+        guard let choice = picked else { return }
+        picked = nil
+        let target: String
+        switch choice {
+        case .settings: navigate(onProviderSettings); return
+        case .runtime(let id): target = id
+        case .personal: target = NativeChatProvider.personalID
+        }
+        if !model.providerID.isEmpty && model.providerID != target &&
+            (!model.messages.isEmpty || !model.attachments.isEmpty || !model.draft.isEmpty) {
+            proposedChoice = choice
             confirmingProviderSwitch = true
         } else {
-            applyProvider(id)
+            applyChoice(choice)
         }
     }
 
-    private func applyProvider(_ id: String) {
-        guard !model.busy, !model.readingAttachments,
-              model.providers.contains(where: { $0.id == id && $0.available }) else { return }
-        model.providerID = id
+    private func applyChoice(_ choice: ComposerChoice) {
+        guard !model.busy, !model.readingAttachments else { return }
+        let initialDraft = model.providerID.isEmpty ? model.draft : nil
+        switch choice {
+        case .settings: return
+        case .personal(let account, let id): model.selectPersonal(account, modelID: id)
+        case .runtime(let id):
+            guard model.providers.contains(where: { $0.id == id && $0.available }) else { return }
+            model.providerID = id
+        }
+        if let initialDraft { model.draft = initialDraft }
     }
 
     private func finishComposerEditing() {
@@ -979,5 +968,83 @@ enum NativeReplyClipboard {
         (pasteboard ?? .general).setItems([[UTType.utf8PlainText.identifier: entry.text]],
                                           options: [.localOnly: true])
         return true
+    }
+}
+
+private enum ComposerChoice {
+    case settings, runtime(String), personal(PersonalProvider, String)
+}
+
+private struct ComposerChoices: View {
+    @Environment(\.dismiss) private var dismiss
+    let providers: [NativeChatProvider]
+    let selected: NativeChatProvider?
+    let choose: (ComposerChoice) -> Void
+    @State private var query = ""
+    @State private var account = PersonalProvider.stored()
+    @State private var ids: [String] = []
+    @State private var notice: String? = "Loading models…"
+
+    private func matches(_ title: String) -> Bool {
+        query.isEmpty || title.localizedCaseInsensitiveContains(query)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let account {
+                    Section(ProviderModelListing.resolve(account.endpoint.absoluteString)?.label ?? "Custom API") {
+                        if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+                        ForEach(ids.filter(matches), id: \.self) { id in
+                            Button { choose(.personal(account, id)) } label: {
+                                row(id, checked: selected?.id == NativeChatProvider.personalID && selected?.model == id)
+                            }
+                            .accessibilityLabel(Text(verbatim: id))
+                            .accessibilityIdentifier("personal-model-option-" + id)
+                        }
+                        if notice == nil && !ids.contains(where: matches) { Text("No matching models") }
+                    }
+                }
+                Button("Configure model provider") { choose(.settings) }
+                ForEach(providers.filter { $0.id != NativeChatProvider.personalID && matches($0.label + " " + $0.model) }) { item in
+                    Section(item.label) {
+                        Button { choose(.runtime(item.id)) } label: {
+                            row(item.model.isEmpty ? "Runtime default" : item.model, checked: selected?.id == item.id)
+                        }
+                        .disabled(!item.available)
+                        .accessibilityIdentifier(item.label)
+                    }
+                }
+            }
+            .navigationTitle("Choose model")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter models")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .task {
+                guard let account, let service = ProviderModelListing.resolve(account.endpoint.absoluteString) else { return }
+                do {
+                    let result = try await NativeRuntimeChatClient.discoverModels(service, key: account.bearer)
+                    guard !Task.isCancelled, account == PersonalProvider.stored() else { return }
+                    ids = result.ids
+                    notice = ids.isEmpty ? "No models returned." : (result.partial ? "Partial provider list" : nil)
+                } catch {
+                    guard !Task.isCancelled, account == PersonalProvider.stored() else { return }
+                    notice = "Could not load models. Check this provider’s key and address."
+                }
+                if !account.model.isEmpty && !ids.contains(account.model) {
+                    notice = (notice ?? "") + " Saved ID is unverified."
+                    ids.append(account.model)
+                }
+            }
+        }
+    }
+
+    private func row(_ title: String, checked: Bool) -> some View {
+        HStack {
+            Text(verbatim: title).multilineTextAlignment(.leading)
+            Spacer()
+            if checked { Image(systemName: "checkmark").accessibilityHidden(true) }
+        }
+        .frame(minHeight: 44).contentShape(Rectangle())
     }
 }

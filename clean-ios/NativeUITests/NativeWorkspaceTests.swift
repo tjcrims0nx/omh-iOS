@@ -312,53 +312,68 @@ final class NativeWorkspaceTests: XCTestCase {
         try discardChat(app)
     }
 
-    // Run from the standalone launch screen on a clean simulator. No saved
-    // runtime, chat, provider or bridge is necessary for account discovery.
+    private func saveAccount(_ app: XCUIApplication) throws {
+        let ready = app.staticTexts["personal-catalog-ready"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 20))
+        if app.keyboards.firstMatch.exists {
+            try press(app.buttons["personal-key-done"])
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        }
+        XCTAssertTrue(ready.exists)
+        XCTAssertFalse(app.buttons["personal-model-choices"].exists)
+        let save = app.buttons["Save provider"]
+        if !save.isHittable { app.swipeUp() }
+        try press(save)
+        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 12))
+    }
+
     func testAccountPickerFromStandaloneLaunch() throws {
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         defer { app.terminate() }
-        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 30))
-        try press(app.buttons["Custom model provider"])
-        let server = app.textFields["HTTPS chat completions URL"]
-        let key = app.secureTextFields["Bearer key"]
-        let choose = app.buttons["personal-model-choices"]
-        let model = app.textFields["Model ID"]
+        try press(app.buttons["Connect runtime"])
+        try type(app.textFields["https://runtime.example"], "https://[::1]:4443")
+        try type(app.secureTextFields["Runtime access token"], "runtime-simulator-fixture-not-a-secret")
+        try submit(app, exactAddress: "https://[::1]:4443")
+        let choose = app.buttons["native-chat-model"]
         let picker = app.navigationBars["Choose model"]
-        try type(server, "https://[::1]:4445/picker/v1")
-        XCTAssertFalse(choose.exists)
-        try type(key, "first-fixture")
+        let composer = app.textViews["native-chat-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 35))
         for account in ["first", "second"] {
-            if account == "second" {
-                try press(key)
-                key.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "first-fixture".count))
-                key.typeText("second-fixture")
+            try press(choose)
+            try press(app.buttons["Configure model provider"])
+            if account == "first" {
+                try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/picker/v1")
+                XCTAssertFalse(app.staticTexts["personal-catalog-ready"].exists)
+            } else {
+                XCTAssertEqual(app.textFields["Model ID"].value as? String, "first/model")
             }
-            XCTAssertTrue(choose.waitForExistence(timeout: 20))
-            let keyboard = app.keyboards.firstMatch
-            if keyboard.exists {
-                try press(app.buttons["personal-key-done"])
-                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
-            }
-            if !choose.isHittable { app.swipeUp() }
-            XCTAssertNotEqual(model.value as? String, "first/model")
+            try type(app.secureTextFields["Bearer key"], account + "-fixture")
+            XCTAssertNotEqual(app.textFields["Model ID"].value as? String, "first/model")
+            try saveAccount(app)
+            XCTAssertTrue(choose.waitForExistence(timeout: 15))
+            XCTAssertGreaterThanOrEqual(choose.frame.midY, composer.frame.maxY)
+            XCTAssertGreaterThan(choose.frame.midX, app.buttons["native-chat-attach"].frame.midX)
             try press(choose)
             XCTAssertTrue(picker.waitForExistence(timeout: 10))
             let id = account + "/model"
             let row = app.buttons["personal-model-option-" + id]
-            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
             XCTAssertEqual(row.label, id)
             let other = account == "first" ? "second" : "first"
             XCTAssertFalse(app.buttons["personal-model-option-" + other + "/model"].exists)
-            photo("Standalone-picker-" + account)
             try press(row)
-            XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
-            XCTAssertEqual(model.value as? String, id)
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 12))
+            XCTAssertTrue((choose.value as? String)?.contains(id) == true)
+            photo("Composer-picker-" + account)
         }
-        try press(app.buttons["Cancel"])
-        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Connect runtime"].exists)
+        try navigate(app, "native-chat-provider-settings")
+        try press(app.buttons["Remove provider"])
+        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 12))
+        try navigate(app, "native-chat-connection")
+        try press(app.buttons["Disconnect"])
+        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 20))
     }
 
     func testNativeConnectionChatAndReadOnlyBridge() async throws {
@@ -606,19 +621,8 @@ final class NativeWorkspaceTests: XCTestCase {
         try type(app.textFields["HTTPS chat completions URL"], "https://[::1]:4445/v1/chat/completions")
         XCTAssertFalse(app.buttons["personal-model-choices"].exists, "No results before a key is supplied")
         try type(app.secureTextFields["Bearer key"], "personal-provider-fixture-key")
-        let choices = app.buttons["personal-model-choices"]
-        XCTAssertTrue(choices.waitForExistence(timeout: 15))
-        // In landscape, the iPad keyboard covers the sheet’s lower rows.
-        // Keep the key and detected results while dismissing just the keyboard.
-        let providerKeyboard = app.keyboards.firstMatch
-        if providerKeyboard.exists {
-            try press(app.buttons["personal-key-done"])
-            XCTAssertTrue(providerKeyboard.waitForNonExistence(timeout: 10))
-            XCTAssertTrue(app.navigationBars["Custom model provider"].exists)
-            XCTAssertTrue(choices.exists, "Dismissing the keyboard must preserve the catalog")
-        }
-        if !choices.isHittable { app.swipeUp() }
-        try press(choices)
+        try saveAccount(app)
+        try press(app.buttons["native-chat-model"])
         let picker = app.navigationBars["Choose model"]
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         let option = app.buttons["personal-model-option-fixture/model"]
@@ -628,18 +632,13 @@ final class NativeWorkspaceTests: XCTestCase {
         photo("15-provider-model-picker")
         try press(option)
         XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
-        XCTAssertEqual(app.textFields["Model ID"].value as? String, "fixture/model")
-        let save = app.buttons["Save provider"]
-        if !save.isHittable { app.swipeUp() }
-        try press(save)
-        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
-        try press(app.buttons["native-chat-model"])
-        let exactModel = app.buttons["Custom API"]
-        XCTAssertTrue(exactModel.label.contains("fixture/model"), "Menu rows must name the actual model")
-        XCTAssertTrue(exactModel.isHittable, "The saved personal model must be accessible without scrolling")
-        XCTAssertTrue(app.frame.contains(exactModel.frame), "The full model choice must fit onscreen")
-        try press(exactModel)
         XCTAssertTrue((app.buttons["native-chat-model"].value as? String)?.contains("fixture/model") == true)
+        try press(app.buttons["native-chat-model"])
+        XCTAssertTrue(option.waitForExistence(timeout: 15))
+        XCTAssertTrue(option.isHittable)
+        XCTAssertTrue(app.frame.contains(option.frame))
+        try press(option)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
         try sendFixturePrompt("Verify the custom API", in: app, composer: composer,
                               dismissKeyboardBeforeSend: true)
         XCTAssertTrue(app.buttons["native-chat-stop"].waitForExistence(timeout: 8))
@@ -680,31 +679,27 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(app.frame.contains(remove.frame), "Remove provider must stay fully onscreen after relaunch")
-        // Replace the restored credential without saving. Only this second
-        // account's catalog should remain available at the same URI.
-        XCTAssertTrue(choices.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["personal-catalog-ready"].waitForExistence(timeout: 15))
         XCTAssertEqual(app.textFields["Model ID"].value as? String, "fixture/model")
         try type(app.secureTextFields["Bearer key"], "second-provider-fixture-key")
-        if providerKeyboard.exists {
-            try press(app.buttons["personal-key-done"])
-            XCTAssertTrue(providerKeyboard.waitForNonExistence(timeout: 10))
-        }
-        XCTAssertTrue(choices.waitForExistence(timeout: 15))
-        if !choices.isHittable { app.swipeUp() }
         XCTAssertNotEqual(app.textFields["Model ID"].value as? String, "fixture/model")
-        try press(choices)
+        try saveAccount(app)
+        try press(app.buttons["native-chat-model"])
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         let replacement = app.buttons["personal-model-option-second/only"]
-        XCTAssertTrue(replacement.waitForExistence(timeout: 10))
+        XCTAssertTrue(replacement.waitForExistence(timeout: 15))
         XCTAssertFalse(option.exists)
         XCTAssertFalse(app.buttons["personal-model-option-fixture/other"].exists)
         try press(replacement)
         XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
+        XCTAssertTrue((app.buttons["native-chat-model"].value as? String)?.contains("second/only") == true)
+        try navigate(app, "native-chat-provider-settings")
         XCTAssertEqual(app.textFields["Model ID"].value as? String, "second/only")
         try press(remove)
         XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
         try press(app.buttons["native-chat-model"])
-        XCTAssertFalse(app.buttons["Custom API"].exists)
+        XCTAssertFalse(replacement.exists)
+        XCTAssertFalse(option.exists)
         try press(app.buttons["Configure model provider"])
         XCTAssertFalse(app.buttons["Remove provider"].exists)
         try press(app.buttons["Cancel"])

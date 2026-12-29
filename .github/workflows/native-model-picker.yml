@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  PICKER_SOURCE_TREE: 82b0aa05197a0a95b854e621c41d665ea28af9c0
+  PICKER_SOURCE_TREE: 7fd3e6e545e4c8a5ce9403ae8a44a86713e05116
 jobs:
   provider-catalog:
     if: github.event.repository.private == false
@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 76b6f9b0846f85d19c597987aaec57ea4d4b8fdc
+          test "$(git rev-parse HEAD^)" = 1ce65a69dd9a43270a41f4c04b2ae858ac2a4527
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -183,7 +183,7 @@ jobs:
           name: picker-iPad
           path: |
             ${{ runner.temp }}/iPad-native-evidence/Native-15-provider-model-picker*
-            ${{ runner.temp }}/iPad-native-evidence/Native-Standalone-picker-*
+            ${{ runner.temp }}/iPad-native-evidence/Native-Composer-picker-*
           if-no-files-found: error
           retention-days: 5
       - name: iPad / Dispose this job's simulator
@@ -274,7 +274,7 @@ jobs:
           name: picker-iPhone
           path: |
             ${{ runner.temp }}/iPhone-native-evidence/Native-15-provider-model-picker*
-            ${{ runner.temp }}/iPhone-native-evidence/Native-Standalone-picker-*
+            ${{ runner.temp }}/iPhone-native-evidence/Native-Composer-picker-*
           if-no-files-found: error
           retention-days: 5
       - name: iPhone / Dispose this job's simulator

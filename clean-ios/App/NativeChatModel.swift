@@ -86,8 +86,8 @@ final class NativeChatModel: ObservableObject {
                 let personal = PersonalProvider.stored()
                 self.catalogCustomEndpoint = personal?.endpoint
                 if let personal {
-                    providers.append(NativeChatProvider(id: NativeChatProvider.personalID, label: "Custom API",
-                                                        model: personal.model, available: true))
+                    providers.append(NativeChatProvider(id: NativeChatProvider.personalID, label: ProviderModelListing.resolve(personal.endpoint.absoluteString)?.label ?? "Custom API",
+                                                        model: personal.model, available: !personal.model.isEmpty))
                 }
                 self.providers = providers
                 if !providers.contains(where: { $0.id == self.providerID && $0.available }) { self.providerID = "" }
@@ -111,6 +111,26 @@ final class NativeChatModel: ObservableObject {
         guard catalogID == ticket else { return }
         catalogID = nil
         catalogTask = nil
+    }
+
+    // Recheck the exact Keychain record after discovery and any switch confirmation.
+    func selectPersonal(_ account: PersonalProvider, modelID: String) {
+        guard !busy, !readingAttachments, !disconnected else { return }
+        guard PersonalProvider.stored() == account,
+              let next = PersonalProvider.parse(account.endpoint.absoluteString, model: modelID, bearer: account.bearer),
+              next.save() else {
+            status = "Provider changed or could not be saved. Reopen the model picker."
+            return
+        }
+        // A model change on the same account keeps its draft and conversation.
+        catalogID = nil
+        catalogTask?.cancel()
+        catalogTask = nil
+        catalogCustomEndpoint = next.endpoint
+        providers.removeAll { $0.id == NativeChatProvider.personalID }
+        let name = ProviderModelListing.resolve(next.endpoint.absoluteString)?.label ?? "Custom API"
+        providers.append(NativeChatProvider(id: NativeChatProvider.personalID, label: name, model: modelID, available: true))
+        providerID = NativeChatProvider.personalID
     }
 
     func providerSettingsDidChange() {
@@ -145,7 +165,7 @@ final class NativeChatModel: ObservableObject {
         let request = client
         let personal: PersonalProvider?
         if provider.id == NativeChatProvider.personalID {
-            guard let configuration = PersonalProvider.stored(), catalogCustomEndpoint == configuration.endpoint,
+            guard !provider.model.isEmpty, let configuration = PersonalProvider.stored(), catalogCustomEndpoint == configuration.endpoint,
                   provider.model == configuration.model else {
                 providerSettingsDidChange()
                 status = "The custom provider changed. Select it again before sending."

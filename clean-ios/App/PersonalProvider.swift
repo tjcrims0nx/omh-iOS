@@ -2,21 +2,21 @@ import Foundation
 import Security
 import SwiftUI
 
-struct PersonalProvider {
+struct PersonalProvider: Equatable {
     static let account = "personal-model-bearer"
 
     let endpoint: URL
     let model: String
     let bearer: String
 
-    static func parse(_ address: String, model: String, bearer: String) -> Self? {
+    static func parse(_ address: String, model: String, bearer: String, allowPending: Bool = false) -> Self? {
         guard let parts = URLComponents(string: address), parts.scheme?.lowercased() == "https",
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil, !address.contains("\\"),
               !address.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
               (parts.path.hasSuffix("/chat/completions") || parts.path.hasSuffix("/messages")),
               let endpoint = parts.url,
-              !model.isEmpty, model.utf8.count <= 256,
+              (allowPending || !model.isEmpty), model.utf8.count <= 256,
               !model.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               bearer.utf8.count <= 8192,
               bearer.range(of: #"^[A-Za-z0-9._~+/-]+=*$"#, options: .regularExpression) != nil else { return nil }
@@ -35,7 +35,7 @@ struct PersonalProvider {
         guard let record = Keys.get(account),
               let data = record.data(using: .utf8),
               let value = try? JSONDecoder().decode(Record.self, from: data) else { return nil }
-        return parse(value.address, model: value.model, bearer: value.bearer)
+        return parse(value.address, model: value.model, bearer: value.bearer, allowPending: true)
     }
 }
 
@@ -48,7 +48,6 @@ struct PersonalProviderSettings: View {
     @State private var issue: String?
     @State private var modelChoices: [String] = []
     @FocusState private var editingKey: Bool
-    @State private var choosingModel = false
     @State private var lookupNotice: String?
     @State private var lookupEpoch = ModelLookupEpoch()
     @State private var lookupTask: Task<Void, Never>?
@@ -88,12 +87,10 @@ struct PersonalProviderSettings: View {
                             .font(.footnote)
                     }
                     if !modelChoices.isEmpty {
-                        Button("Choose model · " + (service?.label ?? "Custom API")) {
-                            editingKey = false
-                            choosingModel = true
-                        }
-                        .accessibilityIdentifier("personal-model-choices")
+                        Text("Found \(modelChoices.count) models. Save, then choose one beside + in chat.")
+                            .accessibilityIdentifier("personal-catalog-ready")
                     }
+                    Text("Optional model ID for providers without a catalog").font(.footnote)
                     TextField("Model ID", text: $model.id)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     if let lookupNotice { Text(lookupNotice).font(.footnote) }
@@ -120,17 +117,7 @@ struct PersonalProviderSettings: View {
             .onAppear {
                 if let service, !tokenForExactAddress(service.chat).isEmpty { discover(service) }
             }
-            .onDisappear { if !choosingModel { clearLookup() } }
-            .sheet(isPresented: $choosingModel) {
-                PersonalModelPicker(provider: service?.label ?? "Custom API",
-                                    choices: modelChoices, selected: model.id) { id in
-                    guard modelChoices.contains(id) else { return }
-                    model.select(id)
-                    choosingModel = false
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
+            .onDisappear { clearLookup() }
             .navigationTitle("Custom model provider")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clearLookup(); dismiss() } }
@@ -168,7 +155,6 @@ struct PersonalProviderSettings: View {
     }
 
     private func clearLookup() {
-        choosingModel = false
         lookupEpoch.invalidate()
         lookupTask?.cancel()
         lookupTask = nil
@@ -200,7 +186,7 @@ struct PersonalProviderSettings: View {
                 modelChoices = result.ids
                 if result.ids.isEmpty { lookupNotice = "No matching models listed. You can still enter an exact ID." }
                 else if result.partial { lookupNotice = "Showing a partial provider-reported list. Enter any unlisted model ID manually." }
-                else { lookupNotice = "Choose a provider-reported model, or enter an exact ID. Chat support and usage aren’t verified." }
+                else { lookupNotice = "Chat support and usage aren’t verified." }
             } catch {
                 guard !Task.isCancelled, lookupEpoch.accepts(ticket), address == current else { return }
                 if let failure = error as? ProviderModelListing.ListingFailure {
@@ -216,8 +202,8 @@ struct PersonalProviderSettings: View {
         guard let address = service?.chat else { issue = "Enter a valid HTTPS provider URI."; return }
         let modelID = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = tokenForExactAddress(address)
-        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token) else {
-            issue = "Enter a valid HTTPS address, model ID and API key."
+        guard let provider = PersonalProvider.parse(address, model: modelID, bearer: token, allowPending: true) else {
+            issue = "Enter a valid HTTPS address and API key."
             return
         }
         guard provider.save() else {
@@ -227,51 +213,5 @@ struct PersonalProviderSettings: View {
         key = ""
         changed()
         dismiss()
-    }
-}
-
-private struct PersonalModelPicker: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    let provider: String
-    let choices: [String]
-    let selected: String
-    let choose: (String) -> Void
-
-    private var matches: [String] {
-        let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return filter.isEmpty ? choices : choices.filter { $0.localizedCaseInsensitiveContains(filter) }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section(provider) {
-                    if matches.isEmpty { Text("No matching models").foregroundStyle(.secondary) }
-                    ForEach(matches, id: \.self) { id in
-                        Button {
-                            choose(id)
-                        } label: {
-                            HStack {
-                                Text(verbatim: id).multilineTextAlignment(.leading)
-                                Spacer()
-                                if selected == id { Image(systemName: "checkmark").accessibilityHidden(true) }
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(Text(verbatim: id))
-                        .accessibilityIdentifier("personal-model-option-" + id)
-                        .accessibilityAddTraits(selected == id ? .isSelected : [])
-                    }
-                }
-            }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter models")
-            .navigationTitle("Choose model")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
-        }
     }
 }
