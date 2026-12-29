@@ -14,6 +14,7 @@ def verify(root):
     assert sum(r["route"] == "/api/chat" and r["status"] == 200 and r["hasAuthorization"] for r in requests) >= 5, "Initial, restored, and explicitly recovered authenticated catalogs missing"
     assert not any(r["route"] == "/" and r["status"] == 200 for r in requests), "A web workspace document was opened"
     assert not any(r["route"] == "/assets" for r in by("openui")), "Web assets were loaded"
+    assert {e["account"] for e in by("standalone-catalog")} == {"first", "second"}, "Both standalone accounts must be observed"
     assert by("personal-catalog") and all(e == {"kind":"personal-catalog","bearer":True} for e in by("personal-catalog")), "Authenticated model discovery missing"
     assert by("replacement-catalog") and all(e == {"kind":"replacement-catalog","bearer":True} for e in by("replacement-catalog")), "Second account catalog was never requested"
     assert by("personal-provider") == [{"kind": "personal-provider", "model": "fixture/model", "bearer": True}], "Missing or duplicate model request"

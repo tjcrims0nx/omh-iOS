@@ -221,6 +221,16 @@ const models = createServer(tls, async (req, res) => {
     if (!releaseNativeModel) { res.writeHead(409).end(); return; }
     releaseNativeModel(); res.writeHead(204).end(); return;
   }
+  if (nativeLane && req.url === '/picker/v1/models' && req.method === 'GET') {
+    const key = req.headers.authorization;
+    const account = key === 'Bearer first-fixture' ? 'first' :
+      key === 'Bearer second-fixture' ? 'second' : null;
+    if (!account) { res.writeHead(401).end(); return; }
+    await record({kind:'standalone-catalog', account});
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({data:[{id:account+'/model'}]}));
+    return;
+  }
   if (nativeLane && req.url === '/v1/models' && req.method === 'GET') {
     if (req.headers.authorization === 'Bearer second-provider-fixture-key') {
       await record({kind:'replacement-catalog', bearer:true});

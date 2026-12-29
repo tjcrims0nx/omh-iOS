@@ -312,6 +312,55 @@ final class NativeWorkspaceTests: XCTestCase {
         try discardChat(app)
     }
 
+    // Run from the standalone launch screen on a clean simulator. No saved
+    // runtime, chat, provider or bridge is necessary for account discovery.
+    func testAccountPickerFromStandaloneLaunch() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Connect runtime"].waitForExistence(timeout: 30))
+        try press(app.buttons["Custom model provider"])
+        let server = app.textFields["HTTPS chat completions URL"]
+        let key = app.secureTextFields["Bearer key"]
+        let choose = app.buttons["personal-model-choices"]
+        let model = app.textFields["Model ID"]
+        let picker = app.navigationBars["Choose model"]
+        try type(server, "https://[::1]:4445/picker/v1")
+        XCTAssertFalse(choose.exists)
+        try type(key, "first-fixture")
+        for account in ["first", "second"] {
+            if account == "second" {
+                try press(key)
+                key.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "first-fixture".count))
+                key.typeText("second-fixture")
+            }
+            XCTAssertTrue(choose.waitForExistence(timeout: 20))
+            let keyboard = app.keyboards.firstMatch
+            if keyboard.exists {
+                try press(app.buttons["personal-key-done"])
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+            }
+            if !choose.isHittable { app.swipeUp() }
+            XCTAssertNotEqual(model.value as? String, "first/model")
+            try press(choose)
+            XCTAssertTrue(picker.waitForExistence(timeout: 10))
+            let id = account + "/model"
+            let row = app.buttons["personal-model-option-" + id]
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            XCTAssertEqual(row.label, id)
+            let other = account == "first" ? "second" : "first"
+            XCTAssertFalse(app.buttons["personal-model-option-" + other + "/model"].exists)
+            photo("Standalone-picker-" + account)
+            try press(row)
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
+            XCTAssertEqual(model.value as? String, id)
+        }
+        try press(app.buttons["Cancel"])
+        XCTAssertTrue(app.navigationBars["Custom model provider"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Connect runtime"].exists)
+    }
+
     func testNativeConnectionChatAndReadOnlyBridge() async throws {
         // The fixture deliberately holds multiple real network requests while
         // XCTest captures motion in both appearance modes. One normal launch on

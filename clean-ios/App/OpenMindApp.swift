@@ -457,7 +457,7 @@ private struct Workspace: View {
                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                 .textContentType(.URL)
                 .focused($runtimeField, equals: .address)
-                .submitLabel(.done).onSubmit { runtimeField = nil }
+                .submitLabel(.done).onSubmit { dismissRuntimeKeyboard() }
             // A runtime URL and access token are not a Passwords login form.
             // Use the same masked UIKit input on both device families.
             RuntimeTokenField(token: $token)
@@ -479,13 +479,18 @@ private struct Workspace: View {
         pendingRuntime = nil
         sheet = nil
     }
+    private func dismissRuntimeKeyboard() {
+        // The URL uses SwiftUI focus and the masked token uses UIKit. End
+        // editing in both systems without connecting or changing the draft.
+        runtimeField = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
     private func connect() {
         guard let url = Runtime.endpoint(entry.trimmingCharacters(in: .whitespacesAndNewlines)),
               token.range(of: #"^[A-Za-z0-9_-]{32,128}$"#, options: .regularExpression) != nil else {
             issue = "Enter a root HTTPS address and its runtime token."; return
         }
-        runtimeField = nil
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        dismissRuntimeKeyboard()
         pendingRuntime = Runtime(url: url, token: token)
         sheet = nil
     }

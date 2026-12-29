@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  PICKER_SOURCE_TREE: aec4f6a983d23157996492cd20ff9fb6e69e2e27
+  PICKER_SOURCE_TREE: c0b091ddb1f81abba4fa6f43c6cd4e229ee3202b
 jobs:
   provider-catalog:
     if: github.event.repository.private == false
@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 2860641a228e1bf9f1322279d04397747f640995
+          test "$(git rev-parse HEAD^)" = 19479e2ebd2d8008c0f4e3fd5ca0feae8047763f
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -96,6 +96,7 @@ jobs:
           xcodegen generate
           xcodebuild -quiet -project OpenMind.xcodeproj -scheme OpenMindNative -configuration Release -destination 'generic/platform=iOS' -jobs 2 build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
       - name: Select a fresh iPad simulator
+        id: verified_setup
         run: echo "DEVICE_FAMILY=iPad" >> "$GITHUB_ENV"
       - name: iPad / Prepare dependencies and fresh simulator
         timeout-minutes: 10
@@ -130,11 +131,14 @@ jobs:
           xcrun simctl boot "$sim"
           xcrun simctl bootstatus "$sim" -b
       - name: iPad / Exercise native app via real interactions
+        id: ipad_ui
         env:
           OMH_SIM_RESULT_PATH: ${{ runner.temp }}/iPad-OpenMindNative.xcresult
           OMH_SIM_EVIDENCE_PATH: ${{ runner.temp }}/iPad-native-evidence
         run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"
       - name: iPad / Export named screenshots and individual chrome frames
+        id: ipad_images
+        if: "!cancelled() && (steps.ipad_ui.outcome == 'success' || steps.ipad_ui.outcome == 'failure')"
         shell: bash
         run: |
           set -euo pipefail
@@ -155,13 +159,18 @@ jobs:
                       shutil.copyfile(file,out/(re.sub(r'[^A-Za-z0-9-]','-',name)[:150]+file.suffix))
           PY
       - name: iPad / Require all requested screenshot evidence
+        id: ipad_required
+        if: "!cancelled() && (steps.ipad_images.outcome == 'success')"
         run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/iPad-native-evidence" "$DEVICE_FAMILY"
       - name: iPad / Retain only the synthetic picker image
+        id: ipad_record
+        if: "!cancelled() && (steps.ipad_images.outcome == 'success')"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: picker-iPad
           path: |
             ${{ runner.temp }}/iPad-native-evidence/Native-15-provider-model-picker*
+            ${{ runner.temp }}/iPad-native-evidence/Native-Standalone-picker-*
           if-no-files-found: error
           retention-days: 5
       - name: iPad / Dispose this job's simulator
@@ -171,9 +180,15 @@ jobs:
           xcrun simctl delete "$IOS_SIM_ID"
           echo "IOS_SIM_ID=" >> "$GITHUB_ENV"
 
+      # Collect independent phone evidence if an iPad UI assertion fails.
+      # The job still fails and the archive continues to require both gates.
       - name: Select a fresh iPhone simulator
+        if: "!cancelled() && steps.verified_setup.outcome == 'success' && env.IOS_SIM_ID == ''"
+        id: select_phone
         run: echo "DEVICE_FAMILY=iPhone" >> "$GITHUB_ENV"
       - name: iPhone / Prepare dependencies and fresh simulator
+        if: "!cancelled() && steps.select_phone.outcome == 'success'"
+        id: phone_ready
         timeout-minutes: 10
         shell: bash
         run: |
@@ -206,11 +221,15 @@ jobs:
           xcrun simctl boot "$sim"
           xcrun simctl bootstatus "$sim" -b
       - name: iPhone / Exercise native app via real interactions
+        id: iphone_ui
+        if: "!cancelled() && steps.phone_ready.outcome == 'success'"
         env:
           OMH_SIM_RESULT_PATH: ${{ runner.temp }}/iPhone-OpenMindNative.xcresult
           OMH_SIM_EVIDENCE_PATH: ${{ runner.temp }}/iPhone-native-evidence
         run: bash clean-ios/scripts/test-simulator-live.sh "$IOS_SIM_ID" "$GITHUB_WORKSPACE/harness" "$GITHUB_WORKSPACE/bridge"
       - name: iPhone / Export named screenshots and individual chrome frames
+        id: iphone_images
+        if: "!cancelled() && (steps.iphone_ui.outcome == 'success' || steps.iphone_ui.outcome == 'failure')"
         shell: bash
         run: |
           set -euo pipefail
@@ -231,13 +250,18 @@ jobs:
                       shutil.copyfile(file,out/(re.sub(r'[^A-Za-z0-9-]','-',name)[:150]+file.suffix))
           PY
       - name: iPhone / Require all requested screenshot evidence
+        id: iphone_required
+        if: "!cancelled() && (steps.iphone_images.outcome == 'success')"
         run: python3 clean-ios/scripts/native-screenshots.py "$RUNNER_TEMP/iPhone-native-evidence" "$DEVICE_FAMILY"
       - name: iPhone / Retain only the synthetic picker image
+        id: iphone_record
+        if: "!cancelled() && (steps.iphone_images.outcome == 'success')"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: picker-iPhone
           path: |
             ${{ runner.temp }}/iPhone-native-evidence/Native-15-provider-model-picker*
+            ${{ runner.temp }}/iPhone-native-evidence/Native-Standalone-picker-*
           if-no-files-found: error
           retention-days: 5
       - name: iPhone / Dispose this job's simulator
@@ -247,6 +271,10 @@ jobs:
           xcrun simctl delete "$IOS_SIM_ID"
           echo "IOS_SIM_ID=" >> "$GITHUB_ENV"
 
+      - name: Require both simulator gates before packaging
+        run: |
+          test "${{ steps.ipad_ui.outcome }}:${{ steps.ipad_required.outcome }}" = success:success
+          test "${{ steps.iphone_ui.outcome }}:${{ steps.iphone_required.outcome }}" = success:success
       - name: Check out pristine app source for the universal archive
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
