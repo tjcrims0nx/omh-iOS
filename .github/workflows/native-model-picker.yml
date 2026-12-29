@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  PICKER_SOURCE_TREE: c0b091ddb1f81abba4fa6f43c6cd4e229ee3202b
+  PICKER_SOURCE_TREE: 82b0aa05197a0a95b854e621c41d665ea28af9c0
 jobs:
   provider-catalog:
     if: github.event.repository.private == false
@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 44be9f0f38e8859a032dbb86f497f64fb7ca2b8c
+          test "$(git rev-parse HEAD^)" = 76b6f9b0846f85d19c597987aaec57ea4d4b8fdc
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9

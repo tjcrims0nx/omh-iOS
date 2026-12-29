@@ -5,6 +5,19 @@ import UIKit
 
 @MainActor
 final class RuntimeTokenFieldTests: XCTestCase {
+    func testURLDonePreservesReplacementAndDoesNotSubmit() {
+        var draft = ""
+        let field = UITextField()
+        let editor = RuntimeAddressField.Coordinator(address: Binding(get: { draft }, set: { draft = $0 }))
+        field.text = "http://localhost"
+        editor.edited(field)
+        XCTAssertEqual(draft, "http://localhost")
+        field.text = "https://[::1]:4443"
+        XCTAssertFalse(editor.textFieldShouldReturn(field))
+        XCTAssertEqual(draft, "https://[::1]:4443")
+        XCTAssertEqual(field.text, draft)
+    }
+
     func testKeyboardStoresOnlyAMaskAndEditingRemainsCorrect() throws {
         var draft = ""
         let control = UITextField()

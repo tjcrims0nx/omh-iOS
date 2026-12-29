@@ -445,9 +445,23 @@ final class NativeWorkspaceTests: XCTestCase {
 
         // This is a separate real input path, not a dismissal workaround. The
         // header must remain reachable while the actual keyboard occupies space.
-        try type(composer, " mobile")
+        // Tap in the blank trailing portion of the single-line editor. A
+        // generic tap can insert text inside the suggestion on a narrow layout.
+        XCTAssertTrue(composer.isHittable)
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "Plan a project")
+        composer.typeText(" mobile")
+        let expectedDraft = "Plan a project mobile"
+        let appended = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expectedDraft),
+                                                 object: composer)
+        guard await XCTWaiter.fulfillment(of: [appended], timeout: 8) == .completed else {
+            photo("Composer-append-failed")
+            XCTFail("Appending to the suggestion must preserve the exact original and typed text")
+            throw ActionFailure.incorrectDraft
+        }
         let typed = try XCTUnwrap(composer.value as? String)
-        XCTAssertTrue(typed.contains("Plan a project") && typed.contains("mobile"))
+        XCTAssertEqual(typed, expectedDraft)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
         photo("11-keyboard-and-header")
         try press(app.buttons["native-chat-new"])

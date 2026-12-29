@@ -91,13 +91,11 @@ struct StandaloneStartupJournal {
 
 @MainActor
 private struct Workspace: View {
-    private enum RuntimeField: Hashable { case address }
     private enum LoadPhase: Equatable { case opening, ready, failed(String) }
     private enum Sheet: String, Identifiable {
         case connection, provider, bridge, startupLog
         var id: String { rawValue }
     }
-    @FocusState private var runtimeField: RuntimeField?
     @AppStorage("runtimeAddress") private var address = ""
     @State private var runtime: Runtime?
     @State private var pendingRuntime: Runtime?
@@ -157,7 +155,6 @@ private struct Workspace: View {
                             }
                         }
                 }.onDisappear {
-                    runtimeField = nil
                     token = ""
                     issue = nil
                 }
@@ -453,11 +450,7 @@ private struct Workspace: View {
 
     private var connectionForm: some View {
         Form {
-            TextField("https://runtime.example", text: $entry)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                .textContentType(.URL)
-                .focused($runtimeField, equals: .address)
-                .submitLabel(.done).onSubmit { dismissRuntimeKeyboard() }
+            RuntimeAddressField(address: $entry)
             // A runtime URL and access token are not a Passwords login form.
             // Use the same masked UIKit input on both device families.
             RuntimeTokenField(token: $token)
@@ -473,16 +466,13 @@ private struct Workspace: View {
         sheet = .connection
     }
     private func closeSetup() {
-        runtimeField = nil
+        dismissRuntimeKeyboard()
         token = ""
         issue = nil
         pendingRuntime = nil
         sheet = nil
     }
     private func dismissRuntimeKeyboard() {
-        // The URL uses SwiftUI focus and the masked token uses UIKit. End
-        // editing in both systems without connecting or changing the draft.
-        runtimeField = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
     private func connect() {
@@ -567,6 +557,60 @@ struct RuntimeTokenField: UIViewRepresentable {
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             retire(field)
             field.resignFirstResponder()
+            return false
+        }
+    }
+}
+
+
+/// Keep the URL's Done action local to the editing field. It must never
+/// submit a connection, advance to the masked field or discard the draft.
+struct RuntimeAddressField: UIViewRepresentable {
+    @Binding var address: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(address: $address) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = "https://runtime.example"
+        field.accessibilityLabel = field.placeholder
+        field.keyboardType = .URL
+        field.returnKeyType = .done
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
+        field.smartInsertDeleteType = .no
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.address = $address
+        if !field.isFirstResponder && field.text != address { field.text = address }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var address: Binding<String>
+        init(address: Binding<String>) { self.address = address }
+
+        @objc func edited(_ field: UITextField) {
+            guard field.markedTextRange == nil else { return }
+            let next = field.text ?? ""
+            if address.wrappedValue != next { address.wrappedValue = next }
+        }
+
+        func textFieldDidEndEditing(_ field: UITextField) { edited(field) }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            field.resignFirstResponder()
+            edited(field)
             return false
         }
     }
