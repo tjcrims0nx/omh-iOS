@@ -12,6 +12,13 @@ def verify(root):
     requests = by("native-runtime")
     assert sum(r["route"] == "/api/chat" and r["status"] == 401 and r["hasAuthorization"] for r in requests) >= 4, "Bad credential, explicit retry and rejected replacements not observed"
     assert sum(r["route"] == "/api/chat" and r["status"] == 200 and r["hasAuthorization"] for r in requests) >= 5, "Initial, restored, and explicitly recovered authenticated catalogs missing"
+    # The five existing runtime prompts each require one authenticated CSRF
+    # session request. Model-order, history and edit taps must not send another.
+    runtime_sessions = [r for r in requests if r["route"] == "/api/session"]
+    assert runtime_sessions == [{"kind": "native-runtime", "route": "/api/session",
+                                 "method": "GET", "status": 200, "hasAuthorization": True}] * 5, \
+        "Unexpected runtime chat initiation or missing authenticated session request"
+    assert not by("native-upstream-rejected"), "Unexpected or duplicate fixture prompt sent upstream"
     assert not any(r["route"] == "/" and r["status"] == 200 for r in requests), "A web workspace document was opened"
     assert not any(r["route"] == "/assets" for r in by("openui")), "Web assets were loaded"
     assert {e["account"] for e in by("standalone-catalog")} == {"first", "second"}, "Both standalone accounts must be observed"

@@ -6,6 +6,9 @@ import sys
 def required(family):
     full = ["Composer-startup", "Composer-picker-first", "Composer-picker-second", "01-terminal", "02-authentication-rejected", "03-connected-chat", "05-waiting-for-model",
             "06-model-reply", "07-bridge-approval", "08-bridge-result", "09-native-openui-table", "10-rejected-replacement", "11-keyboard-and-header", "12-held-native-openui-preview", "15-provider-model-picker"]
+    full += ["History-filtered-reply", "History-pinned-order", "History-edit-draft",
+             "History-restored-original", "Composer-favorite-precedes-recent",
+             "Composer-recent-other-first", "Composer-recent-model-first", "Bridge-activity-four-outcomes"]
     if family == "iPad":
         full += ["04-landscape-sidebar", "14-sidebar-collapsed"]
     elif family != "iPhone":
