@@ -1,6 +1,6 @@
 // Test-fixture-only observation. Never grant trust, replay requests, change a
 // response, or write diagnostic events into the acceptance journal.
-export const RuntimeDiagnosticLimits = Object.freeze({tlsEvents: 64, catalogRequests: 32});
+export const RuntimeDiagnosticLimits = Object.freeze({tcpEvents: 64, tlsEvents: 64, catalogRequests: 32, sessionRequests: 16, chatRequests: 16});
 
 function tlsCategory(error) {
   switch (error?.code) {
@@ -18,7 +18,11 @@ function tlsCategory(error) {
 export function attachRuntimeDiagnostics(server, {
   report = event => console.log('Runtime transport:', JSON.stringify(event)),
 } = {}) {
-  let tlsEvents = 0, catalogRequests = 0, tlsCapped = false, catalogCapped = false;
+  let tcpEvents = 0, tlsEvents = 0, tcpCapped = false, tlsCapped = false;
+  const requestCounts = {catalog: 0, session: 0, chat: 0};
+  const requestCapped = new Set();
+  const requestLimits = {catalog: RuntimeDiagnosticLimits.catalogRequests,
+    session: RuntimeDiagnosticLimits.sessionRequests, chat: RuntimeDiagnosticLimits.chatRequests};
   const connectionIDs = new WeakMap();
   // Fixed generated fields only. Diagnostics must not affect server behavior
   // if the report sink itself fails (e.g. a broken log consumer).
@@ -33,6 +37,18 @@ export function attachRuntimeDiagnostics(server, {
     }
     return null;
   }
+  // Record a fixed TCP-accept category before negotiation. Raw sockets and
+  // TLS sockets are deliberately not associated by addresses or port numbers.
+  // This distinguishes no TCP acceptance from a stalled handshake without
+  // inspecting endpoint names, TLS data, credentials or user content.
+  server.on('connection', () => {
+    if (tcpEvents < RuntimeDiagnosticLimits.tcpEvents) {
+      emit({kind: 'tcp', phase: 'accepted', sequence: ++tcpEvents});
+    } else if (!tcpCapped) {
+      tcpCapped = true;
+      emit({kind: 'tcp', phase: 'limit-reached'});
+    }
+  });
   server.on('secureConnection', socket => {
     const sequence = nextTLS();
     if (sequence == null) return;
@@ -44,24 +60,27 @@ export function attachRuntimeDiagnostics(server, {
     if (sequence != null) emit({kind: 'tls', phase: 'error', sequence, category: tlsCategory(error)});
   });
 
-  // The startup catalog transaction is a GET to this exact path. A query
-  // string, another path, or POST chat content must not broaden observation.
-  // Prepend so the observer sees even an immediate authentication rejection.
+  // Three exact fixture routes distinguish catalog, pre-chat CSRF session,
+  // and streaming POST. A query, other method or path is never observed.
+  // Do not attach a body listener. Prepend to observe immediate auth errors.
   server.prependListener('request', (req, res) => {
-    if (req.method !== 'GET' || req.url !== '/api/chat') return;
-    if (catalogRequests >= RuntimeDiagnosticLimits.catalogRequests) {
-      if (!catalogCapped) {
-        catalogCapped = true;
-        emit({kind: 'catalog', phase: 'limit-reached'});
+    const kind = req.method === 'GET' && req.url === '/api/chat' ? 'catalog'
+      : req.method === 'GET' && req.url === '/api/session' ? 'session'
+      : req.method === 'POST' && req.url === '/api/chat' ? 'chat' : null;
+    if (kind === null) return;
+    if (requestCounts[kind] >= requestLimits[kind]) {
+      if (!requestCapped.has(kind)) {
+        requestCapped.add(kind);
+        emit({kind, phase: 'limit-reached'});
       }
       return;
     }
-    const sequence = ++catalogRequests;
+    const sequence = ++requestCounts[kind];
     const started = performance.now();
     const connection = connectionIDs.get(req.socket) ?? null;
     const authorizationPresent = Boolean(req.headers.authorization);
     const emitPhase = (phase, extra = {}) => emit({
-      kind: 'catalog', sequence, connection, phase,
+      kind, sequence, connection, phase,
       // Existing journal already records presence; never retain the value.
       authorizationPresent,
       elapsedMs: Math.max(0, Math.round(performance.now() - started)), ...extra,

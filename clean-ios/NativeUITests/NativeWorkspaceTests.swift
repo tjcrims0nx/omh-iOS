@@ -938,8 +938,30 @@ final class NativeWorkspaceTests: XCTestCase {
         let table = app.descendants(matching: .any)["native-chat-openui-table"]
         let receiving = app.descendants(matching: .any)["native-chat-streaming"]
         let completed = app.descendants(matching: .any)["native-chat-reply-complete"]
-        XCTAssertTrue(previewHeading.waitForExistence(timeout: 15),
-                      "A genuine native OpenUI heading must render before the fixture releases the held stream")
+        let previewWaitStarted = ProcessInfo.processInfo.systemUptime
+        guard previewHeading.waitForExistence(timeout: 15) else {
+            // Diagnostic only. Do not resubmit, release the held stream,
+            // alter the draft, or extend the existing 15-second UI gate.
+            photo("Failure-card-preview")
+            let status = app.staticTexts["native-chat-status"]
+            let notice: String
+            if !status.exists { notice = "none" }
+            else if status.label == "The runtime rejected this connection. Check its URL and access token." {
+                notice = "authentication-rejected"
+            } else if status.label.hasPrefix("The runtime could not complete the request") {
+                notice = "runtime-http-rejection"
+            } else if status.label == "The HTTPS request timed out." {
+                notice = "transport-timeout"
+            } else if status.label == "Reply stopped." {
+                notice = "stopped"
+            } else { notice = "other" }
+            let thinking = app.descendants(matching: .any)["native-chat-thinking"].exists
+            XCTFail("A genuine native OpenUI heading must render before the fixture releases the held stream"
+                    + "; waited=\(ProcessInfo.processInfo.systemUptime - previewWaitStarted)s"
+                    + "; thinking=\(thinking); streaming=\(receiving.exists); completed=\(completed.exists)"
+                    + "; stop-visible=\(app.buttons["native-chat-stop"].exists); status=\(notice)")
+            throw ActionFailure.unexpectedRuntimeState
+        }
         XCTAssertEqual(previewHeading.label, "Progress")
         XCTAssertFalse(previewHeading.frame.isEmpty, "The actual heading must be on screen before release")
         XCTAssertTrue(previewHeading.frame.intersects(app.frame))
