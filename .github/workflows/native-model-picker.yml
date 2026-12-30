@@ -27,7 +27,7 @@ jobs:
           test "$GITHUB_REPOSITORY" = tjcrims0nx/omh-iOS
           test "$GITHUB_REF" = refs/heads/build/picker-ios-20261228
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
+          test "$(git rev-parse HEAD^)" = 4921740c2a707f7fbe677586e7872013d61ebc7e
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           swift --version
           pkg=$(mktemp -d)
@@ -101,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
+          test "$(git rev-parse HEAD^)" = 4921740c2a707f7fbe677586e7872013d61ebc7e
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -134,7 +134,7 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
           test -x xcodegen/bin/xcodegen
-          xcrun lipo -verify_arch arm64 xcodegen/bin/xcodegen
+          xcrun lipo xcodegen/bin/xcodegen -verify_arch arm64
           xcodegen/bin/xcodegen --version
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: iPhone / Prepare dependencies and fresh simulator
@@ -329,7 +329,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
+          test "$(git rev-parse HEAD^)" = 4921740c2a707f7fbe677586e7872013d61ebc7e
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           test "$(cat clean-ios/Vendor/OMHMCP/REVISION)" = 95f87992ee80aa3db716625878950ebc96f84fa6
           test "$(git -C harness rev-parse HEAD)" = 0f6648944df1a5fb267ed5e16f4042b4bf66d1d9
@@ -362,7 +362,7 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
           test -x xcodegen/bin/xcodegen
-          xcrun lipo -verify_arch arm64 xcodegen/bin/xcodegen
+          xcrun lipo xcodegen/bin/xcodegen -verify_arch arm64
           xcodegen/bin/xcodegen --version
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: iPad / Prepare dependencies and fresh simulator
@@ -541,7 +541,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 8d5bbe9665423cf0c6907aaec59538f6f4c19fd6
+          test "$(git rev-parse HEAD^)" = 4921740c2a707f7fbe677586e7872013d61ebc7e
           test "$(git rev-parse HEAD:clean-ios)" = "$PICKER_SOURCE_TREE"
           git diff --quiet --exit-code
           git diff --cached --quiet --exit-code
